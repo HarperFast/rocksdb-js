@@ -648,8 +648,10 @@ enum class AsyncExceptionStage : int {
 	PurgeClaim = 4,
 	// Transaction::Commit() just before dispatch, with the commit fully registered.
 	CommitDispatch = 5,
-	RetryContext = 6,
-	RetryTsfn = 7
+	// completeLockCallback() after onLockCallbackComplete() and its delay seam, with the pin held.
+	LockComplete = 6,
+	RetryContext = 7,
+	RetryTsfn = 8
 };
 
 inline std::atomic<int>& asyncExceptionStage() {

@@ -210,7 +210,7 @@ describe('Coordinated retry setup exceptions', () => {
 	];
 	it
 		.skipIf(!!process.versions.deno)
-		.each(modes.flatMap((mode) => [6, 7].map((stage) => ({ ...mode, stage }))))(
+		.each(modes.flatMap((mode) => [7, 8].map((stage) => ({ ...mode, stage }))))(
 		'rejects and drains the next result (stage=$stage, mode=$mode, retired=$retired)',
 		{ timeout: 30_000 },
 		async ({ mode, retired, stage }) => {

@@ -1,13 +1,13 @@
 import { RocksDatabase, Transaction } from '../../src/index.ts';
 import {
 	forceAsyncExceptionForTesting,
-	getCommitParkedDeliveriesForTesting,
+	getCommitParkedDeliveries,
 } from '../../src/load-binding.ts';
 import assert from 'node:assert/strict';
 
 const [path, stageArg, retiredArg] = process.argv.slice(2);
 const stage = Number(stageArg);
-assert.ok(stage === 6 || stage === 7);
+assert.ok(stage === 7 || stage === 8);
 const retired = retiredArg === 'true';
 RocksDatabase.config({ commitThreads: 1 });
 const db = RocksDatabase.open(path, { encoding: false, verificationTable: true });
@@ -34,7 +34,7 @@ const rejected = assert.rejects(conflict.commit(), { code: 'ERR_OUT_OF_MEMORY' }
 const settled = next.commit();
 await Promise.all([rejected, settled]);
 forceAsyncExceptionForTesting(0, 0);
-assert.equal(getCommitParkedDeliveriesForTesting() > 0, retired);
+assert.equal(getCommitParkedDeliveries() > 0, retired);
 assert.deepEqual(db.getSync(Buffer.from('next')), value(3e12));
 conflict.abort();
 holder.abort();

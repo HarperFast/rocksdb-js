@@ -3,7 +3,7 @@
 import { RocksDatabase, Transaction } from '../../src/index.ts';
 import {
 	getCommitFinalizerSkippedDeliveries,
-	getCommitParkedDeliveriesForTesting,
+	getCommitParkedDeliveries,
 } from '../../src/load-binding.ts';
 import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import assert from 'node:assert/strict';
@@ -56,7 +56,7 @@ if (mode === 'worker-exit' || mode === 'worker-exit-in-flight') {
 		// Holds the JS thread so the delivered completion is still queued when the next call fails,
 		// leaving its finish() to release the retired completion.
 		const sleep = new Int32Array(new SharedArrayBuffer(4));
-		while (getCommitParkedDeliveriesForTesting() < burst.length - 1) {
+		while (getCommitParkedDeliveries() < burst.length - 1) {
 			Atomics.wait(sleep, 0, 0, 1);
 		}
 	}
