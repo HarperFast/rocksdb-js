@@ -45,7 +45,7 @@ function extractAndOpen(archive: Buffer): RocksDatabase {
 
 	const dir = tempPath();
 	mkdirSync(dir, { recursive: true });
-	tar.extract({ file: tarPath, cwd: dir, sync: true });
+	tar.extractSync({ file: tarPath, cwd: dir });
 
 	const db = new RocksDatabase(dir);
 	db.open();
@@ -83,17 +83,7 @@ describe('Streaming backups', () => {
 			await writeAll(db, 50);
 			const archive = await streamBackupToBuffer(db);
 
-			const names: string[] = [];
-			await new Promise<void>((resolve, reject) => {
-				const parser = new tar.Parser();
-				parser.on('entry', (entry) => {
-					names.push(entry.path);
-					entry.resume(); // drain
-				});
-				parser.on('end', () => resolve());
-				parser.on('error', reject);
-				parser.end(archive);
-			});
+			const names = Array.from(tar.entriesSync(archive), (entry) => entry.path);
 
 			// A live RocksDB snapshot always has CURRENT and a MANIFEST.
 			expect(names).toContain('CURRENT');
