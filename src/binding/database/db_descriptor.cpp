@@ -1108,6 +1108,7 @@ DBDescriptor::CommitCompletion::Dispatch DBDescriptor::CommitCompletion::dispatc
 	this->undelivered = item;
 	++this->undeliveredCount;
 	this->releaseRetiredIfDrainedLocked();
+	commitParkedDeliveries().fetch_add(1, std::memory_order_relaxed);
 	return Dispatch::Undelivered;
 }
 
@@ -1273,7 +1274,12 @@ uint64_t ParkTimeoutRegistry::schedule(
 		id
 	);
 	entry->deadlineIt = deadlineIt;
-	this->parks.emplace(id, std::move(entry));
+	try {
+		this->parks.emplace(id, std::move(entry));
+	} catch (...) {
+		this->deadlines.erase(deadlineIt);
+		throw;
+	}
 	if (deadlineIt == this->deadlines.begin()) {
 		// Only the new earliest deadline needs the loop re-armed (this also
 		// covers waking it out of the indefinite wait when `deadlines` was

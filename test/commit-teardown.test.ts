@@ -198,3 +198,46 @@ describe('Async commit completion that cannot be dispatched to a live env', () =
 		}
 	);
 });
+
+// Both callbacks share completeCommitWork; exercise legacy completion as well as TSFN delivery.
+describe('Coordinated retry setup exceptions', () => {
+	const modes = [
+		{ mode: '0', retired: false },
+		{ mode: '1', retired: false },
+		{ mode: '2', retired: false },
+		{ mode: '1', retired: true },
+		{ mode: '2', retired: true },
+	];
+	it
+		.skipIf(!!process.versions.deno)
+		.each(modes.flatMap((mode) => [6, 7].map((stage) => ({ ...mode, stage }))))(
+		'rejects and drains the next result (stage=$stage, mode=$mode, retired=$retired)',
+		{ timeout: 30_000 },
+		async ({ mode, retired, stage }) => {
+			const { code, signal, stdout, stderr, timedOut } = await runChild(
+				process.execPath,
+				[
+					join(__dirname, 'fixtures', 'fork-commit-retry-exception.mts'),
+					generateDBPath(),
+					String(stage),
+					String(retired),
+				],
+				{
+					deadlineMs: 20_000,
+					env: {
+						...process.env,
+						ROCKSDB_JS_COMMIT_THREAD: mode,
+						ROCKSDB_JS_COMMIT_DISPATCH_CALL_FAILURE: retired ? '1' : '0',
+					},
+				}
+			);
+			expect({ code, signal, stderr, timedOut }).toEqual({
+				code: 0,
+				signal: null,
+				stderr: '',
+				timedOut: false,
+			});
+			expect(stdout).toContain('"ok":true');
+		}
+	);
+});

@@ -1,7 +1,10 @@
 // Commits whose completions cannot be handed to their live env must still settle, and must not
 // keep the event loop alive: the parent kills this process on a deadline.
 import { RocksDatabase, Transaction } from '../../src/index.ts';
-import { getCommitFinalizerSkippedDeliveries } from '../../src/load-binding.ts';
+import {
+	getCommitFinalizerSkippedDeliveries,
+	getCommitParkedDeliveriesForTesting,
+} from '../../src/load-binding.ts';
 import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import assert from 'node:assert/strict';
 import { Worker } from 'node:worker_threads';
@@ -45,11 +48,17 @@ if (mode === 'worker-exit' || mode === 'worker-exit-in-flight') {
 		return txn.commit();
 	};
 
-	const burst = Array.from({ length: 8 }, (_, i) => commit(`burst${i}`, i));
+	// Two commits keep delivered-first on one completion even if the lane runs during registration:
+	// the successful first dispatch cannot retire it before the second commit registers.
+	const count = mode === 'delivered-first' ? 2 : 8;
+	const burst = Array.from({ length: count }, (_, i) => commit(`burst${i}`, i));
 	if (mode === 'delivered-first') {
 		// Holds the JS thread so the delivered completion is still queued when the next call fails,
 		// leaving its finish() to release the retired completion.
-		Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 500);
+		const sleep = new Int32Array(new SharedArrayBuffer(4));
+		while (getCommitParkedDeliveriesForTesting() < burst.length - 1) {
+			Atomics.wait(sleep, 0, 0, 1);
+		}
 	}
 	await Promise.all(burst);
 	if (mode === 'burst') {
@@ -58,7 +67,7 @@ if (mode === 'worker-exit' || mode === 'worker-exit-in-flight') {
 	}
 	await commit('after', 2);
 
-	for (let i = 0; i < 8; i++) {
+	for (let i = 0; i < count; i++) {
 		assert.equal(db.getSync(`burst${i}`), i);
 	}
 	assert.equal(db.getSync('after'), 2);

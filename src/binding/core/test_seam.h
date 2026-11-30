@@ -286,6 +286,12 @@ inline std::atomic<int>& memoryMapBufferDelayMsFlag() {
 	return delayMs;
 }
 
+// Cumulative native results parked after retirement, for blocking-JS test synchronization.
+inline std::atomic<uint64_t>& commitParkedDeliveries() {
+	static std::atomic<uint64_t> parked{ 0 };
+	return parked;
+}
+
 // Parked commits a retired completion's finalizer closed without JS because
 // their env was gone. Never reset.
 inline std::atomic<uint64_t>& commitFinalizerSkippedDeliveries() {
@@ -641,7 +647,9 @@ enum class AsyncExceptionStage : int {
 	// DBRegistry::PurgeIfUnreferenced()'s close-claim allocation.
 	PurgeClaim = 4,
 	// Transaction::Commit() just before dispatch, with the commit fully registered.
-	CommitDispatch = 5
+	CommitDispatch = 5,
+	RetryContext = 6,
+	RetryTsfn = 7
 };
 
 inline std::atomic<int>& asyncExceptionStage() {
