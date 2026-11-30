@@ -179,7 +179,7 @@ describe('Transaction log backups', () => {
 			mkdirSync(dir, { recursive: true });
 			const tarPath = `${tempPath()}.tar`;
 			writeFileSync(tarPath, Buffer.concat(chunks));
-			tar.extract({ file: tarPath, cwd: dir, sync: true });
+			tar.extractSync({ file: tarPath, cwd: dir });
 
 			const extractedLog = join(dir, 'transaction_logs', 'streamlog', '1.txnlog');
 			expect(existsSync(extractedLog)).toBe(true);
