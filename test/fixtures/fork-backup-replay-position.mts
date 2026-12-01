@@ -102,7 +102,7 @@ async function streamBackup(
 	await db.backup(stream, { transactionLogs: true, flushBeforeBackup });
 	writeFileSync(`${target}.tar`, Buffer.concat(chunks));
 	mkdirSync(target, { recursive: true });
-	tar.extract({ file: `${target}.tar`, cwd: target, sync: true });
+	tar.extractSync({ file: `${target}.tar`, cwd: target });
 	return target;
 }
 
