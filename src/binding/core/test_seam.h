@@ -607,7 +607,9 @@ enum class AsyncExceptionStage : int {
 	// Transaction::Commit() just before dispatch, with the commit fully registered.
 	CommitDispatch = 5,
 	// completeLockCallback() after onLockCallbackComplete() and its delay seam, with the pin held.
-	LockComplete = 6
+	LockComplete = 6,
+	RetryContext = 7,
+	RetryTsfn = 8
 };
 
 inline std::atomic<int>& asyncExceptionStage() {

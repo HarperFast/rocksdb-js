@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <utility>
 #include "core/assert.h"
 #include "database/database.h"
 #include "database/db_descriptor.h"
@@ -293,6 +294,28 @@ static void retryNowFinalize(napi_env env, void* finalizeData, void* /*hint*/) {
 	if (ctx->rejectRef) ::napi_delete_reference(env, ctx->rejectRef);
 	delete ctx;
 }
+
+// Until the timeout registry owns the wake, failure must release the TSFN without
+// consuming the commit state's callbacks. Its empty context is freed by the finalizer.
+struct PendingRetryNow {
+	RetryNowContext* context = new RetryNowContext{};
+	napi_threadsafe_function tsfn = nullptr;
+
+	~PendingRetryNow() {
+		if (this->tsfn) {
+			::napi_release_threadsafe_function(this->tsfn, napi_tsfn_release);
+		} else {
+			delete this->context;
+		}
+	}
+
+	void release(napi_ref& resolveRef, napi_ref& rejectRef) {
+		this->context->resolveRef = std::exchange(resolveRef, nullptr);
+		this->context->rejectRef = std::exchange(rejectRef, nullptr);
+		this->context = nullptr;
+		this->tsfn = nullptr;
+	}
+};
 
 /**
  * Bounded wait (ms) for a coordinated-retry commit parked on a conflicting
@@ -867,7 +890,7 @@ static bool settleCommit(TransactionCommitState* state) {
  * Shared by the legacy async-work complete callback and the commit-thread
  * tsfn callback. Does NOT free the state.
  */
-static void completeCommitWork(napi_env env, TransactionCommitState* state) {
+static void settleCommitWork(napi_env env, TransactionCommitState* state) {
 	if (
 		state->status.IsBusy() &&
 		state->handle &&
@@ -908,6 +931,8 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 			// (the old load-then-incref use-after-free).
 			LockTracker* t = vt ? vt->refTrackerIfLocked(slot) : nullptr;
 			if (!t) continue;
+			auto unrefTracker = [vt](LockTracker* tracker) { vt->unrefTracker(tracker); };
+			std::unique_ptr<LockTracker, decltype(unrefTracker)> tracker(t, unrefTracker);
 
 			// Create a TSFN that calls resolve(RETRY_NOW) when fired.
 			napi_value resource_name;
@@ -915,31 +940,28 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				env, "transaction.retry", NAPI_AUTO_LENGTH, &resource_name
 			);
 			if (resourceStatus != napi_ok) {
-				vt->unrefTracker(t);
 				rejectRetryNowSetupFailure(env, state, resourceStatus);
 				return;
 			}
 
-			auto* ctx = new RetryNowContext{ state->resolveRef, state->rejectRef };
-			state->resolveRef = nullptr;
-			state->rejectRef = nullptr;
-			napi_threadsafe_function tsfn;
+			if (consumeAsyncExceptionForTesting(AsyncExceptionStage::RetryContext)) {
+				throw std::bad_alloc();
+			}
+			PendingRetryNow retry;
 			napi_status tsfnStatus = ::napi_create_threadsafe_function(
 				env, nullptr, nullptr, resource_name,
 				0, 1,
-				ctx, retryNowFinalize,
-				ctx, retryNowCallJs,
-				&tsfn
+				retry.context, retryNowFinalize,
+				retry.context, retryNowCallJs,
+				&retry.tsfn
 			);
 			if (tsfnStatus != napi_ok) {
-				state->resolveRef = ctx->resolveRef;
-				state->rejectRef = ctx->rejectRef;
-				ctx->resolveRef = nullptr;
-				ctx->rejectRef = nullptr;
-				delete ctx;
-				vt->unrefTracker(t);
 				rejectRetryNowSetupFailure(env, state, tsfnStatus);
 				return;
+			}
+			napi_threadsafe_function tsfn = retry.tsfn;
+			if (consumeAsyncExceptionForTesting(AsyncExceptionStage::RetryTsfn)) {
+				throw std::bad_alloc();
 			}
 			// Must stay ref'd: see "Pending-wake threadsafe functions" in
 			// database/DESIGN.md.
@@ -956,6 +978,8 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 			uint64_t parkId = parkTimeouts && timeoutMs > 0
 				? parkTimeouts->schedule(env, timeoutMs, tsfn, fired)
 				: 0;
+			// No JS callback can run until this completion returns to the event loop.
+			retry.release(state->resolveRef, state->rejectRef);
 
 			if (parkId == 0) {
 				// No timeout thread behind this park -- resolve now rather
@@ -963,7 +987,6 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				// gate: `schedule` returns 0 only before it publishes `fired`,
 				// and the wake callback below is not built yet, so this side
 				// owns the park outright.
-				vt->unrefTracker(t);
 				// A closing tsfn (env teardown racing this resolve) must not be
 				// touched again -- see the matching guard in
 				// ParkTimeoutRegistry::resolve.
@@ -1013,7 +1036,6 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				fireOnce();
 			}
 
-			vt->unrefTracker(t);
 			parked = true;
 			break;
 		}
@@ -1037,6 +1059,14 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 		createCommitError(env, *state, error);
 		state->callReject(error);
 	}
+}
+
+static void completeCommitWork(napi_env env, TransactionCommitState* state) noexcept {
+	// Before rejection can run JS: a failed attempt must already be abortable/retryable.
+	if (!state->status.ok() && state->handle) {
+		state->handle->state.transition(TransactionState::Committing, TransactionState::Pending);
+	}
+	runAsyncComplete(env, state, [&] { settleCommitWork(env, state); });
 }
 
 /**

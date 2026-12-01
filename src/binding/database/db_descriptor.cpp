@@ -1,3 +1,4 @@
+#include "core/assert.h"
 #include "core/background_error.h"
 #include "core/file_lock.h"
 #include "core/open_status.h"
@@ -1040,12 +1041,30 @@ bool DBDescriptor::CommitCompletion::dispatch(void* state) {
 	if (testConsumeCommitDispatchFailure()) {
 		return false;
 	}
-	std::lock_guard<std::mutex> lock(this->completionStateMutex);
-	if (this->closed || this->tsfn == nullptr) {
-		// Env was torn down / released; the caller drops the state.
-		return false;
+	napi_status status;
+	{
+		std::lock_guard<std::mutex> lock(this->completionStateMutex);
+		if (this->closed || this->tsfn == nullptr) {
+			// Env was torn down / released; the caller drops the state.
+			return false;
+		}
+		status = ::napi_call_threadsafe_function(this->tsfn, state, napi_tsfn_nonblocking);
+		if (status == napi_ok) {
+			return true;
+		}
+		if (status == napi_closing || status == napi_invalid_arg) {
+			// Only env teardown closes the tsfn under us (we never abort it, and release()
+			// sets closed first), and the failed call consumed our thread reference, so
+			// release() must not release it again.
+			this->closed = true;
+			this->tsfn = nullptr;
+			return false;
+		}
 	}
-	return ::napi_call_threadsafe_function(this->tsfn, state, napi_tsfn_nonblocking) == napi_ok;
+	// No supported runtime returns another status for an unlimited-queue tsfn (Node's Push,
+	// Bun's enqueue). Treat it as env-gone so non-fatal builds stay safe.
+	ROCKSDB_JS_ASSERT(false, "unexpected napi_call_threadsafe_function status for a commit completion");
+	return false;
 }
 
 void DBDescriptor::CommitCompletion::finish(napi_env env) {
@@ -1111,7 +1130,12 @@ uint64_t ParkTimeoutRegistry::schedule(
 		id
 	);
 	entry->deadlineIt = deadlineIt;
-	this->parks.emplace(id, std::move(entry));
+	try {
+		this->parks.emplace(id, std::move(entry));
+	} catch (...) {
+		this->deadlines.erase(deadlineIt);
+		throw;
+	}
 	if (deadlineIt == this->deadlines.begin()) {
 		// Only the new earliest deadline needs the loop re-armed (this also
 		// covers waking it out of the indefinite wait when `deadlines` was
