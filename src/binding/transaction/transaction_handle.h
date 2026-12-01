@@ -131,6 +131,14 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	const std::weak_ptr<DBDescriptor> owningDescriptor;
 
 	/**
+	 * Compares control blocks, which `owningDescriptor` keeps alive, without touching a count.
+	 */
+	bool isOwningDescriptor(const std::shared_ptr<DBDescriptor>& descriptor) const {
+		return descriptor && !this->owningDescriptor.owner_before(descriptor) &&
+			!descriptor.owner_before(this->owningDescriptor);
+	}
+
+	/**
 	 * How close() leaves the registry: unlike `owningDescriptor`, it never pins
 	 * the descriptor.
 	 */
@@ -143,6 +151,12 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	 * resets from whichever thread runs it.
 	 */
 	const napi_env ownerEnv;
+
+	/**
+	 * The handle's `disableWAL` at construction. A retry resets the transaction on a commit
+	 * thread, where reading the handle's would race a reopen.
+	 */
+	const bool disableWAL;
 
 	/**
 	 * Whether to disable snapshots.
@@ -624,10 +638,9 @@ public:
 	 */
 	bool ownHandleDetached() const {
 		const std::shared_ptr<DBHandle>& handle = this->dbHandle;
-		// Compares control blocks, which `owningDescriptor` keeps alive, without touching a count.
-		return handle &&
-			(!handle->descriptor || this->owningDescriptor.owner_before(handle->descriptor) ||
-				handle->descriptor.owner_before(this->owningDescriptor));
+		// Owner thread only (`ownerDescriptor()` asserts it in debug builds); compares control blocks,
+		// which `owningDescriptor` keeps alive, without touching a count.
+		return handle && !this->isOwningDescriptor(handle->ownerDescriptor());
 	}
 
 	/**
