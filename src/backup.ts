@@ -218,13 +218,23 @@ export interface BackupOptions {
 	 * recorded for exactly the flushes those files hold. The log files are copied
 	 * afterwards and may include later entries, which the replay applies. To
 	 * capture both together the backup briefly holds new flushes back and waits
-	 * for running ones to finish; if it cannot capture both together within a
-	 * minute, the backup rejects with a `Busy` error and can be retried.
+	 * for running ones to finish. Waiting for another capture has a one-minute
+	 * admission budget; after admission, capture gets a fresh one-minute retry
+	 * budget. Exhausting either rejects with a retryable `Busy` error. These
+	 * budgets and cancellation are checked between native operations, not inside
+	 * RocksDB or filesystem calls. A blocked call can exceed the budget, and
+	 * closing the originating handle waits for that call to return.
 	 *
-	 * This pairing holds only for a backup taken from the handle that writes the
-	 * database. A read-only or secondary handle keeps the table files it opened
-	 * with, while the log's `txn.state` is shared with any writer still flushing
-	 * into it, so back up from the writer when one is running.
+	 * Take the backup on the primary, or stop the writer (including its pending
+	 * flushes and close) and then open a fresh read-only view for the backup.
+	 * Keep the writer stopped until the backup finishes. An existing read-only
+	 * or secondary view can remain stale even after the writer stops, while the
+	 * shared `txn.state` has advanced; backing up that view is unsupported.
+	 *
+	 * Log retention is pinned from capture until the backup releases its log
+	 * snapshot. A slow stream consumer can therefore delay log purges.
+	 * See docs/backups.md#transaction-log-snapshots for guidance shared by both
+	 * backup overloads.
 	 */
 	transactionLogs?: boolean;
 }

@@ -151,6 +151,8 @@ capture (`captureLiveFilesWithTransactionLogs`, used by the stream path and, thr
 - **Waits until every running flush is parked** (`rocksdb.num-running-flushes` equals the parked
   count). That count spans `OnFlushCompleted`, so every unparked flush has recorded its position.
 - **Lists the files** with no flush, **then reads `txn.state`**, then releases the gate.
+  A request that flushes lists first with its original options, then verifies the listing under
+  the hold as described below, preserving RocksDB's minimum-needed WAL cutoff.
 
 A listing waits out pending purges, which also run on the HIGH pool (one thread here), and iterator
 cleanup schedules one even while file deletions are disabled; behind a parked flush that purge never
@@ -160,7 +162,7 @@ parked, and counted, under it with a fresh second. After an escape the capture d
 the hold again: each such attempt would park the only flush thread for another second, starving
 writers of flushes for the whole retry budget. It falls back to listing with flushes running and
 verifying the listing under a short hold (`captureListedThenVerified`, below). Listing under the
-hold is still the first attempt because the verified listing retries whenever a flush installs
+hold is still the first attempt for no-flush requests because the verified listing retries whenever a flush installs
 between the listing and the hold, which under back-to-back flushes is most attempts.
 
 A pessimistic database is a `TransactionDB`, which enables `allow_2pc`, and RocksDB then flushes
@@ -169,11 +171,22 @@ would wait on the capture itself. So for `allow_2pc` the capture always takes th
 lists first, then parks and waits as above, and keeps the listing only if the MANIFEST still has the number and length the listing
 recorded (`versionChangedSinceListing`, via `DB::GetLiveFiles` without a flush), then reads
 `txn.state`. Comparing live files instead missed a flush whose files a compaction had already
-removed. A compaction in that window also forces a retry, up to the same one-minute bound.
+removed. A compaction in that window also forces a retry. Flush-first requests also use this path
+with their original listing options: discarding that listing and relisting without a flush loses
+RocksDB's WAL cutoff and includes obsolete WALs still pinned by disabled file deletions.
 
-Only the descriptor's own flushes are gated. A read-only or secondary descriptor flushes nothing
-while the store's `txn.state` follows whichever writer shares it, in this process or another, so a
-backup taken there while a writer runs is documented as unsupported rather than enforced.
+Waiting for `FlushCaptureGate::captureMutex` has a one-minute admission budget. Once acquired,
+`captureLiveFiles` starts a fresh one-minute capture retry budget. `captureStopped` checks both
+budgets and cancellation between native operations, not inside RocksDB or filesystem calls.
+`GetLiveFilesStorageInfo` has no deadline/cancellation parameter; its flush, purge, or filesystem
+waits can exceed the budget, and `DBHandle::close` waits for those calls to return while draining
+the backup worker. Admission timeout has a distinct `Busy` message from capture exhaustion.
+
+Only the descriptor's own flushes are gated. A read-only or secondary view can remain stale even
+after the writer stops, while the shared `txn.state` has advanced. Back up on the primary, or stop
+the writer including pending flushes and close, open a fresh read-only view, and keep the writer
+stopped throughout the backup. Backing up a stale view is documented as unsupported rather than
+enforced.
 
 The capture belongs to the backup, never the descriptor, because backups to different directories
 run concurrently. The position is still the store's conservative one: the commit ring

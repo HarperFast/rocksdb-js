@@ -403,6 +403,11 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   and the capture must fall back to listing with flushes running
   (`test/fixtures/fork-backup-replay-position.mts`, which proves the fallback ran through the read-only
   `isBackupCaptureFallbackObservedForTesting()` probe). Snapshotted in `initializeTestSeams()`
+- `ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS` - Test-only: replace each one-minute admission/capture
+  budget with a positive millisecond budget. Snapshotted in `initializeTestSeams()`.
+  `isBackupCaptureListDelayObservedForTesting()` observes the held-listing delay and
+  `isBackupCaptureWaitObservedForTesting()` observes waiting for an unparked flush; both are
+  read-only child-process probes used by `fork-backup-replay-position.mts`.
 - `ROCKSDB_JS_CLOSE_FAILURE_AFTER_CANCEL` - Test-only: a one-shot close failure (a **flag**) injected
   right after `finishClose()` cancels background work, so the `shutdown()` retry must finish without
   flushing again. Snapshotted in `initializeTestSeams()`
@@ -1847,8 +1852,9 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     flush is running, with its file listing taken under that hold or verified unchanged since, and
     copies only the stores it captured. A later
     read skips writes the files lack; an earlier one replays writes they hold. Only the writer's
-    flushes are gated: a read-only or secondary handle's table view does not follow a live writer's
-    `txn.state`, so that pairing is documented as unsupported rather than enforced. See
+    flushes are gated: a read-only or secondary view can remain stale after the writer stops while
+    `txn.state` has advanced. Back up on the primary, or stop the writer including flushes and close,
+    then open a fresh read-only view and keep the writer stopped throughout the backup. See
     [backup replay position](src/binding/database/DESIGN.md#backup-replay-position).
 
 ## Debugging native heap corruption

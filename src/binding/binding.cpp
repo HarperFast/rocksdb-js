@@ -246,6 +246,20 @@ napi_value IsTransactionCloseAwaitedByShutdownForTesting(napi_env env, napi_call
 	return result;
 }
 
+napi_value IsBackupCaptureWaitObservedForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD();
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, backupCaptureWaitObserved().load(std::memory_order_acquire), &result));
+	return result;
+}
+
+napi_value IsBackupCaptureListDelayObservedForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD();
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, backupCaptureListDelayObserved().load(std::memory_order_acquire), &result));
+	return result;
+}
+
 napi_value IsBackupCaptureFallbackObservedForTesting(napi_env env, napi_callback_info info) {
 	NAPI_METHOD();
 	napi_value result;
@@ -816,6 +830,12 @@ NAPI_MODULE_INIT() {
 	NAPI_STATUS_THROWS(::napi_create_function(env, "isTransactionCloseAwaitedByShutdownForTesting", NAPI_AUTO_LENGTH, IsTransactionCloseAwaitedByShutdownForTesting, nullptr, &isTransactionCloseAwaitedByShutdownFn));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isTransactionCloseAwaitedByShutdownForTesting", isTransactionCloseAwaitedByShutdownFn));
 
+	napi_value isBackupCaptureWaitObservedFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "isBackupCaptureWaitObservedForTesting", NAPI_AUTO_LENGTH, IsBackupCaptureWaitObservedForTesting, nullptr, &isBackupCaptureWaitObservedFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isBackupCaptureWaitObservedForTesting", isBackupCaptureWaitObservedFn));
+	napi_value isBackupCaptureListDelayObservedFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "isBackupCaptureListDelayObservedForTesting", NAPI_AUTO_LENGTH, IsBackupCaptureListDelayObservedForTesting, nullptr, &isBackupCaptureListDelayObservedFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isBackupCaptureListDelayObservedForTesting", isBackupCaptureListDelayObservedFn));
 	napi_value isBackupCaptureFallbackObservedFn;
 	NAPI_STATUS_THROWS(::napi_create_function(env, "isBackupCaptureFallbackObservedForTesting", NAPI_AUTO_LENGTH, IsBackupCaptureFallbackObservedForTesting, nullptr, &isBackupCaptureFallbackObservedFn));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isBackupCaptureFallbackObservedForTesting", isBackupCaptureFallbackObservedFn));

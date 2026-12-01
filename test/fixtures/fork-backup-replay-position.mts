@@ -1,6 +1,8 @@
 import { RocksDatabase, backups } from '../../src/index.ts';
 import {
 	isBackupCaptureFallbackObservedForTesting,
+	isBackupCaptureListDelayObservedForTesting,
+	isBackupCaptureWaitObservedForTesting,
 	isFlushCompletedDelayedForTesting,
 } from '../../src/load-binding.ts';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -231,6 +233,46 @@ try {
 			throw new Error(`The capture kept holding flushes for ${Math.round(elapsed)}ms`);
 		}
 		verifyRestored(restored, before, upTo, true);
+	} else if (mode === 'nativeListingBudget') {
+		await commit(db, 0, BATCH);
+		let settled = false;
+		const outcome = db
+			.backup(newTarget(), {
+				transactionLogs: true,
+				flushBeforeBackup: true,
+				checkDiskSpace: false,
+			})
+			.then(
+				() => 'completed',
+				(error: Error) => error.message
+			)
+			.finally(() => {
+				settled = true;
+			});
+		const deadline = performance.now() + 5_000;
+		while (!isFlushCompletedDelayedForTesting()) {
+			if (performance.now() > deadline) throw new Error('The listing never entered its flush');
+			await delay(1);
+		}
+		await delay(700);
+		if (settled || !isFlushCompletedDelayedForTesting() || isBackupCaptureWaitObservedForTesting())
+			throw new Error('The native listing did not remain blocked past the capture budget');
+		const result = await outcome;
+		if (!result.includes('capture retry budget exhausted'))
+			throw new Error(
+				`Expected capture budget exhaustion after the native listing returned: ${result}`
+			);
+	} else if (mode === 'captureAdmission') {
+		await commit(db, 0, BATCH);
+		await db.flush();
+		const first = streamBackup(db, newTarget(), undefined, false);
+		const deadline = performance.now() + 5_000;
+		while (!isBackupCaptureListDelayObservedForTesting()) {
+			if (performance.now() > deadline) throw new Error('The first capture never entered its hold');
+			await delay(1);
+		}
+		const second = streamBackup(db, newTarget(), undefined, false);
+		for (const restored of await Promise.all([first, second])) verifyRestored(restored, BATCH);
 	} else if (mode === 'closeDuringCapture') {
 		// A second handle keeps the database open, so closing the first waits only
 		// for its own backup, which is waiting on a flush whose listener is delayed.
@@ -249,7 +291,11 @@ try {
 				() => 'completed',
 				(error: Error) => error.message
 			);
-		await delay(200);
+		while (!isBackupCaptureWaitObservedForTesting()) {
+			if (performance.now() > deadline)
+				throw new Error('The backup never waited for the delayed flush');
+			await delay(1);
+		}
 		const start = performance.now();
 		db.close();
 		const closeMs = performance.now() - start;

@@ -82,6 +82,26 @@ describe('Backup replay position', () => {
 	);
 
 	it(
+		'a blocked native listing returns before the capture budget is checked',
+		() =>
+			runFixture('nativeListingBudget', {
+				ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS: '500',
+				ROCKSDB_JS_FLUSH_COMPLETED_DELAY_MS: '1500',
+			}),
+		30_000
+	);
+
+	it(
+		'a capture gets its full retry budget after waiting for another capture',
+		() =>
+			runFixture('captureAdmission', {
+				ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS: '1000',
+				ROCKSDB_JS_BACKUP_CAPTURE_LIST_DELAY_MS: '700',
+			}),
+		30_000
+	);
+
+	it(
 		'closing a handle aborts a backup waiting for a running flush',
 		() => runFixture('closeDuringCapture', { ROCKSDB_JS_FLUSH_COMPLETED_DELAY_MS: '3000' }),
 		30_000

@@ -3186,15 +3186,18 @@ const id = await db.backup('/path/to/backups', { metadata: 'nightly-2026-06-04' 
 When `transactionLogs` is enabled, the log snapshot is staged and atomically renamed into
 `<backupDir>/transaction_logs/<backupId>/` only after every file has been copied (and fsynced, per
 `sync`), so a crash mid-backup can never leave a partial log snapshot for a listed backup id — a
-backup either has its complete snapshot or none. Each log's replay position (`txn.state`) is captured
-together with the table files the backup copies, so a restore replays from the position recorded for
-exactly the flushes those files hold; the log files are copied afterwards and may include later
-entries, which the replay applies. To capture both together, the backup briefly holds new flushes
-back and waits for running ones to finish, and rejects with a `Busy` error (safe to retry) if it
-cannot capture both together within a minute. This holds only for a backup taken from the handle that
-writes the database: a read-only or secondary handle keeps the table files it opened with, while the
-log's `txn.state` is shared with any writer still flushing into it, so back up from the writer when
-one is running.
+backup either has its complete snapshot or none. For both backup overloads, each log's replay
+position (`txn.state`) is captured with the table files; later log entries may also be copied and
+replayed. Waiting for another capture has a one-minute admission budget, then capture gets a fresh
+one-minute retry budget. Exhausting either rejects with a retryable `Busy` error. Budgets and
+cancellation are checked between native operations: a blocked RocksDB or filesystem call can exceed
+them, and closing the originating handle waits for that call to return.
+
+Take the backup on the primary, or stop the writer (including pending flushes and close), then open
+a fresh read-only view and keep the writer stopped until the backup finishes. An existing read-only
+or secondary view may still be stale after the writer stops and must not be paired with its newer
+shared `txn.state`. See [transaction log snapshots](docs/backups.md#transaction-log-snapshots) for
+shared replay, retry, and retention guidance.
 
 `checkDiskSpace` (on by default) rejects with an I/O error — its message reports the available and
 required bytes — before any files are copied, so a full destination fails fast instead of partway
@@ -3227,10 +3230,16 @@ await db.backup(Writable.toWeb(createWriteStream('/path/to/backup.tar.gz')), { g
 
 `BackupStreamOptions`:
 
-| Option              | Type      | Default                | Description                                                         |
-| ------------------- | --------- | ---------------------- | ------------------------------------------------------------------- |
-| `flushBeforeBackup` | `boolean` | `true` if WAL disabled | Flush the memtable before streaming.                                |
-| `gzip`              | `boolean` | `false`                | Gzip-compress the archive, producing a `.tar.gz` instead of `.tar`. |
+| Option              | Type      | Default                | Description                                                             |
+| ------------------- | --------- | ---------------------- | ----------------------------------------------------------------------- |
+| `flushBeforeBackup` | `boolean` | `true` if WAL disabled | Flush the memtable before streaming.                                    |
+| `gzip`              | `boolean` | `false`                | Gzip-compress the archive, producing a `.tar.gz` instead of `.tar`.     |
+| `transactionLogs`   | `boolean` | `false`                | Include the transaction log stores and their captured replay positions. |
+
+With `transactionLogs: true`, the archive includes `transaction_logs/<store>/` after the database
+files. Both overloads follow the shared [transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots)
+for replay positions, capture retries, and backing up from the primary or a fresh read-only view.
+Log retention stays pinned while the stream holds its snapshot, so a slow consumer delays log purges.
 
 Stream backups are always full snapshots (no incremental sharing), have no `backups.*` management
 API, and **cannot be resumed** — a failed transfer must be restarted from the beginning. See

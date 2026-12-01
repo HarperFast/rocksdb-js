@@ -223,6 +223,23 @@ inline std::atomic<int>& backupCaptureListDelayMsFlag() {
 	return delayMs;
 }
 
+// Child-process probes distinguish capture progress from worker admission.
+inline std::atomic<bool>& backupCaptureWaitObserved() {
+	static std::atomic<bool> observed{ false };
+	return observed;
+}
+
+inline std::atomic<bool>& backupCaptureListDelayObserved() {
+	static std::atomic<bool> observed{ false };
+	return observed;
+}
+
+// A shorter test budget exercises admission and capture independently.
+inline std::atomic<int>& backupCaptureBudgetMsFlag() {
+	static std::atomic<int> budgetMs{ 0 };
+	return budgetMs;
+}
+
 // Set once a capture whose held listing a flush escaped falls back to listing
 // with flushes running.
 inline std::atomic<bool>& backupCaptureFallbackObserved() {
@@ -435,6 +452,9 @@ inline void initializeTestSeams() {
 		);
 		flushCompletedDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_FLUSH_COMPLETED_DELAY_MS"), std::memory_order_relaxed
+		);
+		backupCaptureBudgetMsFlag().store(
+			testDelayMs("ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS"), std::memory_order_relaxed
 		);
 		backupCaptureListDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_BACKUP_CAPTURE_LIST_DELAY_MS"), std::memory_order_relaxed

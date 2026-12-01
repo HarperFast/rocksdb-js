@@ -88,6 +88,62 @@ describe('Transaction log backups', () => {
 		}));
 
 	it.each(['directory', 'stream'] as const)(
+		'preserves flush-first WAL selection with transaction logs (%s)',
+		async (target) => {
+			const walSizes: number[][] = [];
+			for (const transactionLogs of [false, true]) {
+				const db = RocksDatabase.open(tempPath(), { disableWAL: false });
+				try {
+					const log = db.useLog('wal-selection');
+					await db.transaction(async (txn) => {
+						log.addEntry(Buffer.from('entry'), txn.id);
+						for (let i = 0; i < 256; i++) {
+							db.putSync(i, Buffer.alloc(1024, i), { transaction: txn });
+						}
+					});
+					const dir = tempPath();
+					const options = { flushBeforeBackup: true, transactionLogs };
+					if (target === 'directory') {
+						const backupDir = tempPath();
+						await db.backup(backupDir, options);
+						await backups.restore(backupDir, dir);
+					} else {
+						const chunks: Buffer[] = [];
+						await db.backup(
+							new WritableStream<Uint8Array>({
+								write(chunk) {
+									chunks.push(Buffer.from(chunk));
+								},
+							}),
+							options
+						);
+						const tarPath = `${tempPath()}.tar`;
+						writeFileSync(tarPath, Buffer.concat(chunks));
+						mkdirSync(dir);
+						tar.extractSync({ file: tarPath, cwd: dir });
+					}
+					walSizes.push(
+						readdirSync(dir)
+							.filter((name) => name.endsWith('.log'))
+							.map((name) => statSync(join(dir, name)).size)
+							.sort((a, b) => a - b)
+					);
+					const restored = RocksDatabase.open(dir);
+					try {
+						for (let i = 0; i < 256; i++)
+							expect(restored.getSync(i)).toEqual(Buffer.alloc(1024, i));
+					} finally {
+						restored.close();
+					}
+				} finally {
+					db.close();
+				}
+			}
+			expect(walSizes[1]).toEqual(walSizes[0]);
+		}
+	);
+
+	it.each(['directory', 'stream'] as const)(
 		'rejects a transaction log snapshot when a segment cannot be opened (%s)',
 		(target) =>
 			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {

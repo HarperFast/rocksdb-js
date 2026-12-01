@@ -39,8 +39,10 @@ struct CapturedTransactionLogStore final {
  * `DB::GetLiveFilesStorageInfo` for a backup that also copies transaction logs.
  * Each captured store's `txn.state` is the position recorded for exactly the
  * flushes the listed files hold (see "Backup replay position" in
- * database/DESIGN.md). Fails with `Busy` when no consistent capture is possible
- * within a minute, and with `Aborted` once the database or the backup closes.
+ * database/DESIGN.md). Admission and capture each have a one-minute budget,
+ * checked between native operations: `Busy` on exhaustion, `Aborted` on close
+ * or cancellation. An in-progress native call must return before either check;
+ * closing the originating handle waits for it.
  */
 rocksdb::Status captureLiveFilesWithTransactionLogs(
 	DBDescriptor* descriptor,

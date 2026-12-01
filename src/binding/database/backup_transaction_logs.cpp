@@ -19,13 +19,14 @@ namespace {
 
 using Deadline = std::chrono::steady_clock::time_point;
 
-rocksdb::Status captureStopped(DBDescriptor* descriptor, const std::function<bool()>& abandon, Deadline deadline) {
+rocksdb::Status captureStopped(DBDescriptor* descriptor, const std::function<bool()>& abandon, Deadline deadline, bool awaitingCapture = false) {
 	if (descriptor->isClosing() || (abandon && abandon())) {
 		return rocksdb::Status::Aborted("Database closed during backup");
 	}
 	if (std::chrono::steady_clock::now() >= deadline) {
 		return rocksdb::Status::Busy(
-			"Backup could not capture a consistent transaction log position within a minute"
+			awaitingCapture ? "Backup admission budget exhausted waiting for another transaction log capture"
+							: "Backup transaction log capture retry budget exhausted"
 		);
 	}
 	return rocksdb::Status::OK();
@@ -63,6 +64,7 @@ rocksdb::Status waitForParkedFlushes(
 		if (running <= parked) {
 			return rocksdb::Status::OK();
 		}
+		backupCaptureWaitObserved().store(true, std::memory_order_release);
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 }
@@ -177,10 +179,12 @@ rocksdb::Status captureLiveFiles(
 	if (!gate) {
 		return rocksdb::Status::NotSupported("Database has no flush listener to capture transaction log state with");
 	}
-	const Deadline deadline = std::chrono::steady_clock::now() + std::chrono::minutes(1);
+	const int testBudgetMs = backupCaptureBudgetMsFlag().load(std::memory_order_relaxed);
+	const auto budget = std::chrono::milliseconds(testBudgetMs > 0 ? testBudgetMs : 60'000);
+	const Deadline admissionDeadline = std::chrono::steady_clock::now() + budget;
 	std::unique_lock<std::mutex> serialized(gate->captureMutex, std::defer_lock);
 	for (;;) {
-		rocksdb::Status s = captureStopped(descriptor, abandon, deadline);
+		rocksdb::Status s = captureStopped(descriptor, abandon, admissionDeadline, true);
 		if (!s.ok()) {
 			return s;
 		}
@@ -190,37 +194,28 @@ rocksdb::Status captureLiveFiles(
 		std::this_thread::sleep_for(std::chrono::milliseconds(1));
 	}
 
+	const Deadline deadline = std::chrono::steady_clock::now() + budget;
 	constexpr uint64_t noFlush = std::numeric_limits<uint64_t>::max();
-	if (db->GetDBOptions().allow_2pc) {
-		// TransactionDB enables two-phase commit, and RocksDB then flushes inside
-		// every listing; one taken while flushes are parked would wait on itself.
+	if (db->GetDBOptions().allow_2pc || opts.wal_size_for_flush != noFlush) {
+		// A flushing listing selects the minimum needed WAL number; relisting
+		// without a flush would include obsolete WALs still pinned on disk.
+		// TransactionDB also flushes inside every listing, even with noFlush.
 		return captureListedThenVerified(descriptor, db, *gate, opts, files, captured, abandon, deadline);
 	}
 
-	if (opts.wal_size_for_flush != noFlush) {
-		// Only for RocksDB's flush of every column family; the list is taken under the hold.
-		rocksdb::LiveFilesStorageInfoOptions flushOpts = opts;
-		flushOpts.include_checksum_info = false;
-		rocksdb::Status s = db->GetLiveFilesStorageInfo(flushOpts, files);
-		files->clear();
-		if (!s.ok()) {
-			return s;
-		}
-	}
-	rocksdb::LiveFilesStorageInfoOptions listOpts = opts;
-	listOpts.wal_size_for_flush = noFlush;
 	{
 		FlushCaptureHold hold(*gate);
 		rocksdb::Status s = waitForParkedFlushes(descriptor, db, hold, abandon, deadline);
 		// Stores are read after the listing so that none whose commits a copied WAL holds is left out.
 		if (s.ok() && !hold.flushEscaped()) {
 			if (const int delayMs = backupCaptureListDelayMsFlag().load(std::memory_order_relaxed); delayMs > 0) {
+				backupCaptureListDelayObserved().store(true, std::memory_order_release);
 				std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
 				s = captureStopped(descriptor, abandon, deadline);
 			}
 		}
 		if (s.ok() && !hold.flushEscaped()) {
-			s = db->GetLiveFilesStorageInfo(listOpts, files);
+			s = db->GetLiveFilesStorageInfo(opts, files);
 		}
 		if (s.ok() && !hold.flushEscaped()) {
 			s = captureStores(descriptor, captured);
@@ -239,7 +234,7 @@ rocksdb::Status captureLiveFiles(
 	captured.clear();
 	files->clear();
 	backupCaptureFallbackObserved().store(true, std::memory_order_release);
-	return captureListedThenVerified(descriptor, db, *gate, listOpts, files, captured, abandon, deadline);
+	return captureListedThenVerified(descriptor, db, *gate, opts, files, captured, abandon, deadline);
 }
 
 } // namespace
