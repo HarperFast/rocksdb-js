@@ -21,6 +21,10 @@ inline void delayTransactionStagingForTesting() {
 		return;
 	}
 	transactionStagingDelayActive().store(true, std::memory_order_release);
+	if (transactionDelayLatch().wait()) {
+		transactionStagingDelayActive().store(false, std::memory_order_release);
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 	while (transactionStagingDelayActive().load(std::memory_order_acquire) &&
 		std::chrono::steady_clock::now() < deadline) {
@@ -810,7 +814,7 @@ napi_value TransactionHandle::get(
 		[](napi_env doNotUse, void* data) { // execute
 			auto state = reinterpret_cast<AsyncGetState<std::shared_ptr<TransactionHandle>>*>(data);
 			const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-			if (getDelayMs > 0) {
+			if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 			}
 			runAsyncExecute(state, [state] {
@@ -1033,7 +1037,7 @@ napi_value TransactionHandle::multiGet(
 		[](napi_env doNotUse, void* data) { // execute
 			auto state = reinterpret_cast<AsyncTransactionMultiGetState*>(data);
 			const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-			if (getDelayMs > 0) {
+			if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 			}
 			runAsyncExecute(state, [state] {

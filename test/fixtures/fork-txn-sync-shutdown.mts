@@ -1,8 +1,10 @@
 import { registryStatus, RocksDatabase, shutdown, Transaction } from '../../src/index.ts';
 import {
 	getTransactionDrainWaits,
+	isTransactionDelayLatchedForTesting,
 	isTransactionReadDelayedForTesting,
 	isTransactionStagingDelayedForTesting,
+	setTransactionDelayLatchForTesting,
 	setTransactionReadDelayForTesting,
 	setTransactionStagingDelayForTesting,
 } from '../../src/load-binding.ts';
@@ -13,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { isMainThread, parentPort, Worker, workerData } from 'node:worker_threads';
 
 // A worker pauses inside a synchronous transaction call, past its read of the transaction's
-// database handle, and this thread runs a foreign shutdown(). The shutdown must wait for the call.
+// database handle. A foreign shutdown() must wait for the call.
 const PAUSE_MS = 1000;
 
 const operations = ['getSync', 'putSync', 'removeSync', 'getRange', 'getCount'] as const;
@@ -42,29 +44,54 @@ if (isMainThread) {
 			workerData: { path, operation, context },
 		}
 	);
+	let shutdownWorker: Worker | undefined;
 	try {
 		assert.deepEqual(await once(worker, 'message'), ['ready']);
+		if (context === 'txn') {
+			shutdownWorker = new Worker(
+				createWorkerBootstrapScript('./test/fixtures/fork-txn-sync-shutdown.mts'),
+				{ eval: true, workerData: { shutdown: true } }
+			);
+			assert.deepEqual(await once(shutdownWorker, 'message'), ['ready']);
+			setTransactionDelayLatchForTesting(true);
+		}
 		const result = once(worker, 'message');
 		setPause(PAUSE_MS);
 		worker.postMessage('run');
 		const deadline = Date.now() + 5000;
-		while (!isPaused()) {
+		while (!(context === 'txn' ? isTransactionDelayLatchedForTesting() : isPaused())) {
 			assert(Date.now() < deadline, `${operation} did not reach its pause`);
 			await delay(1);
 		}
 		const drainWaits = getTransactionDrainWaits();
 		const started = Date.now();
-		shutdown();
+		if (shutdownWorker) {
+			const closed = once(shutdownWorker, 'message');
+			shutdownWorker.postMessage('run');
+			const deadline = Date.now() + 5000;
+			while (getTransactionDrainWaits() === drainWaits) {
+				assert(Date.now() < deadline, 'Shutdown did not enter the transaction drain wait');
+				await delay(1);
+			}
+			// With the call still latched, the drain must stay asleep instead of polling.
+			await delay(50);
+			assert(isPaused());
+			assert.equal(getTransactionDrainWaits() - drainWaits, 1);
+			setTransactionDelayLatchForTesting(false);
+			assert.deepEqual(await closed, ['closed']);
+		} else {
+			shutdown();
+		}
 		const elapsed = Date.now() - started;
 		assert.equal(registryStatus().length, 0);
 		assert(!isPaused(), 'shutdown did not wait for the call');
-		assert(elapsed >= PAUSE_MS / 2, `shutdown returned after ${elapsed}ms, during the call`);
 		// A db-context call is drained before the transaction sweep; a txn-context one is the busy
 		// transaction that sweep waits on, and its return wakes the sweep once.
 		const waits = getTransactionDrainWaits() - drainWaits;
 		if (context === 'txn') {
-			assert(waits >= 1 && waits <= 3, `transaction drain entered its wait ${waits} times`);
+			assert.equal(waits, 1);
 		} else {
+			assert(elapsed >= PAUSE_MS / 2, `shutdown returned after ${elapsed}ms, during the call`);
 			assert.equal(waits, 0);
 		}
 		// Range setup and the count scan recheck closing after the pause.
@@ -76,11 +103,19 @@ if (isMainThread) {
 					: ['ok'];
 		assert.deepEqual(await result, [expected]);
 	} finally {
+		setTransactionDelayLatchForTesting(false);
 		setPause(0);
 		await worker.terminate();
+		await shutdownWorker?.terminate();
 		db.close();
 	}
 	console.log('SUCCESS');
+} else if (workerData.shutdown) {
+	parentPort!.postMessage('ready');
+	await once(parentPort!, 'message');
+	shutdown();
+	parentPort!.postMessage('closed');
+	parentPort!.close();
 } else {
 	const { path, operation, context } = workerData as {
 		path: string;

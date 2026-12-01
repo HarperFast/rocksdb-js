@@ -168,6 +168,20 @@ napi_value ForceDropFailureForTesting(napi_env env, napi_callback_info info) {
 	return result;
 }
 
+napi_value SetTransactionDelayLatchForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD_ARGV(1);
+	bool enabled = false;
+	NAPI_STATUS_THROWS(::napi_get_value_bool(env, argv[0], &enabled));
+	transactionDelayLatch().set(enabled);
+	NAPI_RETURN_UNDEFINED();
+}
+
+napi_value IsTransactionDelayLatchedForTesting(napi_env env, napi_callback_info info) {
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, transactionDelayLatch().entered.load(std::memory_order_acquire), &result));
+	return result;
+}
+
 napi_value SetTransactionStagingDelayForTesting(napi_env env, napi_callback_info info) {
 	NAPI_METHOD_ARGV(2);
 	int32_t countdown = 0;
@@ -304,6 +318,11 @@ struct TestSwitch {
 };
 
 static const TestSwitch testSwitches[] = {
+	{ "setTransactionDelayLatchForTesting", SetTransactionDelayLatchForTesting, []() {
+		 const bool changed = transactionDelayLatch().enabled.load(std::memory_order_acquire);
+		 transactionDelayLatch().set(false);
+		 return changed;
+	 } },
 	{ "forceTryAgainForTesting", ForceTryAgainForTesting, []() {
 		 return forceTryAgainCounter().exchange(0, std::memory_order_relaxed) != 0;
 	 } },
@@ -710,6 +729,10 @@ NAPI_MODULE_INIT() {
 		"isTransactionStagingDelayedForTesting",
 		isTransactionStagingDelayedFn
 	));
+
+	napi_value isTransactionDelayLatchedFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "isTransactionDelayLatchedForTesting", NAPI_AUTO_LENGTH, IsTransactionDelayLatchedForTesting, nullptr, &isTransactionDelayLatchedFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isTransactionDelayLatchedForTesting", isTransactionDelayLatchedFn));
 
 	napi_value isTransactionReadDelayedFn;
 	NAPI_STATUS_THROWS(::napi_create_function(
