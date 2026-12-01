@@ -802,7 +802,8 @@ napi_value TransactionHandle::get(
 	std::shared_ptr<DBHandle> dbHandleOverride,
 	int32_t flags,
 	bool hasExpectedVersion,
-	uint64_t expectedVersion
+	uint64_t expectedVersion,
+	const std::weak_ptr<ColumnFamilyDescriptor>& readColumn
 ) {
 	// Register before inspecting txn/state. Descriptor-wide close can select the
 	// transaction before the target DBHandle, and close() must not reset txn in
@@ -835,6 +836,10 @@ napi_value TransactionHandle::get(
 			::napi_throw_error(env, nullptr, "Database not open");
 			return nullptr;
 		}
+		if (readColumn.owner_before(this->dbHandle->columnDescriptor) || this->dbHandle->columnDescriptor.owner_before(readColumn)) {
+			::napi_throw_error(env, nullptr, "Database column family changed during transaction read");
+			return nullptr;
+		}
 	}
 	std::shared_ptr<DBHandle> dbHandle = dbHandleOverride ? dbHandleOverride : this->dbHandle;
 	// Cross-column-family reads enter through another DBHandle. Register against
@@ -852,8 +857,6 @@ napi_value TransactionHandle::get(
 		return nullptr;
 	}
 
-	// From the handle this read uses, which a reopen during prepareGet() may have moved to another
-	// column family.
 	const bool wantsPopulate = readWantsPopulate(flags, dbHandle);
 	VtSlotRef vtSlot;
 	if (hasExpectedVersion || wantsPopulate) {

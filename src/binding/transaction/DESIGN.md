@@ -44,11 +44,12 @@ Other owning-thread mutations still run while an admitted get may be inside `txn
 commit (`Clear()` after the write),
 `putSync`/`removeSync` (batch append), and `resetTransaction()` (deletes and recreates `txn` on a
 coordinated retry). Draining in each would block `putSync` on unrelated disk reads; the candidate
-fix is for the worker to read through the database with a pinned transaction snapshot. That the key
-is absent from the batch when the worker is queued is established by the caller: the async get's
-only caller, `Store.get()`, reaches it after a cache-tier `getSync()` in the same synchronous turn,
-which consulted the batch and did not resolve the key. The async single-key setup does not consult
-the batch; its worker's `txn->Get()` still does, which is the race above.
+fix is for the worker to read through the database with a pinned transaction snapshot. `Store.get()`
+first runs a cache-tier `getSync()` that consults the batch, but creating the async work runs an init
+hook that can stage a value or delete after that probe. A database-only worker would therefore need
+the owning thread to check staged values and deletes again after the hook, before queueing. The
+async single-key setup does not consult the batch; its worker's `txn->Get()` still does, which is
+the race above.
 
 `TransactionHandle::multiGet()` captures staged writes, deletes and cache hits on the owning thread
 with a cache-tier `MultiGet`, retaining their `PinnableSlice`s and a shared transaction snapshot
@@ -65,9 +66,10 @@ A call that reaches a transaction through its own `NativeTransaction` wrapper (`
 `getManySync`, `getCount`, `putSync`, `removeSync`, `useLog`, `setTimestamp`, `abandonWrites`, and a
 transaction-context `getRange`) holds a `TransactionOperation` whenever it reads `dbHandle` or `txn`,
 and releases it only around steps that run JavaScript (below). The setup of an async `get` holds one
-only to copy its key: after creating its work it reads the handle and `txn` under the transaction's
-async-work registration in `TransactionHandle::get()`, which `close()` drains the same way. An
-admission held across `prepareGet()` would put the work creation back under it. A foreign `destroy()`/`shutdown()` resets those in
+to copy its key and capture its column-family identity: after creating its work it reads the handle
+and `txn` under the transaction's async-work registration in `TransactionHandle::get()`, which
+`close()` drains the same way. An admission held across `prepareGet()` would put the work creation
+back under it. A foreign `destroy()`/`shutdown()` resets those in
 `TransactionHandle::close()`, from `finishClose()`'s closables sweep on its own thread.
 
 `TransactionOperation` registers with the transaction's own async-work drain through the lock-free
@@ -99,12 +101,16 @@ transaction's handle, releases, validates with `instanceof`, admits again to rec
 bind the store, and constructs the JavaScript `TransactionLog` after. An async `get`/`getMany` first
 owns its keys (`get` copies one out of the handle's shared default key buffer while admitted;
 `getMany` copies with `MultiGetBatch::copyKeys()`), so JavaScript that reuses or detaches that buffer
-cannot change which records the read returns. `prepareGet`/`prepareMultiGet` then create the work
+cannot change which records the read returns. Both own-wrapper paths capture a weak column-family
+identity under an initial admission, without pinning native resources across the hook, and reject a
+changed identity afterward. `prepareGet`/`prepareMultiGet` then create the work
 without reading transaction or handle state. `getMany` then admits and calls `multiGet()`; `get` calls
 `get()` unadmitted, which rechecks its own handle (`ownHandleDetached()`) under its registration and
-derives the verification-table slot from the handle it reads, since a reopen can move it to another
-column family. Both check before `ensureSnapshot()`, so a refused read pins no snapshot. An init hook therefore runs before the read
-establishes its snapshot and looks at staged writes, like JavaScript run before the call. `get()`/
+derives the verification-table slot from the validated handle. Both check before `ensureSnapshot()`,
+so a refused native async entry point creates no snapshot. The public single and batch reads first
+run synchronous cache probes, which can already establish the transaction snapshot before the init
+hook. The hook can also stage writes or deletes after those probes: `multiGet()` checks the batch
+again after the hook, while the point-read worker uses `txn->Get()`. `get()`/
 `multiGet()` take the prepared state after their registration, so a failed setup releases the snapshot
 and column descriptor it pinned while the registration still holds off `close()`. The `Database::*`
 by-id reads prepare the same way. In builds with fatal asserts, `enterSync()` counts admissions per
@@ -112,13 +118,16 @@ thread and `assertJavaScriptMayRun()`, called by both error builders and before 
 creation, fails while one is held. It does not see async-work registrations or handle guards.
 
 Still exposed: `commit()` creates its completion's threadsafe function (and, in legacy mode, its async
-work) while it holds the transaction's registration and a descriptor operation (#1172), and a
-`Database::*` call, by-id transaction reads included, holds its handle's `HandleOperationGuard` across
-its own error building and work creation, so a same-thread `destroy()`/`shutdown()` there still waits
-on itself (#1143).
+work) while it holds the transaction's registration and a descriptor operation (#1172).
+`Database::*` calls, by-id transaction reads included, still hold their `HandleOperationGuard` across
+error building and work creation. `DBRegistry::RefuseShutdownOnThisThread()` refuses a same-thread
+`shutdown()` before teardown, and `DBRegistry::DestroyDB()` checks for an operation on this thread
+before waiting for the path gate (#1170).
 
-After admission, a handle the owner has closed or reopened no longer belongs to this transaction's
-descriptor, so calls that use it refuse with "Database not open". `setTimestamp` and
+After admission, a handle that remains closed or was reopened on a different descriptor is refused
+with "Database not open". Reopening on the original descriptor passes `ownHandleDetached()`; async
+own-wrapper reads also require the column-family identity captured before preparation to match.
+Reopening on the original descriptor and family can therefore succeed. `setTimestamp` and
 `abandonWrites` use only the transaction and are not refused for that.
 
 `Database::*` calls that name a transaction by id take `ACQUIRE_OPERATIONS_LOCK()` before the

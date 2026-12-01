@@ -521,7 +521,8 @@ public:
 	);
 
 	/**
-	 * With no `dbHandleOverride`, refuses a closed or detached own handle.
+	 * With no `dbHandleOverride`, refuses a closed or detached own handle, or a column family that
+	 * differs from `readColumn`, captured before preparation without pinning native resources.
 	 */
 	napi_value get(
 		napi_env env,
@@ -529,7 +530,8 @@ public:
 		std::shared_ptr<DBHandle> dbHandleOverride,
 		int32_t flags,
 		bool hasExpectedVersion,
-		uint64_t expectedVersion
+		uint64_t expectedVersion,
+		const std::weak_ptr<ColumnFamilyDescriptor>& readColumn = {}
 	);
 
 	/**

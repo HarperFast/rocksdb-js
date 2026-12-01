@@ -239,6 +239,77 @@ if (mode === 'reentrant') {
 	// Bun emits async_hooks events for process.nextTick only, not for N-API async work.
 	const emitsNapiInit = !process.versions.bun && !('deno' in process.versions);
 	if (emitsNapiInit) {
+		for (const batch of [false, true]) {
+			for (const changeFamily of [false, true]) {
+				const readPath = `${path}-family-${batch}-${changeFamily}`;
+				const source = RocksDatabase.open(readPath, { name: 'a' });
+				const other = RocksDatabase.open(readPath, { name: 'b' });
+				for (const key of ['key', 'second']) {
+					source.putSync(key, 'value-a');
+					other.putSync(key, 'value-b');
+				}
+				await source.flush();
+				await other.flush();
+				other.close();
+				source.close();
+				source.open();
+				const readKeeper = RocksDatabase.open(readPath, { name: 'a' });
+				const txn = new Transaction(source.store);
+				let value: unknown;
+				assert.equal(
+					await whileCreatingWork(
+						batch ? 'transaction.getMany' : 'transaction.get',
+						() => {
+							source.close();
+							if (changeFamily) source.store.name = 'b';
+							source.open();
+						},
+						async () => {
+							value = await (batch ? txn.getMany(['key', 'second']) : txn.get('key'));
+						}
+					),
+					changeFamily ? 'Database column family changed during transaction read' : 'ok'
+				);
+				if (!changeFamily) assert.deepEqual(value, batch ? ['value-a', 'value-a'] : 'value-a');
+				txn.abort();
+				source.close();
+				readKeeper.close();
+			}
+		}
+		// Public by-id reads create work under a handle guard; shutdown must refuse inside the hook.
+		for (const batch of [false, true]) {
+			const readPath = `${path}-by-id-${batch}`;
+			const source = RocksDatabase.open(readPath);
+			source.putSync('key', 'value');
+			source.putSync('second', 'value');
+			await source.flush();
+			source.close();
+			source.open();
+			const txn = new Transaction(source.store);
+			let refusal: unknown;
+			assert.equal(
+				await whileCreatingWork(
+					batch ? 'transaction.getMany' : 'transaction.get',
+					() => {
+						try {
+							shutdown();
+						} catch (error) {
+							refusal = (error as Error).message;
+						}
+					},
+					async () => {
+						const value = await (batch
+							? source.getMany(['key', 'second'], { transaction: txn })
+							: source.get('key', { transaction: txn }));
+						assert.deepEqual(value, batch ? ['value', 'value'] : 'value');
+					}
+				),
+				'ok'
+			);
+			assert.equal(refusal, 'Cannot shut down during a database operation on this thread');
+			txn.abort();
+			source.close();
+		}
 		for (const [type, read] of [
 			['transaction.get', (txn: Transaction) => nativeGet((txn as any)._context)],
 			['transaction.getMany', (txn: Transaction) => nativeGetMany((txn as any)._context)],
@@ -363,6 +434,7 @@ if (mode === 'reentrant') {
 				'Transaction is closed',
 				type
 			);
+			if (teardown === shutdown) assert.equal(registryStatus().length, 0);
 		}
 		owner.close();
 	}

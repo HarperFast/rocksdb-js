@@ -1456,6 +1456,7 @@ napi_value Transaction::Get(napi_env env, napi_callback_info info) {
 	// The key may be in the handle's shared default key buffer, which JavaScript run by prepareGet()
 	// can overwrite, so it is copied first. get() rechecks the handle under its own registration.
 	std::string key;
+	std::weak_ptr<ColumnFamilyDescriptor> readColumn;
 	{
 		ADMIT_TRANSACTION_OPERATION("Transaction is closed");
 		// UNWRAP_DB_HANDLE_AND_OPEN() cannot be used here: it unwraps `jsThis`, which for this
@@ -1473,13 +1474,14 @@ napi_value Transaction::Get(napi_env env, napi_callback_info info) {
 			return nullptr;
 		}
 		key.assign(keySlice.data(), keySlice.size());
+		readColumn = (*txnHandle)->dbHandle->columnDescriptor;
 	}
 
 	auto read = (*txnHandle)->prepareGet(env, std::move(key), resolve, reject);
 	if (!read.state) {
 		return nullptr;
 	}
-	return (*txnHandle)->get(env, std::move(read), nullptr, optionalFlags, hasExpectedVersion, expectedVersion);
+	return (*txnHandle)->get(env, std::move(read), nullptr, optionalFlags, hasExpectedVersion, expectedVersion, readColumn);
 }
 
 /**
@@ -1546,6 +1548,15 @@ napi_value Transaction::GetMany(napi_env env, napi_callback_info info) {
 	if (!readMultiGetKeys(env, argv[0], argv[1], argv[2], keys)) {
 		return nullptr;
 	}
+	std::weak_ptr<ColumnFamilyDescriptor> readColumn;
+	{
+		ADMIT_TRANSACTION_OPERATION("Transaction is closed");
+		if (!(*txnHandle)->dbHandle) {
+			::napi_throw_error(env, nullptr, "Transaction is closed");
+			return nullptr;
+		}
+		readColumn = (*txnHandle)->dbHandle->columnDescriptor;
+	}
 	auto read = (*txnHandle)->prepareMultiGet(env, keys, argv[3], argv[4]);
 	if (!read.state) {
 		return nullptr;
@@ -1554,6 +1565,10 @@ napi_value Transaction::GetMany(napi_env env, napi_callback_info info) {
 	std::shared_ptr<DBHandle> txnDbHandle = (*txnHandle)->dbHandle;
 	if (!txnDbHandle) {
 		::napi_throw_error(env, nullptr, "Transaction is closed");
+		return nullptr;
+	}
+	if (readColumn.owner_before(txnDbHandle->columnDescriptor) || txnDbHandle->columnDescriptor.owner_before(readColumn)) {
+		::napi_throw_error(env, nullptr, "Database column family changed during transaction read");
 		return nullptr;
 	}
 	return (*txnHandle)->multiGet(env, std::move(read), txnDbHandle);
