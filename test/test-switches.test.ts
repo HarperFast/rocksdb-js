@@ -14,6 +14,7 @@ const nonDefaultArgs: Record<string, unknown[]> = {
 	disablePrelogConflictCheckForTesting: [prelogCheck !== 'off'],
 	setPrelogConflictCheckRetriesOnlyForTesting: [prelogCheck === 'always'],
 	forceDropFailureForTesting: [1],
+	setTransactionDelayLatchForTesting: [true],
 	setTransactionStagingDelayForTesting: [1, 1000],
 	setTransactionReadDelayForTesting: [1000],
 	setTransactionCommitAdmissionDelayForTesting: [1000, true],

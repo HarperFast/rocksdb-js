@@ -643,8 +643,9 @@ struct DBDescriptor final : public std::enable_shared_from_this<DBDescriptor> {
 
 		/**
 		 * Commit thread. Delivers a completed commit's `state` to its originating
-		 * env. Returns false if the tsfn is gone (env torn down or released),
-		 * or the N-API call fails — the caller then drops the state.
+		 * env. Returns false once the env is torn down or the completion is
+		 * released (see database/DESIGN.md, "A commit thread drops a completion
+		 * only when its env is gone") — the caller then drops the state.
 		 */
 		bool dispatch(void* state);
 

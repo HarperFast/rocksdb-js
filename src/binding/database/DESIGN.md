@@ -105,6 +105,15 @@ one exception, fixed here:
 `test/commit-threads.test.ts` covers the thread limit, lazy start, out-of-order resolution and the
 watermark; `test/native/transaction_log_flushed_state_test.cc` covers the flush correlation.
 
+**A commit thread drops a completion only when its env is gone.** `CommitCompletion::dispatch()`
+calls the env's TSFN, whose queue is unlimited. For such a TSFN, Node (`Push`) and Bun (`enqueue`)
+return only `napi_ok`, `napi_closing` or `napi_invalid_arg`, and the last two mean the TSFN is
+closing: we never abort it, and `release()` sets `closed` under the same mutex before it releases,
+so only the env's own teardown closes it under a dispatch. That failed call has already consumed
+our thread reference, so `dispatch()` forgets the TSFN and `release()` must not release it again
+(#1146). Any other status is a runtime contract change: `ROCKSDB_JS_ASSERT` reports it and the
+commit takes the same env-gone path.
+
 # Backup table verification
 
 `backups.verify({ verifyTables: true })` (`verifyBackupTables`, `backup_verify_tables.cpp`) must

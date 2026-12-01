@@ -21,6 +21,10 @@ inline void delayTransactionStagingForTesting() {
 		return;
 	}
 	transactionStagingDelayActive().store(true, std::memory_order_release);
+	if (transactionDelayLatch().wait()) {
+		transactionStagingDelayActive().store(false, std::memory_order_release);
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 	while (transactionStagingDelayActive().load(std::memory_order_acquire) &&
 		std::chrono::steady_clock::now() < deadline) {
@@ -747,7 +751,7 @@ PendingAsyncState<AsyncTransactionGetState> TransactionHandle::prepareGet(
 								[](napi_env doNotUse, void* data) { // execute
 									auto state = reinterpret_cast<AsyncTransactionGetState*>(data);
 									const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-									if (getDelayMs > 0) {
+									if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 										std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 									}
 									runAsyncExecute(state, [state] {
@@ -777,6 +781,10 @@ PendingAsyncState<AsyncTransactionGetState> TransactionHandle::prepareGet(
 									state->deleteAsyncWork();
 
 									if (status != napi_cancelled) {
+										// Abandonment can happen after queueing or worker execution, before this JS completion.
+										if (state->vtSlot && state->handle && state->handle->readsBypassVerificationTable()) {
+											state->vtSlot = {};
+										}
 										runAsyncComplete(env, state, [env, state] { resolveGetResult(env, "Transaction get failed", state); });
 									}
 
@@ -859,7 +867,8 @@ napi_value TransactionHandle::get(
 
 	const bool wantsPopulate = readWantsPopulate(flags, dbHandle);
 	VtSlotRef vtSlot;
-	if (hasExpectedVersion || wantsPopulate) {
+	// An abandoned transaction's staged writes must never be published or answered FRESH.
+	if ((hasExpectedVersion || wantsPopulate) && !this->readsBypassVerificationTable()) {
 		vtSlot = vtSlotFor(dbHandle, DBSettings::getInstance().getVerificationTableRaw(), state->key);
 	}
 
@@ -897,7 +906,7 @@ napi_value TransactionHandle::get(
 	return returnStatus;
 }
 
-bool TransactionHandle::getCount(
+CountScan TransactionHandle::getCount(
 	DBIteratorOptions& itOptions,
 	uint64_t& count,
 	std::shared_ptr<DBHandle> dbHandleOverride
@@ -1003,7 +1012,7 @@ PendingAsyncState<AsyncTransactionMultiGetState> TransactionHandle::prepareMulti
 								[](napi_env doNotUse, void* data) { // execute
 									auto state = reinterpret_cast<AsyncTransactionMultiGetState*>(data);
 									const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-									if (getDelayMs > 0) {
+									if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 										std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 									}
 									runAsyncExecute(state, [state] {
@@ -1159,14 +1168,20 @@ void ColumnFamilySet::removeLast(ColumnFamilyDescriptor* column) {
 	this->last = tail ? tail->raw : nullptr;
 }
 
+void TransactionHandle::abandonStagedWrites() {
+	// First, so a failure below still refuses commit.
+	this->writesAbandoned.store(true, std::memory_order_relaxed);
+	this->nonVerifyingWriters.release();
+	if (!this->lockedVTSlots.empty()) {
+		this->releaseIntent();
+	}
+}
+
 rocksdb::Status TransactionHandle::abandonForDroppedColumnFamily(
 	const std::shared_ptr<ColumnFamilyDescriptor>& column
 ) noexcept {
-	this->writesAbandoned.store(true, std::memory_order_relaxed);
 	try {
-		if (!this->lockedVTSlots.empty()) {
-			this->releaseIntent();
-		}
+		this->abandonStagedWrites();
 		return rocksdb::Status::ColumnFamilyDropped("Column family \"" + column->name + "\" was dropped");
 	} catch (...) {
 		return rocksdb::Status::MemoryLimit();

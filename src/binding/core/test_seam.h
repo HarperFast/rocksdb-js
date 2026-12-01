@@ -135,6 +135,35 @@ inline std::atomic<int>& txnGetDelayMsFlag() {
 	return delayMs;
 }
 
+// Replaces an enabled transaction test delay with a coordinator-released wait. Child fixtures
+// keep their process deadline outside the blocked native threads.
+struct TransactionDelayLatch {
+	std::atomic<bool> enabled{ false };
+	std::atomic<bool> entered{ false };
+
+	void set(bool value) {
+		this->entered.store(false, std::memory_order_release);
+		this->enabled.store(value, std::memory_order_release);
+		if (!value) {
+			this->enabled.notify_all();
+		}
+	}
+
+	bool wait() {
+		if (!this->enabled.load(std::memory_order_acquire)) {
+			return false;
+		}
+		this->entered.store(true, std::memory_order_release);
+		this->enabled.wait(true, std::memory_order_acquire);
+		return true;
+	}
+};
+
+inline TransactionDelayLatch& transactionDelayLatch() {
+	static TransactionDelayLatch latch;
+	return latch;
+}
+
 // Commit execution can run on a worker or the dedicated commit thread.
 inline std::atomic<int>& commitExecuteDelayMsFlag() {
 	static std::atomic<int> delayMs{ 0 };
@@ -267,6 +296,12 @@ inline std::atomic<int>& memoryMapBufferDelayMsFlag() {
 inline std::atomic<uint64_t>& memoryMapBufferCreateFailures() {
 	static std::atomic<uint64_t> failures{ 0 };
 	return failures;
+}
+
+// Times a descriptor close's transaction drain entered its wait with every transaction busy. Never reset.
+inline std::atomic<uint64_t>& transactionDrainWaits() {
+	static std::atomic<uint64_t> waits{ 0 };
+	return waits;
 }
 
 // Number of transaction-log abort-marker syncs to fail after the marker is written (a count). Read
@@ -562,6 +597,10 @@ inline void pauseTransactionReadForTesting() {
 		return;
 	}
 	transactionReadDelayActive().store(true, std::memory_order_release);
+	if (transactionDelayLatch().wait()) {
+		transactionReadDelayActive().store(false, std::memory_order_release);
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(delayMs);
 	while (transactionReadDelayActive().load(std::memory_order_acquire) &&
 		std::chrono::steady_clock::now() < deadline) {
@@ -607,7 +646,9 @@ enum class AsyncExceptionStage : int {
 	// Transaction::Commit() just before dispatch, with the commit fully registered.
 	CommitDispatch = 5,
 	// completeLockCallback() after onLockCallbackComplete() and its delay seam, with the pin held.
-	LockComplete = 6
+	LockComplete = 6,
+	RetryContext = 7,
+	RetryTsfn = 8
 };
 
 inline std::atomic<int>& asyncExceptionStage() {

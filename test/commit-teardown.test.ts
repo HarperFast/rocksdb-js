@@ -147,3 +147,35 @@ describe('Async commit completion vs. foreign shutdown()/destroy()', () => {
 		}
 	);
 });
+
+// Both callbacks share completeCommitWork; exercise legacy completion as well as TSFN delivery.
+describe('Coordinated retry setup exceptions', () => {
+	const modes = [{ mode: '0' }, { mode: '1' }, { mode: '2' }];
+	it
+		.skipIf(!!process.versions.deno)
+		.each(modes.flatMap((mode) => [7, 8].map((stage) => ({ ...mode, stage }))))(
+		'rejects and drains the next result (stage=$stage, mode=$mode)',
+		{ timeout: 30_000 },
+		async ({ mode, stage }) => {
+			const { code, signal, stdout, stderr, timedOut } = await runChild(
+				process.execPath,
+				[
+					join(__dirname, 'fixtures', 'fork-commit-retry-exception.mts'),
+					generateDBPath(),
+					String(stage),
+				],
+				{
+					deadlineMs: 20_000,
+					env: { ...process.env, ROCKSDB_JS_COMMIT_THREAD: mode },
+				}
+			);
+			expect({ code, signal, stderr, timedOut }).toEqual({
+				code: 0,
+				signal: null,
+				stderr: '',
+				timedOut: false,
+			});
+			expect(stdout).toContain('"ok":true');
+		}
+	);
+});

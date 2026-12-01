@@ -205,3 +205,12 @@ that lock before anything else. `~TransactionHandle` can run under `txnsMutex`
 registry cannot be holding it then. Covered by `test/transactions.test.ts`,
 `test/transaction-orphan-gc.test.ts` and the `async-get-handle-closed` mode of
 `test/fixtures/transaction-orphan-dependents.mts`.
+
+# Commit completion exception ownership
+
+`completeCommitWork` rejects a live caller when settlement throws, before its commit state is
+freed, for both libuv and TSFN delivery.
+`PendingRetryNow` holds the retry TSFN until `ParkTimeoutRegistry::schedule` succeeds; callback
+references remain on the commit state until that handoff so an allocation failure can still reject.
+The tracker reference is scoped across setup, and a failed schedule removes its partial deadline.
+After publication, the registry owns the wake and the TSFN finalizer owns the callback references.
