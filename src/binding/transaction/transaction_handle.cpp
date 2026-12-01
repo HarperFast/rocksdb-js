@@ -843,6 +843,10 @@ napi_value TransactionHandle::get(
 			state->deleteAsyncWork();
 
 			if (status != napi_cancelled) {
+				// Abandonment can happen after queueing or worker execution, before this JS completion.
+				if (state->vtSlot && state->handle->readsBypassVerificationTable()) {
+					state->vtSlot = {};
+				}
 				runAsyncComplete(env, state, [env, state] { resolveGetResult(env, "Transaction get failed", state); });
 			}
 

@@ -1460,13 +1460,17 @@ describe('Verification Table', () => {
 			}));
 
 		it.each([
-			['transaction', 'populateVersion'],
-			['database', 'populateVersion'],
-			['transaction', 'expectedVersion'],
-			['database', 'expectedVersion'],
+			['transaction', 'populateVersion', 'before queueing'],
+			['transaction', 'populateVersion', 'after queueing'],
+			['database', 'populateVersion', 'before queueing'],
+			['database', 'populateVersion', 'after queueing'],
+			['transaction', 'expectedVersion', 'before queueing'],
+			['transaction', 'expectedVersion', 'after queueing'],
+			['database', 'expectedVersion', 'before queueing'],
+			['database', 'expectedVersion', 'after queueing'],
 		] as const)(
-			'a %s-context read through an abandoned transaction with %s neither answers FRESH nor seeds the VT',
-			(context, option) =>
+			'a %s-context read with %s abandoned %s neither answers FRESH nor seeds the VT',
+			(context, option, abandonment) =>
 				dbRunner({ dbOptions: [coldOptions] }, async ({ db }) => {
 					const key = Buffer.from(`async-abandoned-${context}-${option}`);
 					const value = valueWithHeader(version);
@@ -1478,15 +1482,41 @@ describe('Verification Table', () => {
 						option === 'populateVersion' ? { populateVersion: true } : { expectedVersion: version }
 					) as any;
 					try {
-						txn.abandonWrites();
-						const read = await readCold(() =>
+						if (abandonment === 'before queueing') txn.abandonWrites();
+						const pending = readCold(() =>
 							context === 'transaction'
 								? txn.getBinary(key, options)
 								: db.getBinary(key, { ...options, transaction: txn })
 						);
+						if (abandonment === 'after queueing') txn.abandonWrites();
+						const read = await pending;
 						expect(read).not.toBe(FRESH_VERSION_FLAG);
 						expect(read.equals(value)).toBe(true);
 						expect(db.verifyVersion(key, version)).toBe(false);
+					} finally {
+						txn.abort();
+					}
+				})
+		);
+
+		it.each(['transaction', 'database'] as const)(
+			'a %s-context freshness hit becomes a cold Promise read after abandonment',
+			(context) =>
+				dbRunner({ dbOptions: [coldOptions] }, async ({ db }) => {
+					const key = Buffer.from(`abandoned-fresh-${context}`);
+					const value = valueWithHeader(version);
+					await db.put(key, value);
+					await db.flush();
+					db.populateVersion(key, version);
+					const txn = new Transaction(db.store);
+					const read = () =>
+						context === 'transaction'
+							? txn.getBinary(key, { expectedVersion: version })
+							: db.getBinary(key, { transaction: txn, expectedVersion: version });
+					try {
+						expect(read()).toBe(FRESH_VERSION_FLAG);
+						txn.abandonWrites();
+						expect(await readCold(read)).toEqual(value);
 					} finally {
 						txn.abort();
 					}

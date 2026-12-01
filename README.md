@@ -2307,9 +2307,18 @@ The freshness check works as follows:
 
 1. Pass `{ expectedVersion }` to `get()` / `getSync()`. If the slot currently records that version,
    the read is skipped and the `FRESH_VERSION_FLAG` sentinel is returned. A read through a
-   transaction whose writes were abandoned never answers FRESH and never seeds a slot.
+   transaction whose writes were abandoned never answers FRESH and never seeds a slot, including
+   a queued read that completes after abandonment.
 2. On a cold read, pass `{ populateVersion: true }` (or call `db.populateVersion()` afterward) to
    seed the slot with the version extracted from the value, so subsequent freshness checks hit.
+
+After abandonment, a `get()` / `getBinary()` call that previously returned FRESH synchronously can
+return a Promise when the value requires disk I/O. Downstream callers must handle both return forms,
+as required by the [`get()` MaybePromise contract](#dbgetkey-key-options-getoptions-maybepromiseany):
+`await` the result, or handle its Promise branch before inspecting the value. Use `getSync()` /
+`getBinarySync()` when a synchronous result is required. The transaction and database entry points
+are covered by the "freshness hit becomes a cold Promise read after abandonment" cases in
+[`test/verification-table.test.ts`](test/verification-table.test.ts).
 
 Writes through a handle opened with `verificationTable: true` invalidate the slot for each written
 key at write time, so a stale version cannot survive them, and a read seeds a slot only through

@@ -32,7 +32,8 @@ it:
 - **An abandoned transaction's reads bypass the table.** Its staged writes stay readable, but its
   intents are gone and its writer counts no longer hold an opt-in off, so a read could publish a
   version that never commits, or answer FRESH over its own staged write
-  (`TransactionHandle::readsBypassVerificationTable()`).
+  (`TransactionHandle::readsBypassVerificationTable()`). Async reads recheck in their JS completion
+  before `resolveGetResult()`, because abandonment can happen after queueing or worker execution.
 - **The table exists before an opted-in handle can write.** Writers never create it:
   `TransactionHandle::lockVTSlot()` and `Database::PutSync` record no write intent when it is
   absent, and a read that created it later could publish the committed version that an earlier
@@ -102,7 +103,9 @@ agree across every handle on a column family once any of them participates.
   sets `writesAbandoned`, which bars every later write and commit, so the staged writes can never
   land. It runs only where `close()` and `resetTransaction()` are excluded (an admitted call, or
   the commit's registered async work); an abort that defers to a teardown close leaves the release
-  to it. A commit that fails for any other reason stays committable and keeps the count. Staging
+  to it. Retryable `IsBusy` / `IsTryAgain` conflicts call `resetTransaction()`, discarding the staged
+  writes and releasing their counts; the caller must re-run the transaction body. Other commit
+  failures that retain the staged writes keep their counts until reset, close or abandonment. Staging
   through a handle is sequenced before that handle's `close()` on its owner thread, so `OpenDB`
   reads the handle count first and the writer count second. The count (`NonVerifyingWriterCount`)
   is its own allocation and doubles as its reference count: holding the `ColumnFamilyDescriptor`
