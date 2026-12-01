@@ -151,37 +151,14 @@ inline std::atomic<int>& commitDispatchFailureFlag() {
 	return pending;
 }
 
-inline bool testConsumeCount(std::atomic<int>& counter) {
-	int cur = counter.load(std::memory_order_relaxed);
+inline bool testConsumeCommitDispatchFailure() {
+	int cur = commitDispatchFailureFlag().load(std::memory_order_relaxed);
 	while (cur > 0) {
-		if (counter.compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed)) {
+		if (commitDispatchFailureFlag().compare_exchange_weak(cur, cur - 1, std::memory_order_relaxed)) {
 			return true;
 		}
 	}
 	return false;
-}
-
-inline bool testConsumeCommitDispatchFailure() {
-	return testConsumeCount(commitDispatchFailureFlag());
-}
-
-inline std::atomic<int>& commitDispatchCallFailureFlag() {
-	static std::atomic<int> pending{ 0 };
-	return pending;
-}
-
-// Completion tsfn calls that succeed before the injected failures start.
-inline std::atomic<int>& commitDispatchCallFailureSkipFlag() {
-	static std::atomic<int> pending{ 0 };
-	return pending;
-}
-
-inline bool testConsumeCommitDispatchCallFailure() {
-	if (commitDispatchCallFailureFlag().load(std::memory_order_relaxed) <= 0 ||
-		testConsumeCount(commitDispatchCallFailureSkipFlag())) {
-		return false;
-	}
-	return testConsumeCount(commitDispatchCallFailureFlag());
 }
 
 // Upper bound, in milliseconds, that a cancellable manual compactRange() parks
@@ -284,19 +261,6 @@ inline std::atomic<int>& clearDeleteDelayMsFlag() {
 inline std::atomic<int>& memoryMapBufferDelayMsFlag() {
 	static std::atomic<int> delayMs{ 0 };
 	return delayMs;
-}
-
-// Cumulative native results parked after retirement, for blocking-JS test synchronization.
-inline std::atomic<uint64_t>& commitParkedDeliveries() {
-	static std::atomic<uint64_t> parked{ 0 };
-	return parked;
-}
-
-// Parked commits a retired completion's finalizer closed without JS because
-// their env was gone. Never reset.
-inline std::atomic<uint64_t>& commitFinalizerSkippedDeliveries() {
-	static std::atomic<uint64_t> skipped{ 0 };
-	return skipped;
 }
 
 // Failed native mapping-buffer creates. Never reset.
@@ -413,12 +377,6 @@ inline void initializeTestSeams() {
 		);
 		commitDispatchFailureFlag().store(
 			testDelayMs("ROCKSDB_JS_COMMIT_DISPATCH_FAILURE"), std::memory_order_relaxed
-		);
-		commitDispatchCallFailureFlag().store(
-			testDelayMs("ROCKSDB_JS_COMMIT_DISPATCH_CALL_FAILURE"), std::memory_order_relaxed
-		);
-		commitDispatchCallFailureSkipFlag().store(
-			testDelayMs("ROCKSDB_JS_COMMIT_DISPATCH_CALL_FAILURE_SKIP"), std::memory_order_relaxed
 		);
 		compactCancelDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_COMPACT_DELAY_MS"), std::memory_order_relaxed
