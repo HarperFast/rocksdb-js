@@ -1191,6 +1191,9 @@ export const getTransactionLogMapCount: () => number = binding.getTransactionLog
 export const getTransactionLogMapBufferCreateFailures: () => number =
 	binding.getTransactionLogMapBufferCreateFailures;
 
+/** Process-wide count of times a database close entered its wait for a busy transaction (test probe). */
+export const getTransactionDrainWaits: () => number = binding.getTransactionDrainWaits;
+
 /**
  * Whether this runtime can back transaction-log memory maps with a SharedArrayBuffer: the shared
  * buffer API is exported and the addon could be pinned. An individual mapping can still fall back to
@@ -1252,6 +1255,14 @@ export const setPrelogConflictCheckRetriesOnlyForTesting: (retriesOnly: boolean)
  */
 export const forceDropFailureForTesting: (mode: 0 | 1 | 2) => void =
 	binding.forceDropFailureForTesting;
+
+/** Replaces enabled transaction read/write test delays with an untimed latch; false releases it. */
+export const setTransactionDelayLatchForTesting: (enabled: boolean) => void =
+	binding.setTransactionDelayLatchForTesting;
+
+/** Reports whether a transaction call has entered the armed test latch. */
+export const isTransactionDelayLatchedForTesting: () => boolean =
+	binding.isTransactionDelayLatchedForTesting;
 
 /** Parks one selected transaction write after its retirement precheck. */
 export const setTransactionStagingDelayForTesting: (countdown: number, delayMs: number) => void =
