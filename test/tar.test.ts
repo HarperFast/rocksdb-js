@@ -1,5 +1,5 @@
 import { TarEncoder, type TarSink } from '../src/tar.ts';
-import { Parser } from 'tar';
+import { entriesSync } from 'tar';
 import { describe, expect, it } from 'vitest';
 
 /** Collects everything written to a sink into a single Buffer. */
@@ -18,21 +18,12 @@ function collector(): { sink: TarSink; bytes: () => Buffer } {
 type ParsedEntry = { path: string; size: number; data: Buffer };
 
 /** Unpacks a tar archive with the real `tar` package and returns its entries. */
-function parseTar(archive: Buffer): Promise<ParsedEntry[]> {
-	return new Promise((resolve, reject) => {
-		const entries: ParsedEntry[] = [];
-		const parser = new Parser();
-		parser.on('entry', (entry) => {
-			const parts: Buffer[] = [];
-			entry.on('data', (c: Buffer) => parts.push(c));
-			entry.on('end', () => {
-				entries.push({ path: entry.path, size: entry.size ?? 0, data: Buffer.concat(parts) });
-			});
-		});
-		parser.on('end', () => resolve(entries));
-		parser.on('error', reject);
-		parser.end(archive);
-	});
+function parseTar(archive: Uint8Array): ParsedEntry[] {
+	return Array.from(entriesSync(archive), (entry) => ({
+		path: entry.path,
+		size: entry.size,
+		data: Buffer.from(entry.bytes()),
+	}));
 }
 
 describe('TarEncoder', () => {
@@ -53,7 +44,7 @@ describe('TarEncoder', () => {
 		}
 		await tar.finalize();
 
-		const entries = await parseTar(bytes());
+		const entries = parseTar(bytes());
 		expect(entries.map((e) => e.path).sort()).toEqual(Object.keys(files).sort());
 		for (const entry of entries) {
 			expect(entry.size).toBe(files[entry.path].length);
@@ -72,7 +63,7 @@ describe('TarEncoder', () => {
 		}
 		await tar.finalize();
 
-		const [entry] = await parseTar(bytes());
+		const [entry] = parseTar(bytes());
 		expect(entry.path).toBe('big.sst');
 		expect(entry.data).toEqual(payload);
 	});
@@ -120,7 +111,7 @@ describe('TarEncoder', () => {
 			expect(order.indexOf(`end:${i}`)).toBe(order.indexOf(`start:${i}`) + 1);
 		}
 		// Round-trips despite the async sink.
-		const [entry] = await parseTar(Buffer.concat(chunks));
+		const [entry] = parseTar(Buffer.concat(chunks));
 		expect(entry.path).toBe('a');
 		expect(entry.data).toEqual(Buffer.from('hello'));
 	});
@@ -145,7 +136,7 @@ describe('TarEncoder', () => {
 		await tar.addFileData(longPath, Buffer.from('log-bytes'));
 		await tar.finalize();
 
-		const [entry] = await parseTar(bytes());
+		const [entry] = parseTar(bytes());
 		expect(entry.path).toBe(longPath); // reader rejoins prefix + '/' + name
 		expect(entry.data).toEqual(Buffer.from('log-bytes'));
 	});

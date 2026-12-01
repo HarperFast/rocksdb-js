@@ -87,6 +87,11 @@ struct DBRegistryEntry final {
 	// (macOS `/var` vs `/private/var`, a symlink, a relative path). Empty only
 	// for a path no descriptor in this process ever opened.
 	std::string reportedPath;
+	// Set by the exit shutdown when process.exit() ran inside a call admitted
+	// through one of this descriptor's handles. That call never returns, so
+	// later shutdowns, purges and destroys leave the descriptor open rather than
+	// wait for it; only the last env's Teardown() releases it.
+	bool abandonedAtExit = false;
 
 	// Default constructor
 	DBRegistryEntry() : condition(std::make_shared<std::condition_variable>()) {}
@@ -229,7 +234,17 @@ public:
 	static void ReleaseParkTimeoutsByEnv(napi_env env);
 	static void ReleaseLogRefsByEnv(napi_env env);
 	static void ReleaseLockCallbacksByEnv(napi_env env);
-	static void Shutdown();
+	/**
+	 * Throws if a call admitted on this thread is still running further down its
+	 * stack, which `finishClose()` would wait for forever. Changes nothing.
+	 */
+	static void RefuseShutdownOnThisThread();
+	/**
+	 * `exiting` is the main thread's exit shutdown: instead of refusing, it marks
+	 * the descriptors such a call is using `abandonedAtExit`, closes the rest,
+	 * and then throws to report them.
+	 */
+	static void Shutdown(bool exiting = false);
 	/**
 	 * Rejects every later `OpenDB()` for the rest of the process. The
 	 * main-thread exit shutdown sets it before its sweep: workers keep running
@@ -264,25 +279,29 @@ public:
 	static size_t Size();
 };
 
-/**
- * Drops an async operation's descriptor pin, then retries the registry purge that pin may have
- * made a racing close skip (HarperFast/rocksdb-js#672). The callers are destructors and completions,
- * so when copying the key throws, the pin is dropped without the retry and the database stays open
- * until shutdown.
- */
-inline void releaseDescriptorPin(std::shared_ptr<DBDescriptor>& descriptor) noexcept {
+inline std::shared_ptr<const DBKey> releaseDescriptorPinKeepingKey(std::shared_ptr<DBDescriptor>& descriptor) noexcept {
 	if (!descriptor) {
+		return nullptr;
+	}
+	std::shared_ptr<const DBKey> key = descriptor->registryKey;
+	descriptor.reset();
+	return key;
+}
+
+/** Noexcept: no C++ exception may cross the N-API boundary or leave a destructor. */
+inline void retryPurgeAfterPinRelease(const std::shared_ptr<const DBKey>& key) noexcept {
+	if (!key) {
 		return;
 	}
-	std::optional<DBKey> key;
 	try {
-		key.emplace(descriptorKey(*descriptor));
+		DBRegistry::PurgeIfUnreferenced(*key);
 	} catch (...) {
 	}
-	descriptor.reset();
-	if (key) {
-		DBRegistry::PurgeIfUnreferenced(*key);
-	}
+}
+
+/** Always retries (#672); see src/binding/napi/DESIGN.md for why there is no `use_count()` gate. */
+inline void releaseDescriptorPin(std::shared_ptr<DBDescriptor>& descriptor) noexcept {
+	retryPurgeAfterPinRelease(releaseDescriptorPinKeepingKey(descriptor));
 }
 
 } // namespace rocksdb_js

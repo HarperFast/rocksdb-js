@@ -634,6 +634,21 @@ overlapping catch-ups on a backlogged follower can exhaust the default four-thre
 unrelated `fs`/`dns`/`crypto` work in the process. Await one before starting the next rather than
 firing one per timer tick.
 
+**Known issue ([#1189](https://github.com/HarperFast/rocksdb-js/issues/1189)):** a RocksDB bug can
+stop a secondary from picking up flushed data. Values of 2KB or more live in blob files. If the primary deletes a blob file the secondary never saw while an older
+blob file is still in use, every later catch-up succeeds but brings in nothing the primary has
+flushed since. The secondary keeps replaying the primary's WAL, so it can show newer unflushed
+writes while older flushed ones are missing, and it keeps those replayed memtables in memory (the
+`rocksdb.num-immutable-mem-table` stat from `db.getStats()` can grow with each primary flush).
+Reopening the secondary does not help: it is just as stale, and it loses what it had replayed from
+the WAL. Two things on the primary clear it, after which the next catch-up advances:
+
+- Closing and reopening the primary database, which writes a new MANIFEST without the dropped file.
+  Every handle on that path in the process must close first (all column families and
+  `worker_threads`), or the underlying database stays open and nothing changes.
+- `db.compact({ bottommost: true })`, which rewrites every blob file. It covers only the handle's own
+  column family, so run it on the primary handle of each column family that stalled.
+
 ```typescript
 const primary = RocksDatabase.open('/path/to/database');
 const follower = RocksDatabase.open('/path/to/database', {
@@ -748,6 +763,10 @@ native database, without waiting out a write stall, so a database whose files ou
 deletion fails, or the process dies first) keeps writes made with `disableWAL`. If that flush fails,
 destruction still deletes the database and reports the flush error through `database:closeFailed`;
 only when the deletion then fails too are the unflushed `disableWAL` writes lost.
+
+Called from JavaScript that a synchronous call on the same database runs on the same thread (an
+options getter, for example), `destroy()` throws "Cannot destroy the database during one of its own
+operations" and changes nothing, because it would wait for that call forever.
 
 ```typescript
 db.destroy();
@@ -3002,15 +3021,18 @@ The `shutdown()` will flush all in-memory data to disk and cancel outstanding ba
 compactions, for all open databases. It throws the first close failure after attempting every
 claimed database; call it again to retry any descriptor whose native teardown did not complete. It
 reports pending destroy-cleanup tombstones without deleting their paths; retry those with an
-explicit `destroy()`.
+explicit `destroy()`. Called from JavaScript that a synchronous database call runs on the same
+thread, it throws "Cannot shut down during a database operation on this thread" and changes
+nothing.
 
 You do not need to call it at exit. When rocksdb-js loads on the main thread, it registers a
 `process.on('exit')` listener that runs the same shutdown, so a `process.exit()` (which skips the
 native cleanup Node runs on a natural exit) still flushes and closes every database, including
 those opened by workers that are still running. That listener reports failures to stderr instead
 of throwing, and sets `process.exitCode` to 1 (unless it is already nonzero) when data may be left
-unflushed: a database another thread was still closing when the shutdown timed out, or a final
-flush that failed. Afterwards opening a database throws. It
+unflushed: a database another thread was still closing when the shutdown timed out, a final
+flush that failed, or a database left open because `process.exit()` was called from JavaScript
+that a synchronous call on it was running. Afterwards opening a database throws. It
 still runs when an earlier `exit` listener throws. It does not run when the process is killed by a
 signal it does not handle.
 
