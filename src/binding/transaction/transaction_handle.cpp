@@ -21,6 +21,10 @@ inline void delayTransactionStagingForTesting() {
 		return;
 	}
 	transactionStagingDelayActive().store(true, std::memory_order_release);
+	if (transactionDelayLatch().wait()) {
+		transactionStagingDelayActive().store(false, std::memory_order_release);
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(timeoutMs);
 	while (transactionStagingDelayActive().load(std::memory_order_acquire) &&
 		std::chrono::steady_clock::now() < deadline) {
@@ -40,6 +44,7 @@ TransactionHandle::TransactionHandle(napi_env env, std::shared_ptr<DBHandle> dbH
 	owningDescriptor(dbHandle->descriptor),
 	registryLink(dbHandle->descriptor->transactionRegistryLink),
 	ownerEnv(env),
+	disableWAL(dbHandle->disableWAL),
 	disableSnapshot(disableSnapshot),
 	coordinatedRetry(false),
 	txn(nullptr),
@@ -73,9 +78,8 @@ void TransactionHandle::resetTransaction(DBDescriptor* descriptor) {
 		this->agedIntents = this->abortMarkers && settings.getTransactionLogWriteIntents();
 	}
 
-	auto dbHandle = this->dbHandle;
 	rocksdb::WriteOptions writeOptions;
-	writeOptions.disableWAL = dbHandle->disableWAL;
+	writeOptions.disableWAL = this->disableWAL;
 
 	if (descriptor->mode == DBMode::Pessimistic) {
 		auto* tdb = static_cast<rocksdb::TransactionDB*>(descriptor->db.get());
@@ -150,10 +154,7 @@ TransactionOperation::TransactionOperation(TransactionHandle& handle) :
 	admittedCall(handle.enterSync()) {
 	if (this->admittedCall) {
 		const std::shared_ptr<DBHandle>& dbHandle = handle.dbHandle;
-		// Compares control blocks, which `owningDescriptor` keeps alive, without touching a count.
-		this->handleDetached = dbHandle &&
-			(!dbHandle->descriptor || handle.owningDescriptor.owner_before(dbHandle->descriptor) ||
-				dbHandle->descriptor.owner_before(handle.owningDescriptor));
+		this->handleDetached = dbHandle && !handle.isOwningDescriptor(dbHandle->ownerDescriptor());
 	}
 }
 
@@ -560,6 +561,13 @@ void TransactionHandle::closeOrphanIfUnused() {
 	this->closeImpl(/*waitForWinner=*/false);
 }
 
+void TransactionHandle::closeDeferredAbort() noexcept {
+	if (!this->abortDeferred || this->closed.load() || this->activeAsyncWorkCount.load() > 0) {
+		return;
+	}
+	this->closeImpl(/*waitForWinner=*/false);
+}
+
 namespace {
 
 // The close() running on this thread, so a nested close() of the same handle cannot wait on itself.
@@ -628,7 +636,8 @@ void TransactionHandle::closeImpl(bool waitForWinner) noexcept {
 			txnCloseDelayActive().store(false, std::memory_order_release);
 		}
 
-		if (closeLatch.enabled.load(std::memory_order_relaxed) && this->dbHandle && this->dbHandle->descriptor &&
+		if (closeLatch.enabled.load(std::memory_order_relaxed) && this->dbHandle &&
+			std::this_thread::get_id() == this->dbHandle->ownerThreadId && this->dbHandle->descriptor &&
 			!this->dbHandle->descriptor->isClosing()) {
 			void* unclaimed = nullptr;
 			latched = closeLatch.handle.compare_exchange_strong(unclaimed, this, std::memory_order_acq_rel);
@@ -744,6 +753,9 @@ napi_value TransactionHandle::get(
 		return nullptr;
 	}
 
+	if (vtSlot && this->readsBypassVerificationTable()) {
+		vtSlot = {};
+	}
 	this->ensureSnapshot();
 	// Observed after the snapshot is established, as in getSync; the post-read CAS publishes only if
 	// no write cycle changed the slot since.
@@ -810,7 +822,7 @@ napi_value TransactionHandle::get(
 		[](napi_env doNotUse, void* data) { // execute
 			auto state = reinterpret_cast<AsyncGetState<std::shared_ptr<TransactionHandle>>*>(data);
 			const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-			if (getDelayMs > 0) {
+			if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 			}
 			runAsyncExecute(state, [state] {
@@ -840,10 +852,18 @@ napi_value TransactionHandle::get(
 			state->deleteAsyncWork();
 
 			if (status != napi_cancelled) {
+				// Abandonment can happen after queueing or worker execution, before this JS completion.
+				if (state->vtSlot && state->handle->readsBypassVerificationTable()) {
+					state->vtSlot = {};
+				}
 				runAsyncComplete(env, state, [env, state] { resolveGetResult(env, "Transaction get failed", state); });
 			}
 
+			std::shared_ptr<TransactionHandle> deferredAbort = state->handle->abortDeferred ? state->handle : nullptr;
 			delete state;
+			if (deferredAbort) {
+				deferredAbort->closeDeferredAbort();
+			}
 		},
 		state,     // data
 		&state->asyncWork // -> result
@@ -862,7 +882,7 @@ napi_value TransactionHandle::get(
 	return returnStatus;
 }
 
-bool TransactionHandle::getCount(
+CountScan TransactionHandle::getCount(
 	DBIteratorOptions& itOptions,
 	uint64_t& count,
 	std::shared_ptr<DBHandle> dbHandleOverride
@@ -1033,7 +1053,7 @@ napi_value TransactionHandle::multiGet(
 		[](napi_env doNotUse, void* data) { // execute
 			auto state = reinterpret_cast<AsyncTransactionMultiGetState*>(data);
 			const int getDelayMs = txnGetDelayMsFlag().load(std::memory_order_relaxed);
-			if (getDelayMs > 0) {
+			if (getDelayMs > 0 && !transactionDelayLatch().wait()) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(getDelayMs));
 			}
 			runAsyncExecute(state, [state] {
@@ -1070,7 +1090,11 @@ napi_value TransactionHandle::multiGet(
 			if (status != napi_cancelled) {
 				runAsyncComplete(env, state, [env, state] { resolveMultiGetResult(env, "Transaction get many failed", state); });
 			}
+			std::shared_ptr<TransactionHandle> deferredAbort = state->handle->abortDeferred ? state->handle : nullptr;
 			delete state;
+			if (deferredAbort) {
+				deferredAbort->closeDeferredAbort();
+			}
 		},
 		state,
 		&state->asyncWork
@@ -1109,14 +1133,20 @@ void ColumnFamilySet::removeLast(ColumnFamilyDescriptor* column) {
 	this->last = tail ? tail->raw : nullptr;
 }
 
+void TransactionHandle::abandonStagedWrites() {
+	// First, so a failure below still refuses commit.
+	this->writesAbandoned.store(true, std::memory_order_relaxed);
+	this->nonVerifyingWriters.release();
+	if (!this->lockedVTSlots.empty()) {
+		this->releaseIntent();
+	}
+}
+
 rocksdb::Status TransactionHandle::abandonForDroppedColumnFamily(
 	const std::shared_ptr<ColumnFamilyDescriptor>& column
 ) noexcept {
-	this->writesAbandoned.store(true, std::memory_order_relaxed);
 	try {
-		if (!this->lockedVTSlots.empty()) {
-			this->releaseIntent();
-		}
+		this->abandonStagedWrites();
 		return rocksdb::Status::ColumnFamilyDropped("Column family \"" + column->name + "\" was dropped");
 	} catch (...) {
 		return rocksdb::Status::MemoryLimit();

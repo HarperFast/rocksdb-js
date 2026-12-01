@@ -280,7 +280,7 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
 - `ROCKSDB_JS_COMMIT_DELAY_MS` - Test-only: delay on the commit thread before
   each completion callback (widens teardown race windows)
 - `ROCKSDB_JS_TXN_CLOSE_DRAIN_LATCH` - Child-process test only: park the first transaction close
-  that starts on an open database, after its drain and before it deletes the RocksDB transaction,
+  that starts on an open database on its database handle's owner thread, after its drain and before it deletes the RocksDB transaction,
   until a foreign shutdown either finds an operation in flight at its drain or reaches the close
   through its closables sweep (`isTransactionCloseAwaitedByShutdownForTesting()`). A sweep that
   returns with the close still parked, or still unfinished, is reported instead of destroying the
@@ -1171,7 +1171,15 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     secondary+BlobDB as unsupported (facebook/rocksdb#13296) while this codebase enables blob
     files unconditionally — the pinned build fd-holds blob files like SSTs (verified empirically),
     so `secondary_blob_test.cc` is the regression net that must stay green on every RocksDB
-    upgrade. The missing-file open race classifier (`core/open_status.cpp`,
+    upgrade. It also pins one known upstream failure of that pairing (#1189): once the primary
+    drops a blob file the secondary never saw, numbered above one still in use, the point-in-time
+    replay counts every later version as incomplete. Catch-up then returns OK but installs no
+    flushed data; WAL tailing continues, so the view has holes (newer unflushed writes, older
+    flushed ones missing) and retained memtables grow. A fresh secondary open is just as stale
+    until the primary writes a new MANIFEST (reopen) or rewrites every blob file.
+    `DroppedNewerBlobFileStallsCatchUp` asserts the stale result (and
+    `PrimaryReopenClearsStalledCatchUp` asserts the stall as its precondition), so flip both when an
+    upgrade fixes the bug. The missing-file open race classifier (`core/open_status.cpp`,
     `ERR_CONCURRENT_COMPACTION`) matches `.sst`, `.blob`, AND `.log` at a filename-token boundary —
     a live writer reclaims all three (compaction inputs, blob GC, flushed WAL segments) and each
     was observed as the file the read-only open tripped on. (A secondary open rarely needs it: its
@@ -1419,7 +1427,10 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     staged writes, so a caller that catches either refusal rather than letting it propagate must not
     read a value back through that transaction and carry it forward. That is deliberate — reads stay
     valid so a caller can inspect state before aborting — but unlike `abandonWrites()` the state is
-    now reachable as a side effect of a failed write, so it is the caller-visible half worth knowing. Every explicit log-stage claim release passes the live
+    now reachable as a side effect of a failed write, so it is the caller-visible half worth knowing.
+    The same transition also releases the transaction's `nonVerifyingWriters` counts, and its reads,
+    while still served, bypass the verification table (`src/binding/core/DESIGN.md`, participation
+    and "Who may publish"). Every explicit log-stage claim release passes the live
     descriptor — including synchronous log-write failure — so the last release retries reclamation
     immediately rather than waiting for an unrelated drop/open/close.
 
@@ -1552,7 +1563,10 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     set, so an earlier `exit` listener that throws cannot skip it (a JS flag keeps it to one run).
     Its waits are as unbounded as the last-env hook's: `finishClose()` drains in-flight operations
     without a timeout (invariant 6), and returning early instead would leave RocksDB threads running
-    into static destruction. The `shutdownOnExit`
+    into static destruction. The one exception is a drain the exiting stack itself holds
+    (`process.exit()` from JavaScript inside a synchronous call): that descriptor is marked
+    `abandonedAtExit` and left open, and later shutdowns, purges and destroys skip it
+    (`src/binding/database/DESIGN.md`, "Re-entrant teardown"). The `shutdownOnExit`
     config option skips the listener, restoring the old behaviour for callers that simulate a crash
     with `process.exit()`; it does not stop a cleanup hook that does run (a natural exit, or
     `process.exit()` under a Bun release that runs the main env's hook) from flushing. Covered by `test/process-exit-shutdown.test.ts`.

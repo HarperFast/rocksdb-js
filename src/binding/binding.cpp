@@ -47,6 +47,13 @@ namespace rocksdb_js {
  * Shutdown function to ensure that we write in-memory data from all databases.
  */
 napi_value Shutdown(napi_env env, napi_callback_info info) {
+	// A refusal is not a failed shutdown: it releases nothing, listeners included.
+	try {
+		DBRegistry::RefuseShutdownOnThisThread();
+	} catch (const std::exception& exception) {
+		::napi_throw_error(env, nullptr, exception.what());
+		return nullptr;
+	}
 	auto& stats = DBStats::getInstance();
 	const uint64_t watchdogShutdownGeneration = stats.beginWriteBufferManagerWatchdogShutdown();
 	std::string error;
@@ -114,7 +121,7 @@ napi_value ShutdownOnExit(napi_env env, napi_callback_info info) {
 		auto& stats = DBStats::getInstance();
 		const uint64_t watchdogShutdownGeneration = stats.beginWriteBufferManagerWatchdogShutdown();
 		runCleanupStep("open fence", []() { DBRegistry::FenceOpensForExit(); });
-		runCleanupStep("database registry", []() { DBRegistry::Shutdown(); });
+		runCleanupStep("database registry", []() { DBRegistry::Shutdown(true); });
 		flushed = false;
 		runCleanupStep("database registry teardown", [&]() { flushed = DBRegistry::Teardown(true); });
 		runCleanupStep("global events", []() { GlobalEvents::Shutdown(); });
@@ -165,6 +172,20 @@ napi_value ForceDropFailureForTesting(napi_env env, napi_callback_info info) {
 	forceDropFailureMode().store(mode, std::memory_order_relaxed);
 	napi_value result;
 	NAPI_STATUS_THROWS(::napi_get_undefined(env, &result));
+	return result;
+}
+
+napi_value SetTransactionDelayLatchForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD_ARGV(1);
+	bool enabled = false;
+	NAPI_STATUS_THROWS(::napi_get_value_bool(env, argv[0], &enabled));
+	transactionDelayLatch().set(enabled);
+	NAPI_RETURN_UNDEFINED();
+}
+
+napi_value IsTransactionDelayLatchedForTesting(napi_env env, napi_callback_info info) {
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, transactionDelayLatch().entered.load(std::memory_order_acquire), &result));
 	return result;
 }
 
@@ -311,6 +332,11 @@ struct TestSwitch {
 };
 
 static const TestSwitch testSwitches[] = {
+	{ "setTransactionDelayLatchForTesting", SetTransactionDelayLatchForTesting, []() {
+		 const bool changed = transactionDelayLatch().enabled.load(std::memory_order_acquire);
+		 transactionDelayLatch().set(false);
+		 return changed;
+	 } },
 	{ "forceTryAgainForTesting", ForceTryAgainForTesting, []() {
 		 return forceTryAgainCounter().exchange(0, std::memory_order_relaxed) != 0;
 	 } },
@@ -496,6 +522,12 @@ napi_value CoolTransactionLogs(napi_env env, napi_callback_info info) {
 napi_value GetTransactionLogMapCount(napi_env env, napi_callback_info info) {
 	napi_value result;
 	NAPI_STATUS_THROWS(::napi_create_int64(env, MemoryMap::liveCount.load(std::memory_order_relaxed), &result));
+	return result;
+}
+
+napi_value GetTransactionDrainWaits(napi_env env, napi_callback_info info) {
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_create_int64(env, static_cast<int64_t>(transactionDrainWaits().load(std::memory_order_relaxed)), &result));
 	return result;
 }
 
@@ -712,6 +744,10 @@ NAPI_MODULE_INIT() {
 		isTransactionStagingDelayedFn
 	));
 
+	napi_value isTransactionDelayLatchedFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "isTransactionDelayLatchedForTesting", NAPI_AUTO_LENGTH, IsTransactionDelayLatchedForTesting, nullptr, &isTransactionDelayLatchedFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isTransactionDelayLatchedForTesting", isTransactionDelayLatchedFn));
+
 	napi_value isTransactionReadDelayedFn;
 	NAPI_STATUS_THROWS(::napi_create_function(
 		env,
@@ -826,6 +862,10 @@ NAPI_MODULE_INIT() {
 	napi_value getTransactionLogMapBufferCreateFailuresFn;
 	NAPI_STATUS_THROWS(::napi_create_function(env, "getTransactionLogMapBufferCreateFailures", NAPI_AUTO_LENGTH, GetTransactionLogMapBufferCreateFailures, nullptr, &getTransactionLogMapBufferCreateFailuresFn));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "getTransactionLogMapBufferCreateFailures", getTransactionLogMapBufferCreateFailuresFn));
+
+	napi_value getTransactionDrainWaitsFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "getTransactionDrainWaits", NAPI_AUTO_LENGTH, GetTransactionDrainWaits, nullptr, &getTransactionDrainWaitsFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "getTransactionDrainWaits", getTransactionDrainWaitsFn));
 
 	// supportsSharedTransactionLogMaps function (test/diagnostics)
 	napi_value supportsSharedTransactionLogMapsFn;

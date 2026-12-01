@@ -1,13 +1,19 @@
 import { RocksDatabase, registryStatus, steadyClockNow, Transaction } from '../../src/index.ts';
+import {
+	getTransactionDrainWaits,
+	isTransactionDelayLatchedForTesting,
+	setTransactionDelayLatchForTesting,
+} from '../../src/load-binding.ts';
 import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 
 // ROCKSDB_JS_TXN_GET_DELAY_MS parks the transaction's async get, admitted and
 // registered, before its worker checks for cancellation. ABORT_DURING picks the
 // race: `admitted` starts the foreign destroy while abort() waits on that get,
 // `owner-closed` does the same after this thread closed its own handle, and
-// `closing` runs abort() after the destroy has already published `closing`.
+// `closing` latches the get until abort() has run and destroy has entered the drain wait.
 const path = process.argv[2];
 const mode = process.env.ABORT_DURING;
 if (!path || (mode !== 'admitted' && mode !== 'owner-closed' && mode !== 'closing')) {
@@ -46,15 +52,24 @@ function nextMessage(): Promise<any> {
 const ready = await nextMessage();
 if (!ready.ready) throw new Error(`Worker failed to initialize: ${JSON.stringify(ready)}`);
 
+const drainWaits = getTransactionDrainWaits();
 const txn = new Transaction(db.store);
 txn.putSync('staged', 'value');
 const issuedAt = steadyClockNow();
+if (mode === 'closing') setTransactionDelayLatchForTesting(true);
 const read = txn.get('cold');
 assert.ok(read instanceof Promise, 'expected a cold-cache async read');
 const settled = read.then(
 	() => 'resolved',
 	(error: Error) => error.message
 );
+if (mode === 'closing') {
+	const deadline = Date.now() + 5000;
+	while (!isTransactionDelayLatchedForTesting()) {
+		assert(Date.now() < deadline, 'Async get did not reach its latch');
+		await delay(1);
+	}
+}
 if (mode === 'owner-closed') {
 	// The worker's handle keeps the database open; this handle's descriptor is gone.
 	db.close();
@@ -86,6 +101,15 @@ if (mode === 'closing') {
 	assert.throws(() => txn.commitSync(), /Database is closing/);
 	// The parked get still holds teardown's close(), so `state` is Pending here.
 	assert.throws(() => (txn as any)._context.commitSync(), { code: 'ERR_WRITES_ABANDONED' });
+	const deadline = Date.now() + 5000;
+	while (getTransactionDrainWaits() === drainWaits) {
+		assert(Date.now() < deadline, 'Destroy did not enter the transaction drain wait');
+		await delay(1);
+	}
+	// Keep the call parked long enough to reject a return to millisecond polling.
+	await delay(50);
+	assert.equal(getTransactionDrainWaits() - drainWaits, 1);
+	setTransactionDelayLatchForTesting(false);
 } else {
 	// The destroy cannot have started yet, so abort() must take the guarded drain.
 	assert.ok(started - issuedAt < 500, `abort() started ${started - issuedAt}ms after the get`);
@@ -105,6 +129,13 @@ if (mode !== 'closing') {
 		destroyAfterGet >= 950,
 		`destroy finished ${destroyAfterGet}ms after the get was issued`
 	);
+}
+const waits = getTransactionDrainWaits() - drainWaits;
+if (mode === 'closing') {
+	assert.equal(waits, 1);
+} else {
+	// These cases use a timed get; destroy can reach the sweep after it finishes.
+	assert.ok(waits <= 3, `transaction drain entered its wait ${waits} times`);
 }
 assert.equal(
 	registryStatus().some((entry) => entry.path === path),

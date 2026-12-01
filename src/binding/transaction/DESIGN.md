@@ -9,8 +9,15 @@ commit, `Rollback()` reports an invalid state, which abort used to throw as "Tra
 failed" after the transaction was already gone.
 
 That drain can wait on a disk read, so with work in flight Abort holds a descriptor `OperationGuard`
-until `close()` returns, and leaves the close to a teardown that is already under way (a closing or
-destroyed descriptor) rather than wait for its sweep. The guard pins
+until `close()` returns. On a closing or destroyed descriptor it does not wait: it closes admission
+and sets `abortDeferred`, and the last in-flight read's completion closes the transaction on the
+owning thread (`closeDeferredAbort()`) unless the sweep got there first. Leaving it to the sweep
+alone was not enough: a quarantined descriptor (failed close-time flush) is closing, but
+`finishClose()` threw before its sweep, so the transaction kept its snapshot, write intents and log
+position until a retry (HarperFast/rocksdb-js#1148). `closeDeferredAbort()` takes "no read in
+flight" from `activeAsyncWorkCount`, which a refused `enterSync()` on the owning thread raises
+transiently ([synchronous admission](#synchronous-admission)). So it must run on that thread: from
+the read's libuv execute, a refused `txn.getSync()` could make it skip the only close. The guard pins
 `TransactionHandle::owningDescriptor`, a weak reference fixed at construction:
 `dbHandle->descriptor` is gone once the owner has closed its handle, and another env can still
 hold the database open. Locking it can make a concurrent last-handle close skip its purge, so
@@ -20,14 +27,18 @@ Abort retries `DBRegistry::PurgeIfUnreferenced` after releasing it, as backup an
 handle's own mutex it either closes admission or reports work in flight, so no get from any env
 can slip in between. Only the in-flight case touches the descriptor (Harper ends every read-only
 transaction with an abort). The idle case needs no guard: `close()` itself keeps a foreign sweep
-waiting ([close ownership](#close-ownership)). An already-cancelled handle means a teardown `close()`
-owns the transaction. Abort then only sets the atomic `writesAbandoned`, so the transaction refuses
-later writes and commits before that `close()` runs; it leaves `state` to the `close()`, which writes
-it concurrently.
+waiting ([close ownership](#close-ownership)). An already-cancelled handle has a close coming: a
+teardown `close()`, or an earlier deferred abort's read completion. Abort then only sets the atomic
+`writesAbandoned`, so the transaction refuses later writes and commits before that `close()` runs;
+it leaves `state` to the `close()`, which writes it concurrently. Every transaction async read's
+completion must call `closeDeferredAbort()`; today those are `get` and `multiGet`, the only work
+that can be in flight on a `Pending` transaction.
 
 Covered by `test/transactions.test.ts` (aborts with async gets in flight; an ASan build with
 `max_free_fill_size` faults on an abort that does not drain first) and
-`test/fixtures/fork-abort-get-destroy.mts` (abort and a foreign destroy, in each order).
+`test/fixtures/fork-abort-get-destroy.mts` (abort and a foreign destroy, in each order) and
+`fork-abort-get-quarantine.mts` (abort with `get`/`getMany` reads in flight on a quarantined
+database).
 
 Other owning-thread mutations still run while an admitted get may be inside `txn->Get()`:
 commit (`Clear()` after the write),
@@ -117,7 +128,7 @@ It runs off RocksDB's write thread without the DB mutex, as RocksDB's own parall
 
 The old completion did a check-then-store (`if (state == Committing) state = Pending`). A `close()` that landed between the two set `Aborted` and deleted `txn`, and the store then put the handle back to `Pending`. That leaves a `Pending` handle with no transaction, which `commit()`/`commitSync()` would admit again (HarperFast/rocksdb-js#769). `Commit`/`CommitSync` take `Pending` → `Committing` with a compare-exchange for the same reason, and reject as already aborted when it fails.
 
-Reads are relaxed. They gate operations on the owning thread and order no data, and `state` is read on every get, put and remove, where a `seq_cst` access would add a barrier. A check that must not run past a concurrent abort needs a `transition()`, not a `load()`. A `commitSync()` registers with the transaction's async-work drain, as an async commit does, so a foreign `close()` waits for it (`test/fixtures/fork-commit-sync-shutdown.mts`). It then reads `dbHandle->descriptor`, through `DBHandle::ownerDescriptor()`, for the descriptor operation it holds through the commit. That read is safe only on the handle's owner thread, the one thread that resets it, which the accessor asserts in debug builds. A foreign close that lands before either registration is refused, by the transaction or by the closing descriptor (`test/fixtures/fork-commit-sync-closing.mts`).
+Reads are relaxed. They gate operations on the owning thread and order no data, and `state` is read on every get, put and remove, where a `seq_cst` access would add a barrier. A check that must not run past a concurrent abort needs a `transition()`, not a `load()`. A `commitSync()` registers with the transaction's async-work drain, as an async commit does, so a foreign `close()` waits for it (`test/fixtures/fork-commit-sync-shutdown.mts`). It then reads `dbHandle->descriptor`, through `DBHandle::ownerDescriptor()`, for the descriptor operation it holds through the commit. That read is safe only on the handle's owner thread, the one thread that resets it, which the accessor asserts in debug builds. An async commit takes its operation the same way during setup; its log and commit stages then run on other threads and check only that operation's descriptor (`operationDescriptor`), because the owner's `DBHandle::close()` does not wait for them before resetting `dbHandle->descriptor`. A commit dispatched before its handle closes therefore still commits while another handle keeps the database open (`fork-commit-threads.mts`, mode `close-queued`), unless it has a log batch still to write: a conflict after that write could not be reset through the closed handle, stranding the batch, so the log stage refuses it first (`dbHandle->isCancelled()`, safe there because the drain holds `dbHandle`; mode `close-queued-log-conflict`). A two-lane log lane that writes before the close can still strand it, as before. When that handle was the last and `DBRegistry::PurgeIfUnreferenced` begins native close, a lane commit whose log stage has not run is refused. An outstanding descriptor pin, such as a backup's, can defer that close; a lane commit without a log batch can still commit while the descriptor remains open. A legacy commit without a log batch itself pins the descriptor and defers the close, so it commits (`close-queued-last`). A commit set up after its handle was reopened on another database is refused too: setup takes a descriptor operation only on the transaction's own descriptor (`TransactionHandle::isOwningDescriptor`). One that conflicts while its handle is still closed is refused as closed rather than reset for a retry, which would re-run the body through that handle; a handle reopened on another database, or a teardown in progress, is not yet refused there (#1182). A foreign close that lands before either registration is refused, by the transaction or by the closing descriptor (`test/fixtures/fork-commit-sync-closing.mts`).
 
 See [lifecycle cost accounting](../../../docs/performance/transaction-state.md) for per-path CAS counts and the reproducible state-only measurement.
 
@@ -125,7 +136,7 @@ See [lifecycle cost accounting](../../../docs/performance/transaction-state.md) 
 
 `finishClose()` destroys the database right after its closables sweep, so the sweep must not return
 while any `TransactionHandle::close()` is still using `txn`. `close()` makes that hold for every caller
-(commit completions, abort, the GC finalizer's orphan close, the env reaper, the sweep itself), with no
+(commit completions, abort, a deferred abort's read completion, the GC finalizer's orphan close, the env reaper, the sweep itself), with no
 descriptor operation: the first call wins `closed` and leaves `DBDescriptor::transactions` and
 `closables` only after `txn` is deleted, and a later call waits on `closeProgress` until the winner
 finishes. Registration is what makes the sweep find an unfinished close; the sweep's own `close()`,
@@ -160,3 +171,12 @@ that lock before anything else. `~TransactionHandle` can run under `txnsMutex`
 registry cannot be holding it then. Covered by `test/transactions.test.ts`,
 `test/transaction-orphan-gc.test.ts` and the `async-get-handle-closed` mode of
 `test/fixtures/transaction-orphan-dependents.mts`.
+
+# Commit completion exception ownership
+
+`completeCommitWork` rejects a live caller when settlement throws, before its commit state is
+freed, for both libuv and TSFN delivery.
+`PendingRetryNow` holds the retry TSFN until `ParkTimeoutRegistry::schedule` succeeds; callback
+references remain on the commit state until that handoff so an allocation failure can still reject.
+The tracker reference is scoped across setup, and a failed schedule removes its partial deadline.
+After publication, the registry owns the wake and the TSFN finalizer owns the callback references.

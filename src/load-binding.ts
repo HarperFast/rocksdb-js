@@ -731,7 +731,8 @@ export type RocksDatabaseConfig = {
 	 * not skip the flush. Defaults to `true`. After it runs, databases are
 	 * closed and opening one throws, so an `exit` listener that still needs a
 	 * database must be added with `process.prependListener`. If data may be
-	 * left unflushed (a timed-out shutdown, or a failed final flush), it sets
+	 * left unflushed (a timed-out shutdown, a failed final flush, or a database
+	 * left open because `process.exit()` ran inside a synchronous call on it), it sets
 	 * `process.exitCode` to 1 unless it is already nonzero. Like the cleanup on a natural exit, it waits for in-flight native
 	 * work (a commit, flush, or backup) without a time limit. Set to `false` to
 	 * leave memtables unflushed at a Node `process.exit()`, e.g. to exercise
@@ -1108,7 +1109,9 @@ export const registryStatus: () => RegistryStatus = getRegistryStatus;
  * **Throws** the first failure it encounters: a close whose native teardown
  * failed (that descriptor stays quarantined — call `shutdown()` again to retry
  * it), or a `lifecycleWaitSeconds` timeout waiting on a concurrent
- * open/destroy/shutdown. A quarantining close also emits
+ * open/destroy/shutdown. Called from JavaScript that a synchronous database
+ * call runs on this thread (an options getter), it throws without changing
+ * anything, since it would wait for that call forever. A quarantining close also emits
  * `database:closeFailed`; a timeout has no event, so the throw is its only
  * signal.
  *
@@ -1188,6 +1191,9 @@ export const getTransactionLogMapCount: () => number = binding.getTransactionLog
 export const getTransactionLogMapBufferCreateFailures: () => number =
 	binding.getTransactionLogMapBufferCreateFailures;
 
+/** Process-wide count of times a database close entered its wait for a busy transaction (test probe). */
+export const getTransactionDrainWaits: () => number = binding.getTransactionDrainWaits;
+
 /**
  * Whether this runtime can back transaction-log memory maps with a SharedArrayBuffer: the shared
  * buffer API is exported and the addon could be pinned. An individual mapping can still fall back to
@@ -1250,6 +1256,14 @@ export const setPrelogConflictCheckRetriesOnlyForTesting: (retriesOnly: boolean)
 export const forceDropFailureForTesting: (mode: 0 | 1 | 2) => void =
 	binding.forceDropFailureForTesting;
 
+/** Replaces enabled transaction read/write test delays with an untimed latch; false releases it. */
+export const setTransactionDelayLatchForTesting: (enabled: boolean) => void =
+	binding.setTransactionDelayLatchForTesting;
+
+/** Reports whether a transaction call has entered the armed test latch. */
+export const isTransactionDelayLatchedForTesting: () => boolean =
+	binding.isTransactionDelayLatchedForTesting;
+
 /** Parks one selected transaction write after its retirement precheck. */
 export const setTransactionStagingDelayForTesting: (countdown: number, delayMs: number) => void =
 	binding.setTransactionStagingDelayForTesting;
@@ -1302,10 +1316,14 @@ export const isTransactionCommitAdmissionDelayedForTesting: () => boolean =
 /**
  * Test-only: makes the next `count` async operations reaching `stage` throw `std::bad_alloc` —
  * `1` while constructing the async state, `2` in the worker's execute, `3` in the completion, `4` in
- * the registry purge's close-claim allocation, `5` as a registered async commit is dispatched.
+ * the registry purge's close-claim allocation, `5` as a registered async commit is dispatched,
+ * `6` in a `withLock()` completion with its pin held, `7` before retry context allocation, `8` after
+ * retry TSFN creation.
  */
-export const forceAsyncExceptionForTesting: (stage: 0 | 1 | 2 | 3 | 4 | 5, count: number) => void =
-	binding.forceAsyncExceptionForTesting;
+export const forceAsyncExceptionForTesting: (
+	stage: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
+	count: number
+) => void = binding.forceAsyncExceptionForTesting;
 
 /** Delays one selected watchdog join in the concurrent-shutdown regression test. */
 export const setWriteBufferManagerJoinDelayForTesting: (

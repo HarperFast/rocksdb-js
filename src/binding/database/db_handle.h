@@ -35,7 +35,9 @@ struct DBDescriptor;
 struct DBHandle final : Closable, AsyncWorkHandle, public std::enable_shared_from_this<DBHandle> {
 	/**
 	 * The RocksDB database descriptor. Assigned and reset only on `ownerThreadId`; a foreign
-	 * `close()` leaves it set.
+	 * `close()` leaves it set. Another thread reads it only inside `close()`, or from work
+	 * registered with this handle's async-work drain, which `close()` waits out before the reset.
+	 * A commit registers with its transaction instead, so it uses the descriptor its operation pins.
 	 */
 	std::shared_ptr<DBDescriptor> descriptor;
 
@@ -131,6 +133,14 @@ struct DBHandle final : Closable, AsyncWorkHandle, public std::enable_shared_fro
 	std::atomic<uint32_t> operationsInFlight{ 0 };
 
 	std::atomic<uint32_t>* getOperationCounter() override { return &this->operationsInFlight; }
+
+	/**
+	 * Only the owning thread changes the count, and a thread that has exited
+	 * left it at zero, so a reused thread id cannot match a stale count.
+	 */
+	bool hasOperationOnThisThread() const override {
+		return this->ownerThreadId == std::this_thread::get_id() && this->operationsInFlight.load() != 0;
+	}
 
 	/**
 	 * The node environment.

@@ -126,6 +126,14 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	const std::weak_ptr<DBDescriptor> owningDescriptor;
 
 	/**
+	 * Compares control blocks, which `owningDescriptor` keeps alive, without touching a count.
+	 */
+	bool isOwningDescriptor(const std::shared_ptr<DBDescriptor>& descriptor) const {
+		return descriptor && !this->owningDescriptor.owner_before(descriptor) &&
+			!descriptor.owner_before(this->owningDescriptor);
+	}
+
+	/**
 	 * How close() leaves the registry: unlike `owningDescriptor`, it never pins
 	 * the descriptor.
 	 */
@@ -138,6 +146,12 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	 * resets from whichever thread runs it.
 	 */
 	const napi_env ownerEnv;
+
+	/**
+	 * The handle's `disableWAL` at construction. A retry resets the transaction on a commit
+	 * thread, where reading the handle's would race a reopen.
+	 */
+	const bool disableWAL;
 
 	/**
 	 * Whether to disable snapshots.
@@ -232,6 +246,11 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	std::atomic<bool> wrapperCollected{ false };
 
 	/**
+	 * An abort left the close to its in-flight reads' completions. Owning JS thread only.
+	 */
+	bool abortDeferred = false;
+
+	/**
 	 * Transaction-backed iterators whose RocksDB iterator still depends on txn.
 	 * Orphan cleanup waits for the count to reach zero. The weak map lets an
 	 * explicit commit/abort close those iterators before RocksDB mutates or
@@ -280,7 +299,10 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	 */
 	ColumnFamilySet touchedColumnFamilies;
 
-	/** Held until the RocksDB transaction is deleted; a failed first stage returns its count (core/DESIGN.md, participation). */
+	/**
+	 * Held until the RocksDB transaction is deleted or its writes are abandoned; a failed first stage
+	 * returns its count (core/DESIGN.md, participation).
+	 */
 	NonVerifyingWriterSet nonVerifyingWriters;
 
 	/**
@@ -412,6 +434,21 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	 */
 	void releaseIntent();
 
+	/**
+	 * The caller must exclude close() and resetTransaction() on this handle:
+	 * an admitted TransactionOperation, a descriptor operation `finishClose()`
+	 * drains before its sweep, or the commit's registered async work.
+	 */
+	void abandonStagedWrites();
+
+	/**
+	 * Abandoned staged writes stay readable but no intent covers them, so this
+	 * transaction's reads must neither answer FRESH nor publish a version.
+	 */
+	bool readsBypassVerificationTable() const {
+		return this->writesAbandoned.load(std::memory_order_relaxed);
+	}
+
 	void addLogEntry(std::unique_ptr<TransactionLogEntry> entry);
 
 	/**
@@ -482,6 +519,12 @@ struct TransactionHandle final : Closable, AsyncWorkHandle, std::enable_shared_f
 	 */
 	void closeOrphanIfUnused();
 
+	/**
+	 * Owning JS thread only, after a read's state is deleted. Every transaction async read's
+	 * completion must call it, or an abort deferred to that read is never closed.
+	 */
+	void closeDeferredAbort() noexcept;
+
 private:
 	/**
 	 * noexcept: completion is published only once `txn` is deleted, so a throw must end the
@@ -510,10 +553,9 @@ public:
 	 * @param dbHandleOverride - Database handle override to use instead of the
 	 * transaction's database handle when called via the `NativeDatabase` with
 	 * the `transaction` property set.
-	 * @returns False when the descriptor began closing mid-scan; see
-	 * `DBIteratorHandle::countRemaining()`.
+	 * @returns See `DBIteratorHandle::countRemaining()`.
 	 */
-	[[nodiscard]] bool getCount(
+	[[nodiscard]] CountScan getCount(
 		DBIteratorOptions& itOptions,
 		uint64_t& count,
 		std::shared_ptr<DBHandle> dbHandleOverride = nullptr

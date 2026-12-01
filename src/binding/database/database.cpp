@@ -1744,7 +1744,14 @@ napi_value Database::GetCount(napi_env env, napi_callback_info info) {
 	ACQUIRE_OPERATIONS_LOCK();
 
 	DBIteratorOptions itOptions;
-	itOptions.initFromNapiObject(env, argv[0]);
+	try {
+		if (itOptions.initFromNapiObject(env, argv[0]) != napi_ok) {
+			return nullptr;
+		}
+	} catch (const std::exception& e) {
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	}
 	itOptions.values = false;
 
 	uint64_t count = 0;
@@ -1763,8 +1770,9 @@ napi_value Database::GetCount(napi_env env, napi_callback_info info) {
 			return nullptr;
 		}
 		try {
-			if (!txnHandle->getCount(itOptions, count, *dbHandle)) {
-				::napi_throw_error(env, nullptr, "Get count failed: Database is closing");
+			const CountScan scan = txnHandle->getCount(itOptions, count, *dbHandle);
+			if (scan != CountScan::Counted) {
+				::napi_throw_error(env, nullptr, countScanRefusal(scan, /*transactional=*/true));
 				NAPI_RETURN_UNDEFINED();
 			}
 		} catch (const std::exception& e) {
@@ -1774,8 +1782,9 @@ napi_value Database::GetCount(napi_env env, napi_callback_info info) {
 	} else {
 		try {
 			std::unique_ptr<DBIteratorHandle> itHandle = std::make_unique<DBIteratorHandle>(*dbHandle, itOptions);
-			if (!itHandle->countRemaining(count)) {
-				::napi_throw_error(env, nullptr, "Get count failed: Database is closing");
+			const CountScan scan = itHandle->countRemaining(count);
+			if (scan != CountScan::Counted) {
+				::napi_throw_error(env, nullptr, countScanRefusal(scan, /*transactional=*/false));
 				NAPI_RETURN_UNDEFINED();
 			}
 		} catch (const std::exception& e) {
@@ -2220,7 +2229,7 @@ napi_value Database::GetSync(napi_env env, napi_callback_info info) {
 	// both the fast-path check and the post-read conditional CAS, so the
 	// populate only succeeds if nothing changed the slot across the read.
 	uint64_t vtObserved = 0;
-	if (hasExpectedVersion || wantsPopulate) {
+	if ((hasExpectedVersion || wantsPopulate) && !(txnHandle && txnHandle->readsBypassVerificationTable())) {
 		vtSlot = vtSlotFor(*dbHandle, DBSettings::getInstance().getVerificationTable(), keySlice);
 		if (vtSlot) vtObserved = vtSlot.load();
 	}

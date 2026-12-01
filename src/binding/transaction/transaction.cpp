@@ -9,6 +9,7 @@
 #include <cstring>
 #include <memory>
 #include <thread>
+#include <utility>
 #include "core/assert.h"
 #include "database/database.h"
 #include "database/db_descriptor.h"
@@ -185,9 +186,8 @@ napi_value Transaction::Abort(napi_env env, napi_callback_info info) {
 	bool hadLogWrites = (*txnHandle)->committedPosition.logSequenceNumber > 0;
 
 	// close() drains admitted async work before it deletes `txn`, and that drain
-	// can wait on a disk read. When a teardown is already closing this
-	// transaction (an already-cancelled handle, or a closing descriptor with
-	// work in flight), abort leaves the close to it rather than wait. See
+	// can wait on a disk read. On an already-cancelled handle, or a closing
+	// descriptor with work in flight, abort does not close or wait. See
 	// src/binding/transaction/DESIGN.md.
 	const AsyncWorkHandle::IdleCancel idle = (*txnHandle)->cancelIfIdle();
 	const bool drainAsyncWork = idle == AsyncWorkHandle::IdleCancel::Busy;
@@ -197,23 +197,25 @@ napi_value Transaction::Abort(napi_env env, napi_callback_info info) {
 	}
 	{
 		OperationGuard operationGuard(descriptor);
-		const bool teardownOwnsClose = idle == AsyncWorkHandle::IdleCancel::AlreadyCancelled ||
+		const bool closeElsewhere = idle == AsyncWorkHandle::IdleCancel::AlreadyCancelled ||
 			(drainAsyncWork && (!descriptor || descriptor->isClosing()));
 
-		if (teardownOwnsClose) {
+		if (closeElsewhere) {
 			// Terminal to later writes and commits now; `state` is that close()'s to set.
 			(*txnHandle)->writesAbandoned.store(true, std::memory_order_relaxed);
+			if (drainAsyncWork) {
+				// A quarantined descriptor never reaches its sweep, so the last read's completion
+				// closes it unless a sweep gets there first.
+				(*txnHandle)->abortDeferred = true;
+				(*txnHandle)->cancelAllAsyncWork();
+			}
 		} else {
 			DEBUG_LOG("Transaction::Abort closing txnHandle=%p txnId=%llu\n", (*txnHandle).get(), (unsigned long long)(*txnHandle)->id);
 			(*txnHandle)->close();
 		}
 	}
-	if (descriptor) {
-		// The pin can make a concurrent last-handle close skip its purge.
-		DBKey key = descriptorKey(*descriptor);
-		descriptor.reset();
-		DBRegistry::PurgeIfUnreferenced(key);
-	}
+	// The pin can make a concurrent last-handle close skip its purge.
+	releaseDescriptorPin(descriptor);
 
 	if (hadLogWrites) {
 		if ((*txnHandle)->cancellation == TransactionHandle::Cancellation::Resolved) {
@@ -252,11 +254,12 @@ napi_value Transaction::AbandonWrites(napi_env env, napi_callback_info info) {
 		NAPI_THROW_JS_ERROR("ERR_ALREADY_COMMITTED", "Transaction has already been committed");
 	}
 
-	(*txnHandle)->writesAbandoned.store(true, std::memory_order_relaxed);
-	// Unadmitted, a teardown close() owns the release; it runs releaseIntent() itself.
 	TransactionOperation operation(**txnHandle);
 	if (operation.admitted()) {
-		(*txnHandle)->releaseIntent();
+		(*txnHandle)->abandonStagedWrites();
+	} else {
+		// A teardown close() owns the release.
+		(*txnHandle)->writesAbandoned.store(true, std::memory_order_relaxed);
 	}
 	NAPI_RETURN_UNDEFINED();
 }
@@ -292,6 +295,28 @@ static void retryNowFinalize(napi_env env, void* finalizeData, void* /*hint*/) {
 	if (ctx->rejectRef) ::napi_delete_reference(env, ctx->rejectRef);
 	delete ctx;
 }
+
+// Until the timeout registry owns the wake, failure must release the TSFN without
+// consuming the commit state's callbacks. Its empty context is freed by the finalizer.
+struct PendingRetryNow {
+	RetryNowContext* context = new RetryNowContext{};
+	napi_threadsafe_function tsfn = nullptr;
+
+	~PendingRetryNow() {
+		if (this->tsfn) {
+			::napi_release_threadsafe_function(this->tsfn, napi_tsfn_release);
+		} else {
+			delete this->context;
+		}
+	}
+
+	void release(napi_ref& resolveRef, napi_ref& rejectRef) {
+		this->context->resolveRef = std::exchange(resolveRef, nullptr);
+		this->context->rejectRef = std::exchange(rejectRef, nullptr);
+		this->context = nullptr;
+		this->tsfn = nullptr;
+	}
+};
 
 /**
  * Bounded wait (ms) for a coordinated-retry commit parked on a conflicting
@@ -478,16 +503,7 @@ struct TransactionCommitState final : BaseAsyncState<std::shared_ptr<Transaction
 };
 
 static void purgeAfterCommit(std::shared_ptr<DBDescriptor> descriptor) noexcept {
-	if (!descriptor) {
-		return;
-	}
-	try {
-		DBKey key = descriptorKey(*descriptor);
-		descriptor.reset();
-		DBRegistry::PurgeIfUnreferenced(key);
-	} catch (...) {
-		// Commit completion cannot report a deferred close failure.
-	}
+	releaseDescriptorPin(descriptor);
 }
 
 /** Owns commit setup until work is successfully handed to a native executor. */
@@ -566,14 +582,6 @@ static void rejectRetryNowSetupFailure(
 	}
 	state->callReject(error);
 }
-static rocksdb::Status admitCommit(TransactionCommitState* state, const std::shared_ptr<TransactionHandle>& txnHandle) {
-	DBDescriptor* descriptor = state->operationDescriptor;
-	if (!descriptor) {
-		return rocksdb::Status::Aborted("Database closed during transaction commit operation");
-	}
-	return state->claim.admit(txnHandle->touchedColumnFamilies, *descriptor);
-}
-
 /** An attempt behind an older transaction's write intent (transaction/DESIGN.md, "Write-intent refusal"). */
 static const rocksdb::Status& intentRefusal() {
 	static const rocksdb::Status status =
@@ -631,12 +639,20 @@ static void executeLogWork(TransactionCommitState* state) {
 		DEBUG_LOG("%p Transaction::Commit ERROR: Called with txnHandle cancelled\n", txnHandle.get());
 		state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
 	} else if (!txnHandle->dbHandle) {
+		// Defensive: close() resets dbHandle only after draining this commit's registration.
 		DEBUG_LOG("%p Transaction::Commit ERROR: Called with nullptr dbHandle\n", txnHandle.get());
 		state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
-	} else if (!txnHandle->dbHandle->opened()) {
-		DEBUG_LOG("%p Transaction::Commit ERROR: Called with dbHandle not opened\n", txnHandle.get());
+	} else if (!state->operationDescriptor || state->operationDescriptor->isClosing()) {
+		// The commit's descriptor operation keeps this alive; `dbHandle->descriptor` is owner-thread-only.
+		DEBUG_LOG("%p Transaction::Commit ERROR: Called with database closing\n", txnHandle.get());
 		state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
-	} else if (rocksdb::Status admission = admitCommit(state, txnHandle); !admission.ok()) {
+	} else if (txnHandle->logEntryBatch && txnHandle->dbHandle->isCancelled()) {
+		// A conflict after the log write could not be retried through the closed handle, stranding the
+		// batch; refuse before writing it.
+		DEBUG_LOG("%p Transaction::Commit ERROR: Called with log entries and handle closed\n", txnHandle.get());
+		state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
+	} else if (rocksdb::Status admission = state->claim.admit(txnHandle->touchedColumnFamilies, *state->operationDescriptor);
+		!admission.ok()) {
 		DEBUG_LOG("%p Transaction::Commit refused at admission for transaction %llu: %s\n",
 			txnHandle.get(), (unsigned long long)txnHandle->id, admission.ToString().c_str());
 		state->status = admission;
@@ -684,10 +700,6 @@ static void executeLogWork(TransactionCommitState* state) {
 static void executeCommitWork(TransactionCommitState* state) {
 	auto txnHandle = state->handle;
 	DBDescriptor* descriptor = state->operationDescriptor;
-	// The log stage already failed the commit on any invalid-handle condition,
-	// but the handle can also be torn out between the stages (e.g. a timed-out
-	// DBHandle::close() resetting the descriptor mid-pipeline). Never let a
-	// commit that was skipped here resolve as success.
 	if (!txnHandle || !descriptor) {
 		if (state->status.ok()) {
 			state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
@@ -705,10 +717,7 @@ static void executeCommitWork(TransactionCommitState* state) {
 				txnHandle->releaseIntent();
 			}
 			if (state->status.IsColumnFamilyDropped()) {
-				txnHandle->writesAbandoned.store(true, std::memory_order_relaxed);
-				if (!txnHandle->lockedVTSlots.empty()) {
-					txnHandle->releaseIntent();
-				}
+				txnHandle->abandonStagedWrites();
 			}
 		}
 		if (state->status.ok()) {
@@ -809,6 +818,7 @@ static void executeCommitWork(TransactionCommitState* state) {
 			// history forever (harper#1695) — converges because the re-run reads and validates
 			// against current state instead. The caller must re-run the transaction body so the
 			// reads are re-taken on the new snapshot (db.transaction()'s retry loop does this).
+			// The caller re-runs the body through this handle, so one still closed ends the commit.
 			if (txnHandle->dbHandle && !txnHandle->dbHandle->isCancelled()) {
 				txnHandle->resetTransaction(descriptor);
 			} else {
@@ -875,7 +885,7 @@ static bool settleCommit(TransactionCommitState* state) {
  * Shared by the legacy async-work complete callback and the commit-thread
  * tsfn callback. Does NOT free the state.
  */
-static void completeCommitWork(napi_env env, TransactionCommitState* state) {
+static void settleCommitWork(napi_env env, TransactionCommitState* state) {
 	if (
 		state->status.IsBusy() &&
 		state->handle &&
@@ -916,6 +926,8 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 			// (the old load-then-incref use-after-free).
 			LockTracker* t = vt ? vt->refTrackerIfLocked(slot) : nullptr;
 			if (!t) continue;
+			auto unrefTracker = [vt](LockTracker* tracker) { vt->unrefTracker(tracker); };
+			std::unique_ptr<LockTracker, decltype(unrefTracker)> tracker(t, unrefTracker);
 
 			// Create a TSFN that calls resolve(RETRY_NOW) when fired.
 			napi_value resource_name;
@@ -923,31 +935,28 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				env, "transaction.retry", NAPI_AUTO_LENGTH, &resource_name
 			);
 			if (resourceStatus != napi_ok) {
-				vt->unrefTracker(t);
 				rejectRetryNowSetupFailure(env, state, resourceStatus);
 				return;
 			}
 
-			auto* ctx = new RetryNowContext{ state->resolveRef, state->rejectRef };
-			state->resolveRef = nullptr;
-			state->rejectRef = nullptr;
-			napi_threadsafe_function tsfn;
+			if (consumeAsyncExceptionForTesting(AsyncExceptionStage::RetryContext)) {
+				throw std::bad_alloc();
+			}
+			PendingRetryNow retry;
 			napi_status tsfnStatus = ::napi_create_threadsafe_function(
 				env, nullptr, nullptr, resource_name,
 				0, 1,
-				ctx, retryNowFinalize,
-				ctx, retryNowCallJs,
-				&tsfn
+				retry.context, retryNowFinalize,
+				retry.context, retryNowCallJs,
+				&retry.tsfn
 			);
 			if (tsfnStatus != napi_ok) {
-				state->resolveRef = ctx->resolveRef;
-				state->rejectRef = ctx->rejectRef;
-				ctx->resolveRef = nullptr;
-				ctx->rejectRef = nullptr;
-				delete ctx;
-				vt->unrefTracker(t);
 				rejectRetryNowSetupFailure(env, state, tsfnStatus);
 				return;
+			}
+			napi_threadsafe_function tsfn = retry.tsfn;
+			if (consumeAsyncExceptionForTesting(AsyncExceptionStage::RetryTsfn)) {
+				throw std::bad_alloc();
 			}
 			// Must stay ref'd: see "Pending-wake threadsafe functions" in
 			// database/DESIGN.md.
@@ -964,6 +973,8 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 			uint64_t parkId = parkTimeouts && timeoutMs > 0
 				? parkTimeouts->schedule(env, timeoutMs, tsfn, fired)
 				: 0;
+			// No JS callback can run until this completion returns to the event loop.
+			retry.release(state->resolveRef, state->rejectRef);
 
 			if (parkId == 0) {
 				// No timeout thread behind this park -- resolve now rather
@@ -971,7 +982,6 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				// gate: `schedule` returns 0 only before it publishes `fired`,
 				// and the wake callback below is not built yet, so this side
 				// owns the park outright.
-				vt->unrefTracker(t);
 				// A closing tsfn (env teardown racing this resolve) must not be
 				// touched again -- see the matching guard in
 				// ParkTimeoutRegistry::resolve.
@@ -1021,7 +1031,6 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 				fireOnce();
 			}
 
-			vt->unrefTracker(t);
 			parked = true;
 			break;
 		}
@@ -1045,6 +1054,14 @@ static void completeCommitWork(napi_env env, TransactionCommitState* state) {
 		createCommitError(env, *state, error);
 		state->callReject(error);
 	}
+}
+
+static void completeCommitWork(napi_env env, TransactionCommitState* state) noexcept {
+	// Before rejection can run JS: a failed attempt must already be abortable/retryable.
+	if (!state->status.ok() && state->handle) {
+		state->handle->state.transition(TransactionState::Committing, TransactionState::Pending);
+	}
+	runAsyncComplete(env, state, [&] { settleCommitWork(env, state); });
 }
 
 /**
@@ -1213,7 +1230,7 @@ napi_value Transaction::Commit(napi_env env, napi_callback_info info) {
 	}
 
 	const std::shared_ptr<DBHandle>& dbHandle = (*txnHandle)->dbHandle;
-	if (dbHandle) {
+	if (dbHandle && (*txnHandle)->isOwningDescriptor(dbHandle->ownerDescriptor())) {
 		descriptor = dbHandle->ownerDescriptor();
 	}
 	if (descriptor) {
@@ -1404,7 +1421,10 @@ napi_value Transaction::CommitSync(napi_env env, napi_callback_info info) {
 	bool committed;
 	{
 		// Held through the commit; released, with the descriptor pin, before any JavaScript runs.
-		OperationGuard operationGuard((*txnHandle)->dbHandle ? (*txnHandle)->dbHandle->ownerDescriptor() : nullptr);
+		const std::shared_ptr<DBHandle>& dbHandle = (*txnHandle)->dbHandle;
+		OperationGuard operationGuard(
+			dbHandle && (*txnHandle)->isOwningDescriptor(dbHandle->ownerDescriptor()) ? dbHandle->ownerDescriptor() : nullptr
+		);
 		DBDescriptor* descriptor = operationGuard.descriptor.get();
 		const bool holdsOperation = descriptor && !descriptor->isClosing();
 		if (!holdsOperation) {
@@ -1504,7 +1524,14 @@ napi_value Transaction::GetCount(napi_env env, napi_callback_info info) {
 	NAPI_METHOD_ARGV(1);
 	UNWRAP_TRANSACTION_HANDLE("GetCount");
 	DBIteratorOptions itOptions;
-	itOptions.initFromNapiObject(env, argv[0]);
+	try {
+		if (itOptions.initFromNapiObject(env, argv[0]) != napi_ok) {
+			return nullptr;
+		}
+	} catch (const std::exception& e) {
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	}
 	itOptions.values = false;
 
 	// After the option getters: JavaScript run while admitted that aborts or closes this transaction
@@ -1517,8 +1544,9 @@ napi_value Transaction::GetCount(napi_env env, napi_callback_info info) {
 
 	uint64_t count = 0;
 	try {
-		if (!(*txnHandle)->getCount(itOptions, count)) {
-			::napi_throw_error(env, nullptr, "Get count failed: Database is closing");
+		const CountScan scan = (*txnHandle)->getCount(itOptions, count);
+		if (scan != CountScan::Counted) {
+			::napi_throw_error(env, nullptr, countScanRefusal(scan, /*transactional=*/true));
 			NAPI_RETURN_UNDEFINED();
 		}
 	} catch (const std::exception& e) {
@@ -1659,7 +1687,7 @@ napi_value Transaction::GetSync(napi_env env, napi_callback_info info) {
 	// Observe the slot after the snapshot is established; reused for the
 	// fast-path check and the post-read conditional CAS.
 	uint64_t vtObserved = 0;
-	if (hasExpectedVersion || wantsPopulate) {
+	if ((hasExpectedVersion || wantsPopulate) && !(*txnHandle)->readsBypassVerificationTable()) {
 		vtSlot = vtSlotFor((*txnHandle)->dbHandle, DBSettings::getInstance().getVerificationTableRaw(), keySlice);
 		if (vtSlot) vtObserved = vtSlot.load();
 	}
