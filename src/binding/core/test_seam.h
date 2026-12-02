@@ -216,37 +216,6 @@ inline std::atomic<int>& flushCompletedDelayMsFlag() {
 	return delayMs;
 }
 
-// Delays a backup's live-file listing taken while new flushes are held, so a
-// flush parked behind it escapes the gate.
-inline std::atomic<int>& backupCaptureListDelayMsFlag() {
-	static std::atomic<int> delayMs{ 0 };
-	return delayMs;
-}
-
-// Child-process probes distinguish capture progress from worker admission.
-inline std::atomic<bool>& backupCaptureWaitObserved() {
-	static std::atomic<bool> observed{ false };
-	return observed;
-}
-
-inline std::atomic<bool>& backupCaptureListDelayObserved() {
-	static std::atomic<bool> observed{ false };
-	return observed;
-}
-
-// A shorter test budget exercises admission and capture independently.
-inline std::atomic<int>& backupCaptureBudgetMsFlag() {
-	static std::atomic<int> budgetMs{ 0 };
-	return budgetMs;
-}
-
-// Set once a capture whose held listing a flush escaped falls back to listing
-// with flushes running.
-inline std::atomic<bool>& backupCaptureFallbackObserved() {
-	static std::atomic<bool> observed{ false };
-	return observed;
-}
-
 // A count because different flush jobs can be delayed concurrently.
 inline std::atomic<int>& flushCompletedDelayActive() {
 	static std::atomic<int> active{ 0 };
@@ -452,12 +421,6 @@ inline void initializeTestSeams() {
 		);
 		flushCompletedDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_FLUSH_COMPLETED_DELAY_MS"), std::memory_order_relaxed
-		);
-		backupCaptureBudgetMsFlag().store(
-			testDelayMs("ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS"), std::memory_order_relaxed
-		);
-		backupCaptureListDelayMsFlag().store(
-			testDelayMs("ROCKSDB_JS_BACKUP_CAPTURE_LIST_DELAY_MS"), std::memory_order_relaxed
 		);
 		openAttachDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_OPEN_ATTACH_DELAY_MS"), std::memory_order_relaxed

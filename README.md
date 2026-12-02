@@ -3187,11 +3187,9 @@ When `transactionLogs` is enabled, the log snapshot is staged and atomically ren
 `<backupDir>/transaction_logs/<backupId>/` only after every file has been copied (and fsynced, per
 `sync`), so a crash mid-backup can never leave a partial log snapshot for a listed backup id — a
 backup either has its complete snapshot or none. For both backup overloads, each log's replay
-position (`txn.state`) is captured with the table files; later log entries may also be copied and
-replayed. Waiting for another capture has a one-minute admission budget, then capture gets a fresh
-one-minute retry budget. Exhausting either rejects with a retryable `Busy` error. Budgets and
-cancellation are checked between native operations: a blocked RocksDB or filesystem call can exceed
-them, and closing the originating handle waits for that call to return.
+position (`txn.state`) is captured before the table files are listed, so it never skips a write the
+files lack; it may lag them, and a restore then replays writes they already hold, as recovery after
+a crash does. Later log entries are copied too.
 
 Take the backup on the primary, or stop the writer (including pending flushes and close), then open
 a fresh read-only view and keep the writer stopped until the backup finishes. An existing read-only
@@ -3238,7 +3236,7 @@ await db.backup(Writable.toWeb(createWriteStream('/path/to/backup.tar.gz')), { g
 
 With `transactionLogs: true`, the archive includes `transaction_logs/<store>/` after the database
 files. Both overloads follow the shared [transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots)
-for replay positions, capture retries, and backing up from the primary or a fresh read-only view.
+for replay positions and backing up from the primary or a fresh read-only view.
 Log retention stays pinned while the stream holds its snapshot, so a slow consumer delays log purges.
 
 Stream backups are always full snapshots (no incremental sharing), have no `backups.*` management

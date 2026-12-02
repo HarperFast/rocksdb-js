@@ -442,8 +442,11 @@ rocksdb::Status doBackupStream(AsyncBackupStreamState* state) {
 	std::vector<CapturedTransactionLogStore> captured;
 	auto cancelled = [state]() { return state->handle && state->handle->isCancelled(); };
 	rocksdb::Status s = state->backupTransactionLogs
-		? captureLiveFilesWithTransactionLogs(state->descriptor.get(), db, infoOpts, &files, captured, cancelled)
-		: db->GetLiveFilesStorageInfo(infoOpts, &files);
+		? captureTransactionLogStores(state->descriptor.get(), state->flushBeforeBackup, cancelled, captured)
+		: rocksdb::Status::OK();
+	if (s.ok()) {
+		s = db->GetLiveFilesStorageInfo(infoOpts, &files);
+	}
 	if (!s.ok()) {
 		return s;
 	}

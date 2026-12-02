@@ -1297,18 +1297,6 @@ export const isTransactionCloseDelayedForTesting: () => boolean =
 export const isTransactionCloseAwaitedByShutdownForTesting: () => boolean =
 	binding.isTransactionCloseAwaitedByShutdownForTesting;
 
-/** Reports whether a capture has waited for an unparked flush in this process. */
-export const isBackupCaptureWaitObservedForTesting: () => boolean =
-	binding.isBackupCaptureWaitObservedForTesting;
-
-/** Reports whether a capture has reached the held-listing test delay. */
-export const isBackupCaptureListDelayObservedForTesting: () => boolean =
-	binding.isBackupCaptureListDelayObservedForTesting;
-
-/** Reports whether a backup capture has fallen back to listing with flushes running. */
-export const isBackupCaptureFallbackObservedForTesting: () => boolean =
-	binding.isBackupCaptureFallbackObservedForTesting;
-
 /** Reports whether a flush callback is delayed after its descriptor lookup. */
 export const isFlushCompletedDelayedForTesting: () => boolean =
 	binding.isFlushCompletedDelayedForTesting;

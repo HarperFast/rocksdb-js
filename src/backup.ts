@@ -213,17 +213,13 @@ export interface BackupOptions {
 	 * a partial snapshot: a backup id either has its complete log snapshot or
 	 * none at all.
 	 *
-	 * Each log's replay position (`txn.state`) is captured together with the
-	 * table files the backup copies, so a restore replays from the position
-	 * recorded for exactly the flushes those files hold. The log files are copied
-	 * afterwards and may include later entries, which the replay applies. To
-	 * capture both together the backup briefly holds new flushes back and waits
-	 * for running ones to finish. Waiting for another capture has a one-minute
-	 * admission budget; after admission, capture gets a fresh one-minute retry
-	 * budget. Exhausting either rejects with a retryable `Busy` error. These
-	 * budgets and cancellation are checked between native operations, not inside
-	 * RocksDB or filesystem calls. A blocked call can exceed the budget, and
-	 * closing the originating handle waits for that call to return.
+	 * Each log's replay position (`txn.state`) is captured before the table files
+	 * are listed, so a restore never skips a write those files lack. It may lag
+	 * them, as it does after a crash, so a restore can replay writes the files
+	 * already hold. When the listing flushes, the backup first flushes and records
+	 * that flush's position, so a database with no concurrent writes gets an exact
+	 * position. The log files are copied afterwards and may include later
+	 * entries, which the replay applies.
 	 *
 	 * Take the backup on the primary, or stop the writer (including its pending
 	 * flushes and close) and then open a fresh read-only view for the backup.

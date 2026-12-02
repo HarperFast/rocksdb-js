@@ -448,8 +448,8 @@ TEST(TransactionLogFlushedState, BackupCaptureDistinguishesAbsentFromUnreadableS
 
 	EXPECT_FALSE(store->captureFlushedStateForBackup().has_value());
 
-	// Omitting or misreading a state file that exists would make a restore replay what its
-	// table files hold.
+	// A state file that is not one whole record could decode as a position ahead of the
+	// table files.
 	for (size_t size : { 0, 4, 9 }) {
 		std::ofstream(statePath, std::ios::binary | std::ios::trunc) << std::string(size, '\x01');
 		EXPECT_THROW(store->captureFlushedStateForBackup(), std::runtime_error) << size << " bytes";

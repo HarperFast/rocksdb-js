@@ -683,9 +683,10 @@ struct TransactionLogStore final {
 	 * a silently incomplete backup; `collectTransactionLogBackupEntries()` converts
 	 * them to a `rocksdb::Status` before control returns to a backup worker.
 	 *
-	 * `capturedState`, when given, is the `txn.state` entry a backup captured
-	 * together with its table files (`captureFlushedStateForBackup()`), and is used
-	 * in place of the live file, which a later flush may have advanced.
+	 * `capturedState`, when given, is used in place of the live `txn.state`, which
+	 * a later flush may have advanced: the entry a backup captured before listing
+	 * its table files (`captureFlushedStateForBackup()`), or an empty one to copy
+	 * the store without a position.
 	 */
 	std::vector<TransactionLogBackupEntry> snapshotForBackup(
 		const std::function<bool()>& abandon = nullptr,
@@ -695,8 +696,8 @@ struct TransactionLogStore final {
 
 	/**
 	 * Reads `txn.state` inline for a backup, or nothing when the store has none.
-	 * Throws when the file exists but cannot be read in full: omitting it would
-	 * make a restore replay history its table files already hold.
+	 * Throws when the file exists but is not one whole record: a misread record
+	 * could decode as any position, including one ahead of the table files.
 	 */
 	std::optional<TransactionLogBackupEntry> captureFlushedStateForBackup();
 

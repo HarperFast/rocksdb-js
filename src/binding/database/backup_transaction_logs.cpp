@@ -1,78 +1,42 @@
 #include "database/backup_transaction_logs.h"
 #include "core/platform.h"
-#include "core/test_seam.h"
 #include "database/db_descriptor.h"
-#include "database/flush_capture_gate.h"
 #include "transaction_log/transaction_log_store_registry.h"
 #include <algorithm>
-#include <chrono>
 #include <cstdint>
-#include <limits>
-#include <string_view>
-#include <thread>
 #include <fstream>
 #include <set>
 
 namespace rocksdb_js {
 
-namespace {
-
-using Deadline = std::chrono::steady_clock::time_point;
-
-rocksdb::Status captureStopped(DBDescriptor* descriptor, const std::function<bool()>& abandon, Deadline deadline, bool awaitingCapture = false) {
-	if (descriptor->isClosing() || (abandon && abandon())) {
+rocksdb::Status captureTransactionLogStores(
+	DBDescriptor* descriptor,
+	bool listingFlushes,
+	const std::function<bool()>& abandon,
+	std::vector<CapturedTransactionLogStore>& captured
+) {
+	captured.clear();
+	auto stopped = [descriptor, &abandon]() { return descriptor->isClosing() || (abandon && abandon()); };
+	if (stopped()) {
 		return rocksdb::Status::Aborted("Database closed during backup");
 	}
-	if (std::chrono::steady_clock::now() >= deadline) {
-		return rocksdb::Status::Busy(
-			awaitingCapture ? "Backup admission budget exhausted waiting for another transaction log capture"
-							: "Backup transaction log capture retry budget exhausted"
-		);
-	}
-	return rocksdb::Status::OK();
-}
-
-/**
- * Returns once every running flush is parked at the gate, or once one escaped
- * (the caller then retries). An unparked flush may have installed files whose
- * position its OnFlushCompleted has not recorded; a parked one has installed
- * nothing. Parked flushes are a subset of running ones and, until one escapes,
- * only grow while the gate is held, so reading them first makes
- * `running <= parked` exact. A job counts once because `atomic_flush` (set in
- * DBDescriptor::open) notifies every column family before any installs.
- */
-rocksdb::Status waitForParkedFlushes(
-	DBDescriptor* descriptor,
-	rocksdb::DB* db,
-	FlushCaptureHold& hold,
-	const std::function<bool()>& abandon,
-	Deadline deadline
-) {
-	for (;;) {
-		rocksdb::Status s = captureStopped(descriptor, abandon, deadline);
-		if (!s.ok()) {
-			return s;
-		}
-		if (hold.flushEscaped()) {
-			return rocksdb::Status::OK();
-		}
-		const uint32_t parked = hold.parkedFlushes();
-		uint64_t running = 0;
-		if (!db->GetIntProperty(rocksdb::DB::Properties::kNumRunningFlushes, &running)) {
-			return rocksdb::Status::NotSupported("Unable to read rocksdb.num-running-flushes");
-		}
-		if (running <= parked) {
-			return rocksdb::Status::OK();
-		}
-		backupCaptureWaitObserved().store(true, std::memory_order_release);
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-}
-
-rocksdb::Status captureStores(DBDescriptor* descriptor, std::vector<CapturedTransactionLogStore>& captured) {
 	try {
+		if (!descriptor->readOnly && (listingFlushes || descriptor->db->GetDBOptions().allow_2pc)) {
+			// The listing's own flush would record its position only from OnFlushCompleted,
+			// which can run after the listing, leaving the capture behind every write it holds.
+			const rocksdb::SequenceNumber flushedSequence = descriptor->db->GetLatestSequenceNumber();
+			rocksdb::Status s = descriptor->flush(/*allowWriteStall=*/false);
+			if (!s.ok()) {
+				return s;
+			}
+			descriptor->recordFlushedLogPosition(flushedSequence);
+			if (stopped()) {
+				return rocksdb::Status::Aborted("Database closed during backup");
+			}
+		}
 		for (const auto& store : TransactionLogStoreRegistry::GetStores(descriptor->identityPath)) {
 			if (store) {
+				// Pin first: a purge reads the newest position and could delete entries the captured one needs.
 				auto retentionPin = TransactionLogStore::pinRetention(store);
 				captured.push_back({ store, std::move(retentionPin), store->captureFlushedStateForBackup() });
 			}
@@ -80,188 +44,11 @@ rocksdb::Status captureStores(DBDescriptor* descriptor, std::vector<CapturedTran
 	} catch (const std::exception& e) {
 		captured.clear();
 		return rocksdb::Status::IOError("Failed to capture transaction log state", e.what());
-	}
-	return rocksdb::Status::OK();
-}
-
-/**
- * True when the version has changed since `files` was listed. Every install
- * (flush, compaction, column-family drop) appends to the MANIFEST, and the
- * listing records its number and length with the version it listed, so this
- * also catches a flush whose files a compaction has already removed.
- */
-rocksdb::Status versionChangedSinceListing(
-	rocksdb::DB* db,
-	const std::vector<rocksdb::LiveFileStorageInfo>& files,
-	bool& changed
-) {
-	const rocksdb::LiveFileStorageInfo* listed = nullptr;
-	for (const auto& file : files) {
-		if (file.file_type == rocksdb::kDescriptorFile) {
-			listed = &file;
-		}
-	}
-	if (!listed) {
-		return rocksdb::Status::Corruption("Backup file listing has no MANIFEST");
-	}
-	std::vector<std::string> names;
-	uint64_t manifestSize = 0;
-	// Unlike GetLiveFilesStorageInfo, this never flushes, even for two-phase commit.
-	rocksdb::Status s = db->GetLiveFiles(names, &manifestSize, /*flush_memtable=*/false);
-	if (!s.ok()) {
-		return s;
-	}
-	const bool sameManifest = std::any_of(names.begin(), names.end(), [listed](const std::string& name) {
-		return std::string_view(name).substr(name.starts_with('/') ? 1 : 0) == listed->relative_filename;
-	});
-	changed = !sameManifest || manifestSize != listed->size;
-	return rocksdb::Status::OK();
-}
-
-/**
- * Lists with flushes running, then holds them only long enough to confirm that
- * nothing installed since the listing and to read the stores, retrying when
- * something did.
- */
-rocksdb::Status captureListedThenVerified(
-	DBDescriptor* descriptor,
-	rocksdb::DB* db,
-	FlushCaptureGate& gate,
-	const rocksdb::LiveFilesStorageInfoOptions& listOpts,
-	std::vector<rocksdb::LiveFileStorageInfo>* files,
-	std::vector<CapturedTransactionLogStore>& captured,
-	const std::function<bool()>& abandon,
-	Deadline deadline
-) {
-	for (;;) {
-		rocksdb::Status s = captureStopped(descriptor, abandon, deadline);
-		if (s.ok()) {
-			s = db->GetLiveFilesStorageInfo(listOpts, files);
-		}
-		if (!s.ok()) {
-			return s;
-		}
-		{
-			FlushCaptureHold hold(gate);
-			bool changed = false;
-			s = waitForParkedFlushes(descriptor, db, hold, abandon, deadline);
-			if (s.ok() && !hold.flushEscaped()) {
-				s = versionChangedSinceListing(db, *files, changed);
-			}
-			if (!s.ok()) {
-				return s;
-			}
-			if (!changed && !hold.flushEscaped()) {
-				s = captureStores(descriptor, captured);
-				if (s.ok() && !hold.flushEscaped()) {
-					s = captureStopped(descriptor, abandon, deadline);
-				}
-				if (!s.ok() || !hold.flushEscaped()) {
-					return s;
-				}
-			}
-		}
-		captured.clear();
-		files->clear();
-		std::this_thread::sleep_for(std::chrono::milliseconds(10));
-	}
-}
-
-rocksdb::Status captureLiveFiles(
-	DBDescriptor* descriptor,
-	rocksdb::DB* db,
-	const rocksdb::LiveFilesStorageInfoOptions& opts,
-	std::vector<rocksdb::LiveFileStorageInfo>* files,
-	std::vector<CapturedTransactionLogStore>& captured,
-	const std::function<bool()>& abandon
-) {
-	FlushCaptureGate* gate = descriptor->flushCaptureGate();
-	if (!gate) {
-		return rocksdb::Status::NotSupported("Database has no flush listener to capture transaction log state with");
-	}
-	const int testBudgetMs = backupCaptureBudgetMsFlag().load(std::memory_order_relaxed);
-	const auto budget = std::chrono::milliseconds(testBudgetMs > 0 ? testBudgetMs : 60'000);
-	const Deadline admissionDeadline = std::chrono::steady_clock::now() + budget;
-	std::unique_lock<std::mutex> serialized(gate->captureMutex, std::defer_lock);
-	for (;;) {
-		rocksdb::Status s = captureStopped(descriptor, abandon, admissionDeadline, true);
-		if (!s.ok()) {
-			return s;
-		}
-		if (serialized.try_lock()) {
-			break;
-		}
-		std::this_thread::sleep_for(std::chrono::milliseconds(1));
-	}
-
-	const Deadline deadline = std::chrono::steady_clock::now() + budget;
-	constexpr uint64_t noFlush = std::numeric_limits<uint64_t>::max();
-	if (db->GetDBOptions().allow_2pc || opts.wal_size_for_flush != noFlush) {
-		// A flushing listing selects the minimum needed WAL number; relisting
-		// without a flush would include obsolete WALs still pinned on disk.
-		// TransactionDB also flushes inside every listing, even with noFlush.
-		return captureListedThenVerified(descriptor, db, *gate, opts, files, captured, abandon, deadline);
-	}
-
-	{
-		FlushCaptureHold hold(*gate);
-		rocksdb::Status s = waitForParkedFlushes(descriptor, db, hold, abandon, deadline);
-		// Stores are read after the listing so that none whose commits a copied WAL holds is left out.
-		if (s.ok() && !hold.flushEscaped()) {
-			if (const int delayMs = backupCaptureListDelayMsFlag().load(std::memory_order_relaxed); delayMs > 0) {
-				backupCaptureListDelayObserved().store(true, std::memory_order_release);
-				std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
-				s = captureStopped(descriptor, abandon, deadline);
-			}
-		}
-		if (s.ok() && !hold.flushEscaped()) {
-			s = db->GetLiveFilesStorageInfo(opts, files);
-		}
-		if (s.ok() && !hold.flushEscaped()) {
-			s = captureStores(descriptor, captured);
-		}
-		if (s.ok() && !hold.flushEscaped()) {
-			s = captureStopped(descriptor, abandon, deadline);
-		}
-		if (!s.ok() || !hold.flushEscaped()) {
-			return s;
-		}
-	}
-	// A flush escaped, usually because the listing waited on work queued behind it
-	// on the flush thread (a purge). Listing under the hold again would park the
-	// flush thread for another full bound, starving writers of flushes, so list
-	// with flushes running and hold them only to check the listing.
-	captured.clear();
-	files->clear();
-	backupCaptureFallbackObserved().store(true, std::memory_order_release);
-	return captureListedThenVerified(descriptor, db, *gate, opts, files, captured, abandon, deadline);
-}
-
-} // namespace
-
-rocksdb::Status captureLiveFilesWithTransactionLogs(
-	DBDescriptor* descriptor,
-	rocksdb::DB* db,
-	const rocksdb::LiveFilesStorageInfoOptions& opts,
-	std::vector<rocksdb::LiveFileStorageInfo>* files,
-	std::vector<CapturedTransactionLogStore>& captured,
-	const std::function<bool()>& abandon
-) {
-	captured.clear();
-	files->clear();
-	rocksdb::Status s;
-	// BackupEngine calls this through its checkpoint code, which an exception must not unwind.
-	try {
-		s = captureLiveFiles(descriptor, db, opts, files, captured, abandon);
 	} catch (...) {
-		// No message: building one can throw again, into RocksDB.
-		s = rocksdb::Status::IOError();
-	}
-	if (!s.ok()) {
 		captured.clear();
-		files->clear();
+		return rocksdb::Status::IOError("Failed to capture transaction log state", "unknown error");
 	}
-	return s;
+	return rocksdb::Status::OK();
 }
 
 rocksdb::Status collectTransactionLogBackupEntries(
@@ -276,28 +63,32 @@ rocksdb::Status collectTransactionLogBackupEntries(
 	}
 
 	try {
-		auto stores = TransactionLogStoreRegistry::GetStores(descriptor->identityPath);
 		auto closing = [descriptor, &abandon]() { return descriptor->isClosing() || (abandon && abandon()); };
-		if (captured) {
-			for (const auto& capture : *captured) {
-				// A store destroyed since the capture is left out, as it would have been
-				// had the backup started after the destroy.
-				if (std::find(stores.begin(), stores.end(), capture.store) == stores.end()) {
-					continue;
-				}
-				for (auto& file : capture.store->snapshotForBackup(closing, waitForUnresolved, &capture.flushedState)) {
-					entries.push_back({ capture.store->name, std::move(file), capture.retentionPin });
+		const std::optional<TransactionLogBackupEntry> noState;
+		// A store destroyed since the capture is left out, as it would have been had
+		// the backup started after the destroy.
+		for (const auto& store : TransactionLogStoreRegistry::GetStores(descriptor->identityPath)) {
+			if (!store) {
+				continue;
+			}
+			std::shared_ptr<void> retentionPin;
+			const std::optional<TransactionLogBackupEntry>* state = nullptr;
+			if (captured) {
+				auto capture = std::find_if(captured->begin(), captured->end(), [&store](const auto& c) {
+					return c.store == store;
+				});
+				if (capture != captured->end()) {
+					retentionPin = capture->retentionPin;
+					state = &capture->flushedState;
+				} else {
+					state = &noState;
 				}
 			}
-		} else {
-			for (const auto& store : stores) {
-				if (!store) {
-					continue;
-				}
-				auto retentionPin = TransactionLogStore::pinRetention(store);
-				for (auto& file : store->snapshotForBackup(closing, waitForUnresolved)) {
-					entries.push_back({ store->name, std::move(file), retentionPin });
-				}
+			if (!retentionPin) {
+				retentionPin = TransactionLogStore::pinRetention(store);
+			}
+			for (auto& file : store->snapshotForBackup(closing, waitForUnresolved, state)) {
+				entries.push_back({ store->name, std::move(file), retentionPin });
 			}
 		}
 	} catch (const std::exception& e) {

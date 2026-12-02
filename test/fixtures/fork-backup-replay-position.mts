@@ -1,19 +1,14 @@
 import { RocksDatabase, backups } from '../../src/index.ts';
-import {
-	isBackupCaptureFallbackObservedForTesting,
-	isBackupCaptureListDelayObservedForTesting,
-	isBackupCaptureWaitObservedForTesting,
-	isFlushCompletedDelayedForTesting,
-} from '../../src/load-binding.ts';
+import { isFlushCompletedDelayedForTesting } from '../../src/load-binding.ts';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as tar from 'tar';
 
-// A backup's txn.state must be the position recorded for exactly the flushes its
-// table files hold: one behind them replays writes the files already hold (or
-// that were since evicted), and one ahead of them skips writes they lack. Each
-// transaction writes one log entry and one key, so in the restored database a
-// transaction is either present or replayed from txn.state, never both, and never
+// A backup's txn.state must never be ahead of its table files, or a restore skips
+// writes they lack. Behind is tolerated, as in crash recovery, except on a quiet
+// database whose backup flushes first: there it must match. Each transaction
+// writes one log entry and one key, so in the restored database a transaction is
+// present, replayed from txn.state, or both when the position is behind, but never
 // neither when it committed before the backup started.
 
 const LOG = 'replay';
@@ -41,9 +36,8 @@ function replayedCount(db: RocksDatabase): number {
 
 /**
  * Transactions below `committedBefore` must be restored; any up to `upTo` may be.
- * `allowBehind` accepts duplicates: the store samples its commit positions, so
- * under continuous commits the position it records for a flush can lag the
- * flushed data, live as in a backup.
+ * `allowBehind` accepts duplicates: a position read before a busy database's
+ * listing lags the flushes that listing holds.
  */
 function verifyRestored(
 	dir: string,
@@ -137,8 +131,8 @@ try {
 		// Flush() returns when its flush thread signals, which is normally after
 		// OnFlushCompleted. A compaction finishing signals the same waiter, so leave
 		// the backup's own flush to write the L0 file that triggers one: the backup
-		// then resumes while that flush's delayed listener has not yet recorded the
-		// position its table files hold.
+		// then resumes while that flush's delayed listener has not yet recorded its
+		// position, and only the backup's own record keeps the restore exact.
 		const fillToTrigger = async (database: RocksDatabase) => {
 			let count = 0;
 			for (let file = 0; file < L0_COMPACTION_TRIGGER; file++) {
@@ -206,112 +200,43 @@ try {
 		}
 		writing = false;
 		await writer;
-	} else if (mode === 'escapeFallback') {
-		// ROCKSDB_JS_BACKUP_CAPTURE_LIST_DELAY_MS outlasts the gate's park, so the flush
-		// that keeps arriving escapes every listing taken under the hold.
-		const padding = 'p'.repeat(1024);
-		let writing = true;
-		const writer = (async () => {
-			while (writing) {
-				await commitOne(db, total, padding);
-				total++;
-				if (total % 20 === 0) await db.flush();
-			}
-		})();
-		while (total < 200) await delay(10);
-		const before = total;
-		const started = performance.now();
-		const restored = await streamBackup(db, newTarget(), undefined, false);
-		const elapsed = performance.now() - started;
-		const upTo = total;
-		writing = false;
-		await writer;
-		if (!isBackupCaptureFallbackObservedForTesting()) {
-			throw new Error('No flush escaped the held listing; this case proves nothing');
-		}
-		if (elapsed > 10_000) {
-			throw new Error(`The capture kept holding flushes for ${Math.round(elapsed)}ms`);
-		}
-		verifyRestored(restored, before, upTo, true);
-	} else if (mode === 'nativeListingBudget') {
-		await commit(db, 0, BATCH);
-		let settled = false;
-		const outcome = db
-			.backup(newTarget(), {
-				transactionLogs: true,
-				flushBeforeBackup: true,
-				checkDiskSpace: false,
-			})
-			.then(
-				() => 'completed',
-				(error: Error) => error.message
-			)
-			.finally(() => {
-				settled = true;
+	} else if (mode === 'lateStore') {
+		// A store registered after the capture cannot take its live txn.state, which
+		// a flush after the listing can advance past writes the files lack.
+		await commit(db, total, (total += BATCH));
+		let lateFlushed = false;
+		const restoredDir = await streamBackup(db, newTarget(), async () => {
+			const late = db.useLog('late');
+			const replayedLate = () => Array.from(late.query({ startFromLastFlushed: true })).length;
+			await db.transaction(async (txn) => {
+				late.addEntry(Buffer.from('late-0'), txn.id);
+				db.putSync('late-0', 0, { transaction: txn });
 			});
-		const deadline = performance.now() + 5_000;
-		while (!isFlushCompletedDelayedForTesting()) {
-			if (performance.now() > deadline) throw new Error('The listing never entered its flush');
-			await delay(1);
+			await db.flush();
+			const deadline = performance.now() + 10_000;
+			while (replayedLate() !== 0) {
+				if (performance.now() > deadline)
+					throw new Error("The late store's txn.state never advanced; this case proves nothing");
+				await delay(10);
+			}
+			lateFlushed = true;
+		});
+		if (!lateFlushed) throw new Error('The stream never reached its first chunk');
+		verifyRestored(restoredDir, total);
+		const restored = RocksDatabase.open(restoredDir);
+		try {
+			const present = restored.getSync('late-0') === 0;
+			const replayed = Array.from(
+				restored.useLog('late').query({ startFromLastFlushed: true })
+			).length;
+			if (!present && replayed === 0)
+				throw new Error('The late store was copied with a txn.state ahead of the table files');
+		} finally {
+			restored.close();
 		}
-		await delay(700);
-		if (settled || !isFlushCompletedDelayedForTesting() || isBackupCaptureWaitObservedForTesting())
-			throw new Error('The native listing did not remain blocked past the capture budget');
-		const result = await outcome;
-		if (!result.includes('capture retry budget exhausted'))
-			throw new Error(
-				`Expected capture budget exhaustion after the native listing returned: ${result}`
-			);
-	} else if (mode === 'captureAdmission') {
-		await commit(db, 0, BATCH);
-		await db.flush();
-		const first = streamBackup(db, newTarget(), undefined, false);
-		const deadline = performance.now() + 5_000;
-		while (!isBackupCaptureListDelayObservedForTesting()) {
-			if (performance.now() > deadline) throw new Error('The first capture never entered its hold');
-			await delay(1);
-		}
-		const second = streamBackup(db, newTarget(), undefined, false);
-		for (const restored of await Promise.all([first, second])) verifyRestored(restored, BATCH);
-	} else if (mode === 'closeDuringCapture') {
-		// A second handle keeps the database open, so closing the first waits only
-		// for its own backup, which is waiting on a flush whose listener is delayed.
-		const other = RocksDatabase.open(path, { disableWAL: true });
-		await commit(db, 0, BATCH);
-		const flushing = other.flush();
-		const deadline = performance.now() + 10_000;
-		while (!isFlushCompletedDelayedForTesting()) {
-			if (performance.now() > deadline)
-				throw new Error('No flush entered the delayed listener; this case proves nothing');
-			await delay(10);
-		}
-		const outcome = db
-			.backup(newTarget(), { transactionLogs: true, flushBeforeBackup: false })
-			.then(
-				() => 'completed',
-				(error: Error) => error.message
-			);
-		while (!isBackupCaptureWaitObservedForTesting()) {
-			if (performance.now() > deadline)
-				throw new Error('The backup never waited for the delayed flush');
-			await delay(1);
-		}
-		const start = performance.now();
-		db.close();
-		const closeMs = performance.now() - start;
-		const result = await outcome;
-		if (!isFlushCompletedDelayedForTesting())
-			throw new Error('The delayed listener finished first; this case proves nothing');
-		if (result === 'completed') throw new Error('The backup completed across the close');
-		if (closeMs > 1_000)
-			throw new Error(`Closing during the capture took ${Math.round(closeMs)}ms`);
-		await flushing;
-		other.close();
-		report({ mode, result, closeMs });
-		process.exit(0);
 	} else if (mode === 'pessimistic') {
 		// TransactionDB enables two-phase commit, and RocksDB then flushes inside every file
-		// listing, so the capture cannot list with new flushes parked.
+		// listing, so the capture flushes and records first even without flushBeforeBackup.
 		db.close();
 		const pessimistic = RocksDatabase.open(path, { disableWAL: true, pessimistic: true });
 		await commit(pessimistic, 0, BATCH);

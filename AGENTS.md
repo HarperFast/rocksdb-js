@@ -398,16 +398,6 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   `TransactionLogEventListener::OnFlushCompleted`, after its descriptor lookup, on the RocksDB flush
   thread, so a close can start while a flush's transaction-log position update is still pending.
   Snapshotted in `initializeTestSeams()`
-- `ROCKSDB_JS_BACKUP_CAPTURE_LIST_DELAY_MS` - Test-only: delay before a `transactionLogs` backup's
-  live-file listing taken while new flushes are held, so a flush parked behind it escapes the gate
-  and the capture must fall back to listing with flushes running
-  (`test/fixtures/fork-backup-replay-position.mts`, which proves the fallback ran through the read-only
-  `isBackupCaptureFallbackObservedForTesting()` probe). Snapshotted in `initializeTestSeams()`
-- `ROCKSDB_JS_BACKUP_CAPTURE_BUDGET_MS` - Test-only: replace each one-minute admission/capture
-  budget with a positive millisecond budget. Snapshotted in `initializeTestSeams()`.
-  `isBackupCaptureListDelayObservedForTesting()` observes the held-listing delay and
-  `isBackupCaptureWaitObservedForTesting()` observes waiting for an unparked flush; both are
-  read-only child-process probes used by `fork-backup-replay-position.mts`.
 - `ROCKSDB_JS_CLOSE_FAILURE_AFTER_CANCEL` - Test-only: a one-shot close failure (a **flag**) injected
   right after `finishClose()` cancels background work, so the `shutdown()` retry must finish without
   flushing again. Snapshotted in `initializeTestSeams()`
@@ -1847,13 +1837,14 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     non-participating writer may exist. See
     [participation](src/binding/core/DESIGN.md#participation-is-per-column-family).
 
-40. **A backup's `txn.state` is captured with its table files**: a backup that copies transaction
-    logs reads each store's `txn.state` while new flushes are parked at `OnFlushBegin` and no other
-    flush is running, with its file listing taken under that hold or verified unchanged since, and
-    copies only the stores it captured. A later
-    read skips writes the files lack; an earlier one replays writes they hold. Only the writer's
-    flushes are gated: a read-only or secondary view can remain stale after the writer stops while
-    `txn.state` has advanced. Back up on the primary, or stop the writer including flushes and close,
+40. **A backup's `txn.state` is never ahead of its table files**: a backup that copies transaction
+    logs pins each store's retention and reads its `txn.state` before it lists the files, then copies
+    that captured value. A position read after the listing can skip writes the files lack; one read
+    before only replays writes they hold, which replay already tolerates after a crash. When the
+    listing would flush, the backup flushes and records that flush's position first, so a quiet
+    database's position matches its files. A store registered after the capture is copied without a
+    `txn.state`. A read-only or secondary view can remain stale after the writer stops while
+    `txn.state` has advanced: back up on the primary, or stop the writer including flushes and close,
     then open a fresh read-only view and keep the writer stopped throughout the backup. See
     [backup replay position](src/binding/database/DESIGN.md#backup-replay-position).
 

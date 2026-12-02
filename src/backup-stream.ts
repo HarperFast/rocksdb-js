@@ -28,8 +28,8 @@ export interface BackupStreamOptions {
 	 * entries (each `*.txnlog` and `txn.state` file) after the database files.
 	 * Defaults to `false`. Extraction reconstructs them next to the database, and
 	 * their mtimes are preserved so the store's age-based rotation/retention stays
-	 * correct. The replay-position, retry-budget, and fresh-reader requirements
-	 * are shared with `BackupOptions.transactionLogs`. Log retention stays
+	 * correct. The replay-position and fresh-reader requirements are shared with
+	 * `BackupOptions.transactionLogs`. Log retention stays
 	 * pinned while the stream holds the snapshot, so a stalled consumer delays
 	 * log purges. See docs/backups.md#transaction-log-snapshots.
 	 */

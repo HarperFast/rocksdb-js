@@ -138,59 +138,31 @@ A caller that verifies and then restores holds the shared `.backup.lock` across 
 
 # Backup replay position
 
-A backup that copies transaction logs must give each store the `txn.state` recorded for exactly
-the flushes in its table files. A later position skips writes the files lack; an earlier one
-replays writes they hold, which resurrects a record a caller deleted without logging it.
-`txn.state` is written by `OnFlushCompleted` after the flush has installed its files, so the
-capture (`captureLiveFilesWithTransactionLogs`, used by the stream path and, through
-`TransactionLogCaptureDB`, by BackupEngine) does three things in order:
+A backup that copies transaction logs must never give a store a `txn.state` ahead of its table
+files, or a restore skips writes they lack. A position behind them only replays writes they hold,
+which replay already tolerates: the live store restarts behind after a crash between a flush and its
+`txn.state` write, and the commit ring a flush reads its position from is sampled
+(`TransactionLogStore::commitFinished`). So `captureTransactionLogStores` pins each store's
+retention and reads its `txn.state` before the listing. Every position it reads was recorded after
+its flush installed, so the listing holds those files or their compacted successors.
 
-- **Parks new flushes at `OnFlushBegin`** (`FlushCaptureGate`). RocksDB calls it with the DB mutex
-  released and, for an atomic flush, for every column family before any job installs, so a parked
-  flush has changed nothing and the capturer can still take the DB mutex.
-- **Waits until every running flush is parked** (`rocksdb.num-running-flushes` equals the parked
-  count). That count spans `OnFlushCompleted`, so every unparked flush has recorded its position.
-- **Lists the files** with no flush, **then reads `txn.state`**, then releases the gate.
-  A request that flushes lists first with its original options, then verifies the listing under
-  the hold as described below, preserving RocksDB's minimum-needed WAL cutoff.
+- **A listing that flushes is preceded by a recorded flush.** `OnFlushCompleted` records a flush's
+  position on the flush thread and can run after `Flush()` returns, so a position read before the
+  listing would otherwise lag the whole flushed memtable on every backup (the harper#4507 repro). The
+  capture flushes, then calls `recordFlushedLogPosition` with the sequence read before that flush,
+  as close does. Every commit at or below it is in the flushed memtables, so the recorded position
+  is never ahead. A two-phase-commit (`TransactionDB`) listing flushes even with
+  `wal_size_for_flush` at its maximum, so it takes this path too. The listing still runs with its
+  original options, keeping RocksDB's minimum-needed WAL selection.
+- **A store registered after the capture is copied without `txn.state`.** The listed files can
+  hold its commits, and its live position could already be past them, so it replays from its first
+  retained entry.
 
-A listing waits out pending purges, which also run on the HIGH pool (one thread here), and iterator
-cleanup schedules one even while file deletions are disabled; behind a parked flush that purge never
-runs. So under one hold a flush parks for at most a second, then proceeds and marks the hold
-escaped (`FlushCaptureHold::flushEscaped`). A flush still parked when the next hold is raised stays
-parked, and counted, under it with a fresh second. After an escape the capture does not list under
-the hold again: each such attempt would park the only flush thread for another second, starving
-writers of flushes for the whole retry budget. It falls back to listing with flushes running and
-verifying the listing under a short hold (`captureListedThenVerified`, below). Listing under the
-hold is still the first attempt for no-flush requests because the verified listing retries whenever a flush installs
-between the listing and the hold, which under back-to-back flushes is most attempts.
-
-A pessimistic database is a `TransactionDB`, which enables `allow_2pc`, and RocksDB then flushes
-inside every listing whatever `wal_size_for_flush` says; listed with flushes parked, that flush
-would wait on the capture itself. So for `allow_2pc` the capture always takes that verified path: it
-lists first, then parks and waits as above, and keeps the listing only if the MANIFEST still has the number and length the listing
-recorded (`versionChangedSinceListing`, via `DB::GetLiveFiles` without a flush), then reads
-`txn.state`. Comparing live files instead missed a flush whose files a compaction had already
-removed. A compaction in that window also forces a retry. Flush-first requests also use this path
-with their original listing options: discarding that listing and relisting without a flush loses
-RocksDB's WAL cutoff and includes obsolete WALs still pinned by disabled file deletions.
-
-Waiting for `FlushCaptureGate::captureMutex` has a one-minute admission budget. Once acquired,
-`captureLiveFiles` starts a fresh one-minute capture retry budget. `captureStopped` checks both
-budgets and cancellation between native operations, not inside RocksDB or filesystem calls.
-`GetLiveFilesStorageInfo` has no deadline/cancellation parameter; its flush, purge, or filesystem
-waits can exceed the budget, and `DBHandle::close` waits for those calls to return while draining
-the backup worker. Admission timeout has a distinct `Busy` message from capture exhaustion.
-
-Only the descriptor's own flushes are gated. A read-only or secondary view can remain stale even
+Only the descriptor's own flushes are recorded. A read-only or secondary view can remain stale even
 after the writer stops, while the shared `txn.state` has advanced. Back up on the primary, or stop
 the writer including pending flushes and close, open a fresh read-only view, and keep the writer
 stopped throughout the backup. Backing up a stale view is documented as unsupported rather than
 enforced.
-
-The capture belongs to the backup, never the descriptor, because backups to different directories
-run concurrently. The position is still the store's conservative one: the commit ring
-is sampled, so under continuous commits it can lag the flushed data, live as in a backup.
 
 # Pending-wake threadsafe functions stay ref'd
 

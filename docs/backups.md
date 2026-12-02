@@ -61,7 +61,7 @@ await db.backup('/path/to/backups', {
 ```
 
 Both overloads support `transactionLogs: true`; see [transaction log snapshots](#transaction-log-snapshots)
-for replay positions, retries, supported source handles, and retention.
+for replay positions, supported source handles, and retention.
 
 ### Managing backups
 
@@ -253,18 +253,13 @@ separate from RocksDB's write-ahead log. Directory backups store the snapshot un
 `transaction_logs/<backupId>/`; `backups.restore()` restores it into the database directory. Stream
 backups include `transaction_logs/<store>/` in the archive, ready for extraction with the data.
 
-Each store's replay position (`txn.state`) is captured together with the backup's table files.
-Log files are copied afterwards and can include later entries for replay. The recorded position
-is conservative and may lag flushed data, as it does during normal recovery; replay must remain
-idempotent.
-
-To capture the position, new flushes briefly wait while running flushes finish. Captures on the same
-database serialize, even for different destinations. Waiting for admission has a one-minute budget;
-after admission, capture gets a separate one-minute retry budget. Exhausting either rejects with a
-retryable `Busy` error; admission timeout identifies waiting for another capture. These are budgets
-checked between native operations, not hard wall-clock timeouts. RocksDB's file listing offers no
-cancellation or deadline parameter: flush, purge, and filesystem waits inside a call can exceed the
-budget. Closing the originating handle requests cancellation and waits for the native call to return.
+Each store's replay position (`txn.state`) is captured before the backup lists its table files, so
+a restore never skips a write the files lack. The position is conservative: it may lag the files, as
+it does during normal recovery, so replay must remain idempotent. When the listing flushes
+(`flushBeforeBackup`, or any pessimistic database), the backup flushes and records that flush's
+position first, so a database with no concurrent writes gets a position that matches its files. Log
+files are copied afterwards and can include later entries for replay. A log store first used after
+the capture is copied without a replay position, so a restore replays all of its retained entries.
 
 Take the backup on the primary. For a directory backup, you can instead stop the writer, let its
 pending flushes and close finish, then open a **fresh read-only view** and keep the writer stopped
