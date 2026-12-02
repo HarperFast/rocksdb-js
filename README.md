@@ -2767,7 +2767,9 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       - It proves only the segment it names. A position in an older segment compares before it,
         and if that segment lost its end, a position past what remains is rejected with a
         `RangeError` (from `query()`, or the first `next()` when the segment cannot be mapped
-        then). Re-anchor on that `RangeError` as on `TransactionLogGapError`.
+        then). Re-anchor on that `RangeError` as on `TransactionLogGapError`. A hole inside an
+        older segment whose length survived is not detected: the reader stops at a zeroed entry
+        or reads the damaged one.
       - The check holds against the first process that opens the log after the one that saved
         the position. A position left unchecked through that process can pass a later process's
         check and land inside an entry the intervening process wrote, after one crash and one
