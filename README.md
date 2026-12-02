@@ -2725,6 +2725,26 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     if included). This is useful for replaying transaction logs on startup where many entries may
     have been written to the log but are no longer considered committed if they were not flushed to
     disk.
+  - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or
+    after this position, in log order, whatever its timestamp. A transaction with an earlier
+    timestamp that commits after the position is still returned, which no `start` timestamp can
+    express. Pass an entry's `nextPosition`, or `log.getStats().lastCommittedPosition` to read
+    everything committed after now (on a log with no files it is `null` until the log is first
+    read or written; such a log has nothing committed, so `{ start: 0 }` reads it whole). It
+    combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
+    `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
+    segment.
+    - An offset that is not an entry boundary throws a `RangeError` from `query()`. The check walks
+      the segment's entries up to the offset, once per query. If the segment cannot be mapped at
+      that moment, the first `next()` that maps it runs the check instead, and on failure throws
+      the `RangeError` and closes the iterator.
+    - A position in a segment that retention has purged makes the first `next()` throw
+      `TransactionLogGapError`; iteration then continues at the next surviving segment. A log handle
+      that still has the purged segment mapped reads it instead, since its entries are still the
+      committed history. A position at the very end of a segment counts as being in it, so it
+      reports a gap once that segment is purged, even though nothing after it was lost.
+    - A position names a place in one log. A position from another log, or from before
+      `purgeLogs({ destroy: true })`, may be accepted and read from an unrelated place.
 
 An unbounded query whose starting segment is temporarily unmappable reports done and retries
 its original position on the next pull.
@@ -2758,6 +2778,25 @@ The iterator produces an object with the log entry timestamp and data.
   - `data: Buffer` The entry data.
   - `timestamp: number` The entry timestamp used to collate entries by transaction.
   - `endTxn: boolean` This is `true` when the entry is the last entry in a transaction.
+  - `nextPosition: { sequence: number; offset: number }` The position of the entry that follows
+    this one: `sequence` is the log file and `offset` the byte offset in it. After an entry whose
+    `endTxn` is `true`, it is the position just after that transaction. Pass it as
+    `startPosition` to resume after this entry. It is a getter computed from `data`, so a read that
+    never asks for it costs nothing: each read returns a new object, it throws a `TypeError` once
+    `data` is replaced, and copying the entry with spread, `JSON.stringify()` or `structuredClone()`
+    does not carry it.
+
+```typescript
+const log = db.useLog('foo');
+const position = log.getStats().lastCommittedPosition;
+const state = readCurrentState();
+// later: every transaction committed after `position`, including one with an older timestamp
+const changes = position ? log.query({ startPosition: position }) : log.query({ start: 0 });
+for (const entry of changes) {
+	apply(entry);
+	if (entry.endTxn) savePosition(entry.nextPosition);
+}
+```
 
 These errors leave the iterator usable:
 

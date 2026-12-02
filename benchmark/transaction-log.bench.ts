@@ -34,6 +34,60 @@ describe('Transaction log', () => {
 		},
 	});
 
+	function writeDrainLog(ctx: BenchmarkContext<RocksDatabase>) {
+		if (ctx.log) return;
+		ctx.log = ctx.db.useLog('0');
+		for (let t = 0; t < 100; t++) {
+			ctx.db.transactionSync((txn) => {
+				for (let i = 0; i < 100; i++) ctx.log.addEntry(data, txn.id);
+			});
+		}
+	}
+
+	benchmark('rocksdb', {
+		name: 'drain a 10,000-entry transaction-log query',
+		mode: 'essential',
+		setup: writeDrainLog,
+		bench({ log }) {
+			let _last: number | undefined;
+			for (const entry of log.query({ start: 0 })) _last = entry.timestamp;
+		},
+	});
+
+	benchmark('rocksdb', {
+		name: 'drain a 10,000-entry transaction-log query, reading every position',
+		setup: writeDrainLog,
+		bench({ log }) {
+			let _last: number | undefined;
+			for (const entry of log.query({ start: 0 })) _last = entry.nextPosition.offset;
+		},
+	});
+
+	benchmark('rocksdb', {
+		name: 'start a transaction-log query near the end of a full 16 MB segment',
+		timeout: 120_000,
+		setup(ctx: BenchmarkContext<RocksDatabase>) {
+			if (ctx.log) return;
+			const log = ctx.db.useLog('0');
+			ctx.log = log;
+			while (log.getLogFileSize(1) < 16 * 1024 * 1024 - 20_000 && log.getLogFileSize(2) === 0) {
+				ctx.db.transactionSync((txn) => {
+					for (let i = 0; i < 100; i++) log.addEntry(data, txn.id);
+				});
+			}
+			// one entry short of segment 1's end, so neither the watermark nor the header short-cuts the walk
+			let last;
+			for (const entry of log.query({ start: 0 })) {
+				if (entry.nextPosition.sequence !== 1) break;
+				ctx.position = last;
+				last = entry.nextPosition;
+			}
+		},
+		bench({ log, position }) {
+			log.query({ startPosition: position }).next();
+		},
+	});
+
 	benchmark('rocksdb', {
 		name: 'write with a transaction-bound log',
 		mode: 'essential',
