@@ -522,8 +522,9 @@ const stats: TransactionLogStats = log.getStats();
 - `lastFlushedPosition: object` Position up to which data has been flushed to the database.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
-- `lastCommittedPosition: object | null` Position of the last transaction committed to RocksDB, or
-  `null` if nothing has been committed yet.
+- `lastCommittedPosition: object | null` Where the committed prefix of the log ends: every entry
+  before it is committed (or aborted), so `log.query({ startPosition })` from it returns what
+  commits afterwards. On a log nothing has been written to yet, it is the start of its first file.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
 - `purge: object`
