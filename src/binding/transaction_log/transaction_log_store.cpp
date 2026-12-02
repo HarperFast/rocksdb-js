@@ -661,8 +661,11 @@ std::optional<TransactionLogBackupEntry> TransactionLogStore::captureFlushedStat
 		}
 		throw std::runtime_error("Unable to open " + statePath.string());
 	}
-	// A short record reads as position zero, which would replay the whole retained log.
 	std::streamoff len = in.tellg();
+	if (len == 0) {
+		// A crash between creating the file and its first write; recovery reads it as position zero.
+		return std::nullopt;
+	}
 	if (len != static_cast<std::streamoff>(sizeof(LogPosition))) {
 		throw std::runtime_error(
 			"Unable to read " + statePath.string() + ": it is " + std::to_string(len) + " bytes, expected " +

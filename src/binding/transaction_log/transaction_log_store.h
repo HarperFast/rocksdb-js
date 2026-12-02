@@ -695,9 +695,10 @@ struct TransactionLogStore final {
 	);
 
 	/**
-	 * Reads `txn.state` inline for a backup, or nothing when the store has none.
-	 * Throws when the file exists but is not one whole record: a misread record
-	 * could decode as any position, including one ahead of the table files.
+	 * Reads `txn.state` inline for a backup, or nothing when the store has none or
+	 * it is empty, so the store replays in full. Throws when the file holds a
+	 * partial or oversized record, which could decode as a position ahead of the
+	 * table files.
 	 */
 	std::optional<TransactionLogBackupEntry> captureFlushedStateForBackup();
 

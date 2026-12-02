@@ -35,9 +35,10 @@ function replayedCount(db: RocksDatabase): number {
 }
 
 /**
- * Transactions below `committedBefore` must be restored; any up to `upTo` may be.
- * `allowBehind` accepts duplicates: a position read before a busy database's
- * listing lags the flushes that listing holds.
+ * Transactions below `committedBefore` must be restored, and so must any up to
+ * `upTo` whose log entry the backup copied. `allowBehind` accepts duplicates: a
+ * position read before a busy database's listing lags the flushes that listing
+ * holds.
  */
 function verifyRestored(
 	dir: string,
@@ -47,18 +48,22 @@ function verifyRestored(
 ): void {
 	const restored = RocksDatabase.open(dir);
 	try {
-		const replayed = new Set(
-			Array.from(restored.useLog(LOG).query({ startFromLastFlushed: true }), (entry) =>
-				Buffer.from(entry.data).toString()
-			)
-		);
+		const entries = (options: { start: number } | { startFromLastFlushed: true }) =>
+			new Set(
+				Array.from(restored.useLog(LOG).query(options), (entry) =>
+					Buffer.from(entry.data).toString()
+				)
+			);
+		const copied = entries({ start: 0 });
+		const replayed = entries({ startFromLastFlushed: true });
 		let both = 0;
 		let neither = 0;
 		for (let i = 0; i < upTo; i++) {
 			const present = restored.getSync(`txn-${i}`) === i;
 			const isReplayed = replayed.has(`entry-${i}`);
 			if (present && isReplayed && !allowBehind) both++;
-			else if (!present && !isReplayed && i < committedBefore) neither++;
+			else if (!present && !isReplayed && (i < committedBefore || copied.has(`entry-${i}`)))
+				neither++;
 		}
 		if (both || neither) {
 			throw new Error(
@@ -239,21 +244,22 @@ try {
 		// listing, so the capture flushes and records first even without flushBeforeBackup.
 		db.close();
 		const pessimistic = RocksDatabase.open(path, { disableWAL: true, pessimistic: true });
-		await commit(pessimistic, 0, BATCH);
-		const directoryTarget = newTarget();
-		const id = await pessimistic.backup(directoryTarget, {
-			transactionLogs: true,
-			flushBeforeBackup: false,
-			checkDiskSpace: false,
-		});
-		await commit(pessimistic, BATCH, 2 * BATCH);
-		const stream = await streamBackup(pessimistic, newTarget(), undefined, false);
-		await backups.restore(directoryTarget, `${directoryTarget}-restore`, { backupId: id });
-		verifyRestored(`${directoryTarget}-restore`, BATCH);
-		verifyRestored(stream, 2 * BATCH);
-		pessimistic.close();
-		report({ mode, ok: true });
-		process.exit(0);
+		try {
+			await commit(pessimistic, 0, BATCH);
+			const directoryTarget = newTarget();
+			const id = await pessimistic.backup(directoryTarget, {
+				transactionLogs: true,
+				flushBeforeBackup: false,
+				checkDiskSpace: false,
+			});
+			await commit(pessimistic, BATCH, 2 * BATCH);
+			const stream = await streamBackup(pessimistic, newTarget(), undefined, false);
+			await backups.restore(directoryTarget, `${directoryTarget}-restore`, { backupId: id });
+			verifyRestored(`${directoryTarget}-restore`, BATCH);
+			verifyRestored(stream, 2 * BATCH);
+		} finally {
+			pessimistic.close();
+		}
 	} else {
 		throw new Error(`Unknown mode ${mode}`);
 	}

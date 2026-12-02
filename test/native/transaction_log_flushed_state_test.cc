@@ -438,7 +438,7 @@ TEST(TransactionLogFlushedState, FailedSegmentSyncStopsFlushedStateFromAdvancing
 	std::filesystem::remove_all(storePath.parent_path());
 }
 
-TEST(TransactionLogFlushedState, BackupCaptureDistinguishesAbsentFromUnreadableState) {
+TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {
 	auto storePath = uniqueFlushedStatePath();
 	auto statePath = storePath / "txn.state";
 	auto store = std::make_shared<rocksdb_js::TransactionLogStore>(
@@ -447,10 +447,11 @@ TEST(TransactionLogFlushedState, BackupCaptureDistinguishesAbsentFromUnreadableS
 	std::filesystem::create_directories(storePath);
 
 	EXPECT_FALSE(store->captureFlushedStateForBackup().has_value());
+	std::ofstream(statePath, std::ios::binary | std::ios::trunc);
+	EXPECT_FALSE(store->captureFlushedStateForBackup().has_value());
 
-	// A state file that is not one whole record could decode as a position ahead of the
-	// table files.
-	for (size_t size : { 0, 4, 9 }) {
+	// A partial or oversized record could decode as a position ahead of the table files.
+	for (size_t size : { 4, 9 }) {
 		std::ofstream(statePath, std::ios::binary | std::ios::trunc) << std::string(size, '\x01');
 		EXPECT_THROW(store->captureFlushedStateForBackup(), std::runtime_error) << size << " bytes";
 	}
