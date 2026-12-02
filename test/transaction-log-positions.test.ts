@@ -278,6 +278,45 @@ describe('Transaction log positions', () => {
 		}));
 
 	it.skipIf(process.platform === 'win32')(
+		'reports one gap, resuming past a registered successor that is gone from disk',
+		() =>
+			dbRunner(rotating, ({ db, dbPath }) => {
+				let log = db.useLog('foo');
+				const all = fillSegments(db, log);
+				const position = all.find((entry) => entry.nextPosition.sequence === 2)!.nextPosition;
+				const survivors = all.filter((entry) => entry.nextPosition.sequence >= 4);
+				const logDirectory = join(dbPath, 'transaction_logs', 'foo');
+				db.close();
+				unlinkSync(join(logDirectory, '2.txnlog'));
+				db.open();
+				log = db.useLog('foo');
+				// registered at open, then deleted out of band
+				unlinkSync(join(logDirectory, '3.txnlog'));
+				const original = log._getMemoryMapOfFile;
+				const map = vi
+					.spyOn(log, '_getMemoryMapOfFile')
+					.mockImplementation((sequence) =>
+						sequence === 4 ? undefined : original.call(log, sequence)
+					);
+				let iterator!: TransactionLogIterator;
+				try {
+					iterator = log.query({ startPosition: position });
+					expect(() => iterator.next()).toThrow(
+						expect.objectContaining({
+							name: 'TransactionLogGapError',
+							resumeLogId: 4,
+							unavailableLogCount: 2,
+						})
+					);
+					expect(iterator.next().done).toBe(true);
+				} finally {
+					map.mockRestore();
+				}
+				expect(texts(iterator)).toEqual(survivors.map((entry) => entry.text));
+			})
+	);
+
+	it.skipIf(process.platform === 'win32')(
 		'reports a gap for a position in a segment retention purged',
 		() =>
 			dbRunner(
@@ -341,13 +380,11 @@ describe('Transaction log positions', () => {
 				{ sequence: 1, offset: extent + 1 },
 				{ sequence: 1, offset: 0xffffffff },
 				{ sequence: committed.sequence, offset: committed.offset + 1 },
-				// nothing was ever written past the watermark's segment
 				{ sequence: committed.sequence + 1, offset: FILE_HEADER + ENTRY_HEADER + 1 },
 				{ sequence: 1000, offset: 0 },
 			]) {
 				expect(() => log.query({ startPosition: bad }), JSON.stringify(bad)).toThrow(RangeError);
 			}
-			// a segment past the one the writer is on
 			const head = log.getStats().currentSequenceNumber;
 			for (const bad of [
 				{ sequence: head + 1, offset: 0 },
