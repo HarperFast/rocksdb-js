@@ -392,7 +392,21 @@ void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPos
 void TransactionLogStore::captureOpenedPosition(LogPosition flushedPosition) {
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 	this->seedLastCommittedPositionLocked(flushedPosition);
-	this->openedPosition = *this->lastCommittedPosition;
+	LogPosition opened = *this->lastCommittedPosition;
+	// txn.state can record a log-only commit appended after the flush's sync, which a power loss can
+	// still take, so never report past the bytes the segment has now.
+	auto file = this->sequenceFiles.find(opened.logSequenceNumber);
+	if (file != this->sequenceFiles.end() && file->second->isOpen()) {
+		uint32_t size = file->second->size.load(std::memory_order_relaxed);
+		if (opened.positionInLogFile > size) {
+			opened.positionInLogFile = size;
+		}
+	}
+	// Offset 0 is the same frontier as the header, which is what a reader reports for it.
+	if (opened.logSequenceNumber != 0 && opened.positionInLogFile < TRANSACTION_LOG_FILE_HEADER_SIZE) {
+		opened.positionInLogFile = TRANSACTION_LOG_FILE_HEADER_SIZE;
+	}
+	this->openedPosition = opened;
 }
 
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {

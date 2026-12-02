@@ -9,7 +9,7 @@ import {
 } from '../src/index.ts';
 import { constants, resetTestSwitchesForTesting } from '../src/load-binding.ts';
 import { dbRunner } from './lib/util.ts';
-import { unlinkSync } from 'node:fs';
+import { truncateSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -306,6 +306,48 @@ describe('Transaction log positions', () => {
 			expect(later.lastCommittedPosition).not.toEqual(beforeClose);
 			expect(fromPosition(log, later.openedPosition)).toEqual(['after-reopen']);
 		}));
+
+	it.skipIf(process.platform === 'win32')(
+		'caps the opened position at the bytes a segment has when the flushed state is past them',
+		() =>
+			dbRunner(({ db, dbPath }) => {
+				let log = db.useLog('foo');
+				for (let i = 0; i < 5; i++) add(db, log, `t${i}`);
+				const read = withPositions(log.query({ start: 0 }));
+				db.flushSync();
+				expect(log.getStats().lastFlushedPosition).toEqual(read.at(-1)!.position);
+				db.close();
+				// a power loss that kept txn.state but not the last two transactions' bytes
+				const cut = read[2].position;
+				truncateSync(join(dbPath, 'transaction_logs', 'foo', '1.txnlog'), cut.offset);
+				db.open();
+				log = db.useLog('foo');
+				const { openedPosition, lastFlushedPosition } = log.getStats();
+				expect(lastFlushedPosition).toEqual(read.at(-1)!.position);
+				expect(openedPosition).toEqual(cut);
+				add(db, log, 'after');
+				expect(fromPosition(log, openedPosition)).toEqual(['after']);
+			})
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'reports the opened position of a fully purged log at a segment header, as a reader does',
+		() =>
+			dbRunner(rotating, ({ db }) => {
+				let log = db.useLog('foo');
+				fillSegments(db, log);
+				db.flushSync();
+				db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
+				expect(log.getStats().fileCount).toBe(0);
+				const tail = log.query().position;
+				db.close();
+				db.open();
+				log = db.useLog('foo');
+				const { openedPosition } = log.getStats();
+				expect(openedPosition.offset).toBe(FILE_HEADER);
+				expect(tail).toEqual(openedPosition);
+			})
+	);
 
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
 		dbRunner(rotating, ({ db, dbPath }) => {
@@ -638,8 +680,7 @@ describe('Transaction log positions', () => {
 				expect(texts(iterator)).toEqual(['pinned-2', 'after']);
 			}));
 
-		// Documented: a start inside a batch does not see the abort flag on the batch's first entry.
-		// Only a readUncommitted read issues such a position.
+		// the abort flag is on the batch's first entry, which a start inside the batch does not read
 		it('reads the rest of an aborted batch from an uncommitted position inside it', () =>
 			dbRunner(async ({ db }) => {
 				const log = db.useLog('foo');

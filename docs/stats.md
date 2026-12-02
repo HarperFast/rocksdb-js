@@ -528,8 +528,9 @@ const stats: TransactionLogStats = log.getStats();
   It is not `null` once the log has a store; the type keeps `null` for compatibility.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
-- `openedPosition: object` `lastCommittedPosition` as it was when the log was opened, after crash
-  recovery. It does not move as commits land; it is captured again only when every handle on the
+- `openedPosition: object` `lastCommittedPosition` as it was when the log was opened (after crash
+  recovery, capped at the bytes on disk) or created. Offset `0` is reported as the file header
+  size, as a reader reports it. It does not move as commits land; it is captured again only when every handle on the
   database has closed and it is opened again. See `startPosition` in the README for how to use it.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.

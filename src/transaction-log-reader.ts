@@ -442,11 +442,13 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 				size = 0;
 				startUnmapped = logId > 0;
 				if (
+					startSequence !== 0 ||
 					positionedAt <= TRANSACTION_LOG_FILE_HEADER_SIZE ||
 					(logId > 0 && this.getLogFileSize(logId) > 0)
 				) {
-					// the starting segment is not written yet, or is live but could not be mapped: what
-					// it holds past `position` is ours to read, so losing it unread is a gap
+					// the starting segment is not written yet, is live but could not be mapped, or was
+					// named by startPosition: what it holds past `position` is ours to read, so losing it
+					// unread is a gap
 					gapFloor = logId - 1;
 				}
 			}
@@ -454,7 +456,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 
 		// See "Positioned starts" in src/binding/transaction_log/DESIGN.md.
 		if (startSequence !== 0 && startUnmapped) {
-			gapFloor = logId - 1;
 			// Missing below the watermark means purged; purge moves the watermark past any segment it
 			// removes, so one at or past it was never written.
 			if (this.getLogFileSize(logId) === 0 && logId >= loadLastPosition(this, false).logId) {

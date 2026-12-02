@@ -37,7 +37,6 @@ describe('Transaction log', () => {
 	function writeDrainLog(ctx: BenchmarkContext<RocksDatabase>) {
 		if (ctx.log) return;
 		ctx.log = ctx.db.useLog('0');
-		// 1,000 transactions of 10 entries each
 		for (let t = 0; t < 1000; t++) {
 			ctx.db.transactionSync((txn) => {
 				for (let i = 0; i < 10; i++) ctx.log.addEntry(data, txn.id);
@@ -89,7 +88,7 @@ describe('Transaction log', () => {
 					for (let i = 0; i < 100; i++) log.addEntry(data, txn.id);
 				});
 			}
-			// one entry short of segment 1's end, so neither the watermark nor the header short-cuts the walk
+			// a start near the end of a full segment, short of the watermark
 			let last;
 			const iterator = log.query({ start: 0 });
 			for (const _entry of iterator) {
