@@ -250,8 +250,9 @@ export type TransactionLogStats = {
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
 	/**
-	 * `lastCommittedPosition` as it was when this log was opened (after crash recovery, capped at the
-	 * bytes on disk) or created, fixed until every handle on the database closes. A conservative
+	 * The end of the last complete transaction this open's crash recovery found on disk, up to the
+	 * first damaged entry, or `{ sequence: 0, offset: 0 }` when it proved nothing (always on a
+	 * read-only or secondary open). Fixed until every handle on the database closes. A conservative
 	 * lower bound: this process cannot confirm a position an earlier process saved that is after it.
 	 */
 	openedPosition: TransactionLogPosition;

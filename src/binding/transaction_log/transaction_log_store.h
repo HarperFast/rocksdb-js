@@ -459,8 +459,8 @@ struct TransactionLogStore final {
 	std::shared_ptr<LogPosition> lastCommittedPosition;
 
 	/**
-	 * The committed watermark when this store was loaded (after recovery and the load-time purge) or
-	 * created. Fixed for the life of this store; see "Positioned starts" in DESIGN.md.
+	 * The highest position the load's recovery scan proved, within the segment it proved, or { 0, 0 }
+	 * when it proved none; see "Positioned starts" in DESIGN.md. Fixed for the life of this store.
 	 */
 	LogPosition openedPosition = { 0, 0 };
 
@@ -641,12 +641,6 @@ struct TransactionLogStore final {
 	 * `dataSetsMutex`.
 	 */
 	void seedLastCommittedPositionLocked(LogPosition flushedPosition);
-
-	/**
-	 * Seeds the committed watermark and records it as `openedPosition`. Called once, when the store
-	 * is loaded or created, before it is published.
-	 */
-	void captureOpenedPosition(LogPosition flushedPosition);
 
 	/**
 	 * Finds the transaction log file position with the oldest transaction that is equal to, or

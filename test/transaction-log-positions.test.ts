@@ -340,6 +340,66 @@ describe('Transaction log positions', () => {
 			})
 	);
 
+	describe('opened position after damage', () => {
+		const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 2);
+
+		async function damagedReopen(
+			db: RocksDatabase,
+			dbPath: string,
+			damage: (path: string) => void
+		) {
+			const log = db.useLog('foo');
+			for (let i = 0; i < 20; i++) add(db, log, `${i}`.padStart(2, '0'));
+			const committed = log.getStats().lastCommittedPosition;
+			db.flushSync();
+			await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
+			db.close();
+			damage(join(dbPath, 'transaction_logs', 'foo', '1.txnlog'));
+			db.open();
+			return db.useLog('foo').getStats().openedPosition;
+		}
+
+		it.skipIf(process.platform === 'win32')(
+			'stops at a torn tail that recovery keeps below the flushed position',
+			() =>
+				dbRunner(async ({ db, dbPath }) => {
+					const opened = await damagedReopen(db, dbPath, (path) =>
+						truncateSync(path, frame(12) + 5)
+					);
+					expect(opened).toEqual({ sequence: 1, offset: frame(12) });
+				})
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'stops at a framing break that the committed watermark resyncs past',
+			() =>
+				dbRunner(async ({ db, dbPath }) => {
+					const opened = await damagedReopen(db, dbPath, (path) => {
+						const bytes = readFileSync(path);
+						bytes.writeUInt32BE(0xffff, frame(5) + 8);
+						writeFileSync(path, bytes);
+					});
+					expect(opened).toEqual({ sequence: 1, offset: frame(5) });
+				})
+		);
+
+		it('reports no proof on a read-only open', () =>
+			dbRunner(({ db, dbPath }) => {
+				const log = db.useLog('foo');
+				add(db, log, 'a');
+				db.close();
+				const readOnly = RocksDatabase.open(dbPath, { readOnly: true });
+				try {
+					expect(readOnly.useLog('foo').getStats().openedPosition).toEqual({
+						sequence: 0,
+						offset: 0,
+					});
+				} finally {
+					readOnly.close();
+				}
+			}));
+	});
+
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
 		dbRunner(rotating, ({ db, dbPath }) => {
 			let log = db.useLog('foo');

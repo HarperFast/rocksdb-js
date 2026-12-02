@@ -389,12 +389,6 @@ void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPos
 	*this->lastCommittedPosition = initialPosition;
 }
 
-void TransactionLogStore::captureOpenedPosition(LogPosition flushedPosition) {
-	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-	this->seedLastCommittedPositionLocked(flushedPosition);
-	this->openedPosition = *this->lastCommittedPosition;
-}
-
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 	uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
@@ -2552,6 +2546,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
 	// while txn.state survives, so the watermark must not be seeded past them.
 	uint32_t flushedSegmentEnd = UINT32_MAX;
+	LogPosition provedPosition = { 0, 0 };
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {
 		if (it->first > storeCurrentSeq) {
 			continue;
@@ -2581,6 +2576,13 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 				}
 				if (completeEnd > 0) {
 					recoveredPosition = { completeEnd, it->first };
+					// Proof for a consumer's saved position stops at the first framing break, which the
+					// replay watermark resyncs past; see "Positioned starts" in DESIGN.md.
+					if (!readOnly) {
+						provedPosition = { std::min({ completeEnd, logFile->lastValidEnd.load(std::memory_order_relaxed),
+											   logFile->size.load(std::memory_order_relaxed) }),
+							it->first };
+					}
 					break;
 				}
 			}
@@ -2629,7 +2631,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			DEBUG_LOG("%p TransactionLogStore::load Failed to purge expired files\n", store.get());
 		}
 	}
-	store->captureOpenedPosition(flushedPosition);
+	if (store->sequenceFiles.count(provedPosition.logSequenceNumber) != 0) {
+		store->openedPosition = provedPosition;
+	}
 
 	return store;
 }
