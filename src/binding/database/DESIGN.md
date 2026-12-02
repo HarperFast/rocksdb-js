@@ -153,7 +153,8 @@ its flush installed, so the listing holds those files or their compacted success
   as close does. Every commit at or below it is in the flushed memtables, so the recorded position
   is never ahead. A two-phase-commit (`TransactionDB`) listing flushes even with
   `wal_size_for_flush` at its maximum, so it takes this path too. The listing still runs with its
-  original options, keeping RocksDB's minimum-needed WAL selection.
+  original options, keeping RocksDB's minimum-needed WAL selection. Like the listing's own flush,
+  this one waits out a write stall (invariant 16), with `.backup.lock` held on the directory path.
 - **A store registered after the capture is copied without `txn.state`.** The listed files can
   hold its commits, and its live position could already be past them, so it replays from its first
   retained entry.
