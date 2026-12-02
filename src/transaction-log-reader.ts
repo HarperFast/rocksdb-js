@@ -587,7 +587,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						const headLogId = loadLastPosition(this, true).logId;
 						if (
 							logId > headLogId + 1 ||
-							(logId === headLogId + 1 && logId > this.getStats().currentSequenceNumber)
+							(logId === headLogId + 1 && logId > (this.getStats()?.currentSequenceNumber ?? 0))
 						) {
 							throw new RangeError(
 								`startPosition sequence ${logId} is past the end of the transaction log`
@@ -792,7 +792,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							}
 							if (nextLogBuffer) {
 								startMissing = false;
-								startProofPending = false;
 								const unavailable = unavailableLogCount;
 								dataView = nextLogBuffer.dataView;
 								logBuffer = nextLogBuffer;
@@ -803,6 +802,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 									size = latestSize; // use the latest position from loadLastPosition
 								}
 								position = TRANSACTION_LOG_FILE_HEADER_SIZE;
+								startProofPending = false;
 								previousEndedTransaction = true;
 								if (unavailable > 0) {
 									throw new TransactionLogGapError(
@@ -947,9 +947,9 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					const entryStart = position;
 					position += length;
 					if (matchesRange) {
-						// fits in the same block, just subarray the data out
+						const entryLogId = logBuffer!.logId;
 						const data = logBuffer!.subarray(entryStart, position);
-						returnedLogId = logBuffer!.logId;
+						returnedLogId = entryLogId;
 						returnedPosition = position;
 						return {
 							done: false,

@@ -115,7 +115,6 @@ describe('Transaction log positions', () => {
 			peeking.next();
 			expect(fromPosition(log, peeking.position)).toEqual(['b']);
 
-			// 'b' is past `end`: the pull that skips it reports done and leaves the position after 'old'
 			const filtered = log.query({ startPosition: afterA, end: a.timestamp - 500_000 });
 			expect(texts(filtered)).toEqual(['old']);
 			expect(filtered.position).toEqual(peeking.position);
