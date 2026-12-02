@@ -77,8 +77,13 @@ function verifyRestored(
 	}
 }
 
-async function directoryBackup(db: RocksDatabase, target: string): Promise<string> {
+async function directoryBackup(
+	db: RocksDatabase,
+	target: string,
+	afterBackup?: () => void
+): Promise<string> {
 	const id = await db.backup(target, { transactionLogs: true });
+	afterBackup?.();
 	const restoreDir = `${target}-restore`;
 	await backups.restore(target, restoreDir, { backupId: id });
 	return restoreDir;
@@ -89,7 +94,8 @@ async function streamBackup(
 	db: RocksDatabase,
 	target: string,
 	afterFilesListed?: () => Promise<void>,
-	flushBeforeBackup?: boolean
+	flushBeforeBackup?: boolean,
+	afterBackup?: () => void
 ): Promise<string> {
 	let firstChunk = true;
 	const chunks: Buffer[] = [];
@@ -103,6 +109,7 @@ async function streamBackup(
 		},
 	});
 	await db.backup(stream, { transactionLogs: true, flushBeforeBackup });
+	afterBackup?.();
 	writeFileSync(`${target}.tar`, Buffer.concat(chunks));
 	mkdirSync(target, { recursive: true });
 	tar.extractSync({ file: `${target}.tar`, cwd: target });
@@ -164,10 +171,17 @@ try {
 
 		total = await fillToTrigger(db);
 		const target = newTarget();
+		// Only the backup's own record could have written its position in time.
+		const listenerStillDelayed = () => {
+			if (!isFlushCompletedDelayedForTesting())
+				throw new Error(
+					"The backup outlasted its flush's delayed listener; this case proves nothing"
+				);
+		};
 		const restored =
 			mode === 'directoryBehind'
-				? await directoryBackup(db, target)
-				: await streamBackup(db, target);
+				? await directoryBackup(db, target, listenerStillDelayed)
+				: await streamBackup(db, target, undefined, undefined, listenerStillDelayed);
 		verifyRestored(restored, total);
 	} else if (mode === 'streamAhead') {
 		await commit(db, total, (total += BATCH));

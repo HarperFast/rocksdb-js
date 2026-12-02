@@ -633,8 +633,12 @@ std::optional<TransactionLogBackupEntry> TransactionLogStore::captureFlushedStat
 	std::lock_guard<std::mutex> flushedLock(this->flushedStateMutex);
 
 	std::filesystem::path statePath = this->path / "txn.state";
-	// A destroy removes the file without this mutex; the store is then left out of the backup.
-	auto vanished = [&statePath]() {
+	// A destroy removes the file without this mutex, and a store of the same name can recreate it;
+	// the destroyed store is then left out of the backup.
+	auto vanished = [this, &statePath]() {
+		if (this->isClosing.load(std::memory_order_acquire)) {
+			return true;
+		}
 		std::error_code ec;
 		return !std::filesystem::exists(statePath, ec) && !ec;
 	};
@@ -667,6 +671,9 @@ std::optional<TransactionLogBackupEntry> TransactionLogStore::captureFlushedStat
 		return std::nullopt;
 	}
 	if (len != static_cast<std::streamoff>(sizeof(LogPosition))) {
+		if (vanished()) {
+			return std::nullopt;
+		}
 		throw std::runtime_error(
 			"Unable to read " + statePath.string() + ": it is " + std::to_string(len) + " bytes, expected " +
 			std::to_string(sizeof(LogPosition))
