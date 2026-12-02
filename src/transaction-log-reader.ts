@@ -103,7 +103,8 @@ const RESYNC_MIN_FRAMES = 8;
  * for a torn tail, where nothing follows the break.
  *
  * The iterator is left positioned at `resyncPosition` (or at end-of-log when there is none), so a
- * caller that chooses to recover the entries past the break calls `next()` again.
+ * caller that chooses to recover the entries past the break calls `next()` again. Its `position`
+ * stays at the end of the last entry it returned.
  */
 export class CorruptFrameError extends RangeError {
 	/** Sequence number of the log file the break is in. */
@@ -587,17 +588,15 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					const committedLogId = loadLastPosition(this, false).logId;
 					// Missing below the watermark means purged; purge moves the watermark past any segment
 					// it removes, so one at or past it was never written.
+					startProofPending =
+						logId < committedLogId && startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE;
 					if (logId >= committedLogId) {
 						if (startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE) {
 							throw notEntryBoundary(startSequence, startOffset);
 						}
-						// The writer is on the written head or, after a rotation, the sequence past it;
-						// only that second case needs the store's current sequence.
-						const headLogId = loadLastPosition(this, true).logId;
-						if (
-							logId > headLogId + 1 ||
-							(logId === headLogId + 1 && logId > (this.getStats()?.currentSequenceNumber ?? logId))
-						) {
+						// One past the written head is the frontier a rotation publishes before the next
+						// segment exists, and a restart can leave the writer on the head until it writes.
+						if (logId > loadLastPosition(this, true).logId + 1) {
 							throw new RangeError(
 								`startPosition sequence ${logId} is past the end of the transaction log`
 							);
@@ -801,8 +800,8 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							}
 							if (nextLogBuffer) {
 								const unavailable = unavailableLogCount;
-								// it is non-current log file, we can safely use or cache the size; otherwise use the
-								// latest position from loadLastPosition. Read before any cursor state changes.
+								// Read before the cursor moves: readableExtent() can throw, and the successor must
+								// not be paired with the old offset.
 								const nextSize =
 									latestLogId > nextLogBuffer.logId
 										? (nextLogBuffer.size ?? (nextLogBuffer.size = readableExtent(nextLogBuffer)))
@@ -1014,21 +1013,21 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								return endOfReadable(untilCursor, logBuffer!, position);
 							}
 							const unavailable = unavailableLogCount;
-							logBuffer = nextLogBuffer;
-							dataView = logBuffer.dataView;
-							if (latestLogId === logBuffer.logId) {
-								size = latestSize;
-							} else {
-								const cachedSize = logBuffer.size;
+							let nextSize = latestSize;
+							if (latestLogId !== nextLogBuffer.logId) {
+								const cachedSize = nextLogBuffer.size;
 								if (cachedSize === undefined) {
-									size = readableExtent(logBuffer);
+									nextSize = readableExtent(nextLogBuffer);
 									if (!readUncommitted) {
-										logBuffer.size = size;
+										nextLogBuffer.size = nextSize;
 									}
 								} else {
-									size = cachedSize;
+									nextSize = cachedSize;
 								}
 							}
+							logBuffer = nextLogBuffer;
+							dataView = logBuffer.dataView;
+							size = nextSize;
 							position = TRANSACTION_LOG_FILE_HEADER_SIZE;
 							previousEndedTransaction = true;
 							if (unavailable > 0) {

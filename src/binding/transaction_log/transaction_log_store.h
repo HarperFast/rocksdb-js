@@ -630,8 +630,8 @@ struct TransactionLogStore final {
 	std::weak_ptr<LogPosition> getLastCommittedPosition();
 
 	/**
-	 * Seeds a still-zero committed watermark from the flushed position, else the first segment's
-	 * header, else the current segment's header. Caller holds `dataSetsMutex`.
+	 * Seeds the committed watermark as a first query() does while it is still zero. Caller holds
+	 * `dataSetsMutex`.
 	 */
 	void seedLastCommittedPositionLocked(LogPosition flushedPosition);
 

@@ -2735,8 +2735,9 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     segment.
     - An offset that is not an entry boundary throws a `RangeError` from `query()`. The check walks
       the segment's entries up to the offset on the calling thread, once per query (about 0.5 ms
-      for a full 16 MB segment of 100-byte entries, 4 ms for 1-byte entries), unless the position
-      is the start of a segment or the current `lastCommittedPosition`. If the segment cannot be mapped at that
+      for a full 16 MB segment of 100-byte entries, 4 ms for 1-byte entries; it grows with the
+      segment's size, and on a damaged segment it can scan byte by byte up to the offset), unless
+      the position is the start of a segment or the current `lastCommittedPosition`. If the segment cannot be mapped at that
       moment, the first `next()` that maps it runs the check instead, and on failure throws the
       `RangeError` and closes the iterator. Until then the iterator does not count as reached when
       used as another query's `until`.

@@ -447,13 +447,14 @@ describe('Transaction log positions', () => {
 			]) {
 				expect(() => log.query({ startPosition: bad }), JSON.stringify(bad)).toThrow(RangeError);
 			}
-			const head = log.getStats().currentSequenceNumber;
-			for (const bad of [
-				{ sequence: head + 1, offset: 0 },
-				{ sequence: head + 2, offset: 0 },
-			]) {
-				expect(() => log.query({ startPosition: bad }), JSON.stringify(bad)).toThrow(RangeError);
-			}
+			// one past the writer's segment is the frontier a rotation publishes; further is not
+			const current = log.getStats().currentSequenceNumber;
+			expect(log.query({ startPosition: { sequence: current + 1, offset: 0 } }).next().done).toBe(
+				true
+			);
+			expect(() => log.query({ startPosition: { sequence: current + 2, offset: 0 } })).toThrow(
+				RangeError
+			);
 		}));
 
 	it('rejects startPosition with a timestamp start or a malformed position', () =>
