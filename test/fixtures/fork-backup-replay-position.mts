@@ -35,10 +35,10 @@ function replayedCount(db: RocksDatabase): number {
 }
 
 /**
- * Transactions below `committedBefore` must be restored, and so must any up to
- * `upTo` whose log entry the backup copied. `allowBehind` accepts duplicates: a
- * position read before a busy database's listing lags the flushes that listing
- * holds.
+ * Transactions below `committedBefore` must be restored, and so must any whose
+ * log entry the backup copied, including one whose commit had not resolved in JS
+ * when `upTo` was read. `allowBehind` accepts duplicates: a position read before
+ * a busy database's listing lags the flushes that listing holds.
  */
 function verifyRestored(
 	dir: string,
@@ -56,9 +56,11 @@ function verifyRestored(
 			);
 		const copied = entries({ start: 0 });
 		const replayed = entries({ startFromLastFlushed: true });
+		let end = upTo;
+		for (const entry of copied) end = Math.max(end, Number(entry.slice('entry-'.length)) + 1);
 		let both = 0;
 		let neither = 0;
-		for (let i = 0; i < upTo; i++) {
+		for (let i = 0; i < end; i++) {
 			const present = restored.getSync(`txn-${i}`) === i;
 			const isReplayed = replayed.has(`entry-${i}`);
 			if (present && isReplayed && !allowBehind) both++;
