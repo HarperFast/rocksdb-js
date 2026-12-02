@@ -463,8 +463,13 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					throw outsideSegment(startSequence, startOffset);
 				}
 				// One past the written head is the frontier a rotation publishes before the next segment
-				// exists, and a restart can leave the writer on the head until it writes.
-				if (logId > loadLastPosition(this, true).logId + 1) {
+				// exists, and a restart can leave the writer on the head until it writes. The head is the
+				// last segment with bytes, which a published frontier is not yet.
+				let headLogId = loadLastPosition(this, true).logId;
+				if (headLogId > 1 && this.getLogFileSize(headLogId) === 0) {
+					headLogId--;
+				}
+				if (logId > headLogId + 1) {
 					throw new RangeError(
 						`startPosition sequence ${logId} is past the end of the transaction log`
 					);
@@ -549,6 +554,11 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							const fileSize = transactionLog.getLogFileSize(logBuffer!.logId);
 							if (logBuffer!.logId >= latestLogId || fileSize > position) {
 								return endOfReadable(untilCursor, logBuffer!, position);
+							}
+							if (startSequence !== 0 && fileSize > 0 && position > fileSize) {
+								const error = outsideSegment(logBuffer!.logId, position);
+								iterator.close();
+								throw error;
 							}
 							if (fileSize === 0) {
 								// Probe from below the missing segment without moving its advertised cursor.

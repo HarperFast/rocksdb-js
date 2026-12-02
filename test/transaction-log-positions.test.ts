@@ -202,6 +202,7 @@ describe('Transaction log positions', () => {
 			add(db, log, 'x'.repeat(600));
 			const position = log.getStats().lastCommittedPosition!;
 			expect(position).toEqual({ sequence: 2, offset: 0 });
+			expect(() => log.query({ startPosition: { sequence: 3, offset: 0 } })).toThrow(RangeError);
 			const iterator = log.query({ startPosition: position });
 			expect(iterator.next().done).toBe(true);
 			add(db, log, 'later');
@@ -739,7 +740,7 @@ describe('Transaction log positions', () => {
 				expect(texts(iterator)).toEqual(['a2', 'b']);
 			}));
 
-		it('continues at the next segment from the end of an older one that stays unmappable', () =>
+		it('continues at the next segment from the end of an older one that stays unmappable, and rejects past it', () =>
 			dbRunner(rotating, ({ db }) => {
 				const log = db.useLog('foo');
 				const all = fillSegments(db, log);
@@ -757,6 +758,9 @@ describe('Transaction log positions', () => {
 					);
 				try {
 					expect(fromPosition(log, { sequence: 1, offset: end })).toEqual(fromSegment2);
+					const past = log.query({ startPosition: { sequence: 1, offset: end + 1 } });
+					expect(() => past.next()).toThrow(RangeError);
+					expect(past.next().done).toBe(true);
 				} finally {
 					map.mockRestore();
 				}

@@ -2741,11 +2741,11 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       done at that offset on every pull; a zero or overrunning length throws `CorruptFrameError`;
       anything else is taken as an entry made of the wrong bytes (returned, or skipped when its
       timestamp or flags say so) and reading continues from its declared end, possibly for
-      several entries. The only offsets rejected (`RangeError` from `query()`) are
-      between 1 and the segment header size, past the end of a segment that is no longer written
-      to, and past the header of a segment that was never written. A sequence more than one past
-      the newest segment is rejected too; one past it is where the next segment will start, so the
-      query waits there.
+      several entries. The only offsets rejected (`RangeError`) are between 1 and the segment
+      header size, past the end of a segment that is no longer written to (from the first
+      `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
+      that was never written. A sequence more than one past the newest segment with entries is
+      rejected too; one past it is where the next segment will start, so the query waits there.
     - A position a `readUncommitted` query returned inside a transaction that is later aborted
       reads the rest of that transaction as committed: the abort mark is on the transaction's first
       entry, which a start inside it does not read. Positions from committed reads never fall
@@ -2766,7 +2766,7 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       saved positions in every process that opens the log: a position that survives two crashes
       unchecked can pass against a later process's `openedPosition` and land inside an entry
       that process wrote. A position past the end of an older segment that lost its end is
-      rejected with a `RangeError` when that segment can be mapped.
+      rejected with a `RangeError`.
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
       segment the next commit will be written to. A log handle
