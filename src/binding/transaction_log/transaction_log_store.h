@@ -629,6 +629,12 @@ struct TransactionLogStore final {
 	std::weak_ptr<LogPosition> getLastCommittedPosition();
 
 	/**
+	 * Seeds a still-zero committed watermark from the flushed position, else the first segment's
+	 * header, else the current segment's header. Caller holds `dataSetsMutex`.
+	 */
+	void seedLastCommittedPositionLocked(LogPosition flushedPosition);
+
+	/**
 	 * Finds the transaction log file position with the oldest transaction that is equal to, or
 	 * newer than, the provided timestamp. When `span` is non-null, also fills in the part of the
 	 * log from that position onward that can hold no entry at or below the timestamp.

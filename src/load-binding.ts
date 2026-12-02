@@ -189,9 +189,9 @@ export type TransactionLogQueryOptions = {
 	startPosition?: TransactionLogPosition;
 };
 
-export interface TransactionLogIterator extends IterableIterator<TransactionEntry> {
+export interface TransactionLogIterator extends IterableIterator<PositionedTransactionEntry> {
 	/** Inspect the next entry without consuming it. A done result is never cached. */
-	peek(): IteratorResult<TransactionEntry>;
+	peek(): IteratorResult<PositionedTransactionEntry>;
 	/** Permanently end this iterator and release any iterators bounded by it. */
 	close(): void;
 }
@@ -200,11 +200,15 @@ export type TransactionEntry = {
 	timestamp: number;
 	data: Buffer;
 	endTxn: boolean;
+};
+
+/** An entry yielded by `TransactionLog.query()`. */
+export type PositionedTransactionEntry = TransactionEntry & {
 	/**
 	 * Position of the entry that follows this one (after an `endTxn` entry, the position just after
-	 * its transaction), to pass as `startPosition`. A getter derived from `data`: each read returns
-	 * a new object, it throws a TypeError once `data` is replaced, and copying the entry with spread
-	 * or `structuredClone()` does not carry it.
+	 * its transaction), to pass as `startPosition`. A getter computed from `data`, so it follows a
+	 * replaced `data` (throwing a TypeError for one that is not a view of the log), each read
+	 * returns a new object, and copying the entry with spread or `structuredClone()` drops it.
 	 */
 	readonly nextPosition: TransactionLogPosition;
 };

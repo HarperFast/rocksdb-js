@@ -1,7 +1,7 @@
 import {
 	constants,
 	type LogBuffer,
-	type TransactionEntry,
+	type PositionedTransactionEntry,
 	TransactionLog,
 	type TransactionLogIterator,
 	type TransactionLogPosition,
@@ -18,7 +18,7 @@ type IteratorControl = (
 	logId?: number,
 	position?: number,
 	atSegmentEnd?: boolean
-) => IteratorResult<TransactionEntry> | boolean | number | void;
+) => IteratorResult<PositionedTransactionEntry> | boolean | number | void;
 const ITERATOR_TOKEN = Symbol('transactionLogIterator');
 // Captured so a subclass overriding equals() cannot vouch for a foreign bound.
 const logEquals: (this: TransactionLog, other: unknown) => boolean =
@@ -27,7 +27,7 @@ const logEquals: (this: TransactionLog, other: unknown) => boolean =
 class LogIterator implements TransactionLogIterator {
 	#sourceLog: TransactionLog;
 	#control: IteratorControl;
-	next: () => IteratorResult<TransactionEntry>;
+	next: () => IteratorResult<PositionedTransactionEntry>;
 
 	constructor(
 		token: typeof ITERATOR_TOKEN,
@@ -53,8 +53,8 @@ class LogIterator implements TransactionLogIterator {
 		return this;
 	}
 
-	peek(): IteratorResult<TransactionEntry> {
-		return this.#control('peek') as IteratorResult<TransactionEntry>;
+	peek(): IteratorResult<PositionedTransactionEntry> {
+		return this.#control('peek') as IteratorResult<PositionedTransactionEntry>;
 	}
 
 	close(): void {
@@ -77,12 +77,11 @@ class LogIterator implements TransactionLogIterator {
 	}
 }
 
-// Keyed by a segment mapping's ArrayBuffer, which every entry's `data` shares.
 const mappingOrigins = new WeakMap<ArrayBufferLike, { logId: number; byteOffset: number }>();
 
 // The position is derived from `data` rather than stored: an extra field costs every entry,
 // whether its position is read or not.
-class LogEntry implements TransactionEntry {
+class LogEntry implements PositionedTransactionEntry {
 	declare timestamp: number;
 	declare endTxn: boolean;
 	declare data: Buffer;
@@ -308,20 +307,27 @@ function startPositionAnchor(logBuffer: LogBuffer, offset: number, dataEnd: numb
 	let position = TRANSACTION_LOG_FILE_HEADER_SIZE;
 	let anchor = position;
 	while (position < offset) {
-		if (!frameFits(dataView, position, dataEnd)) {
-			const resyncPosition = findResyncPosition(dataView, position + 1, dataEnd);
-			if (resyncPosition === undefined || resyncPosition > offset) {
+		// the same checks, in the same order, as the reader's loop in next()
+		if (position + TRANSACTION_LOG_ENTRY_HEADER_SIZE <= dataEnd) {
+			if (!dataView.getFloat64(position)) {
 				return -1;
 			}
-			position = anchor = resyncPosition;
-			continue;
+			const length = dataView.getUint32(position + 8);
+			if (length !== 0 && position + TRANSACTION_LOG_ENTRY_HEADER_SIZE + length <= dataEnd) {
+				position += TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+				const flags = logBuffer[position - 1];
+				position += length;
+				if ((flags & TRANSACTION_LOG_ENTRY_LAST_FLAG) !== 0) {
+					anchor = position;
+				}
+				continue;
+			}
 		}
-		position += TRANSACTION_LOG_ENTRY_HEADER_SIZE;
-		const flags = logBuffer[position - 1];
-		position += dataView.getUint32(position - TRANSACTION_LOG_ENTRY_HEADER_SIZE + 8);
-		if ((flags & TRANSACTION_LOG_ENTRY_LAST_FLAG) !== 0) {
-			anchor = position;
+		const resyncPosition = findResyncPosition(dataView, position + 1, dataEnd);
+		if (resyncPosition === undefined || resyncPosition > offset) {
+			return -1;
 		}
+		position = anchor = resyncPosition;
 	}
 	return position === offset ? anchor : -1;
 }
@@ -560,12 +566,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			}
 
 			if (logBuffer === undefined) {
-				// Stands in for the starting segment until next() maps it. It keeps that segment's
-				// `logId` so an advance never restarts below `position`.
-				logBuffer = Buffer.alloc(0) as unknown as LogBuffer;
-				logBuffer.logId = logId;
-				logBuffer.size = 0;
-				logBuffer.dataView = new DataView(logBuffer.buffer);
+				logBuffer = placeholderLogBuffer(logId);
 				size = 0;
 				startUnmapped = logId > 0;
 				if (
@@ -579,8 +580,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			}
 		}
 
-		// The boundary at or below a start position that next() seeds batch state from, or -1 when
-		// there is nothing to seed. See "Positioned starts" in src/binding/transaction_log/DESIGN.md.
+		// See "Positioned starts" in src/binding/transaction_log/DESIGN.md.
 		let startAnchor = -1;
 		let startProofPending = false;
 		if (startSequence !== 0) {
@@ -607,7 +607,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						if (startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE) {
 							throw notEntryBoundary(startSequence, startOffset);
 						}
-						if (logId > committedLogId && logId > this.getStats().currentSequenceNumber) {
+						if (logId > loadLastPosition(this, true).logId + 1) {
 							throw new RangeError(
 								`startPosition sequence ${logId} is past the end of the transaction log`
 							);
@@ -630,7 +630,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			}
 		}
 
-		let peeked: IteratorResult<TransactionEntry> | undefined;
+		let peeked: IteratorResult<PositionedTransactionEntry> | undefined;
 		let peekedLogId = 0;
 		let peekedPosition = 0;
 		let closed = false;
@@ -698,6 +698,15 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							// Observe rotation before the extent, so an append racing rotation cannot be missed.
 							const latestLogId = loadLastPosition(transactionLog, !!readUncommitted).logId;
 							const fileSize = transactionLog.getLogFileSize(logBuffer!.logId);
+							if (startProofPending && fileSize > 0 && position >= fileSize) {
+								if (position > fileSize) {
+									const error = notEntryBoundary(logBuffer!.logId, position);
+									iterator.close();
+									throw error;
+								}
+								// the segment's end is a boundary
+								startProofPending = false;
+							}
 							if (logBuffer!.logId >= latestLogId || fileSize > position) {
 								return endOfReadable(untilCursor, logBuffer!, position);
 							}
@@ -762,6 +771,27 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								latestLogId,
 								gapFloor
 							);
+							if (
+								!nextLogBuffer &&
+								startMissing &&
+								startSequence !== 0 &&
+								transactionLog._nextLogId(logBuffer!.logId) === 0
+							) {
+								// A purged start position with nothing written after it yet: the loss is known
+								// now, so report it rather than reading as caught up until a successor exists.
+								const unavailable = latestLogId - 1 - Math.max(fromLogId, gapFloor);
+								const lastLogId = Math.max(fromLogId, gapFloor);
+								logBuffer = placeholderLogBuffer(latestLogId);
+								dataView = logBuffer.dataView;
+								position = TRANSACTION_LOG_FILE_HEADER_SIZE;
+								size = 0;
+								gapFloor = latestLogId - 1;
+								startMissing = false;
+								startProofPending = false;
+								startUnmapped = true;
+								needsCursorCheck = true;
+								throw new TransactionLogGapError(lastLogId, latestLogId, unavailable);
+							}
 							if (nextLogBuffer) {
 								startMissing = false;
 								const unavailable = unavailableLogCount;
@@ -1037,12 +1067,20 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					return;
 				}
 				const boundLogId = peeked ? peekedLogId : logBuffer!.logId;
-				const boundPosition = peeked ? peekedPosition : position;
+				// An unproved start position bounds nothing past its segment's header.
+				const boundPosition = peeked
+					? peekedPosition
+					: startProofPending
+						? TRANSACTION_LOG_FILE_HEADER_SIZE
+						: position;
 				if (operation === 'scanEnd') {
 					if (boundLogId !== fromLogId) {
 						return boundLogId > fromLogId! ? fromPosition : 0;
 					}
 					return boundPosition < fromPosition! ? boundPosition : fromPosition;
+				}
+				if (startProofPending) {
+					return false;
 				}
 				return (
 					pastStop(fromLogId!, fromPosition!, boundLogId, boundPosition) ||
@@ -1056,11 +1094,23 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 	},
 });
 
+/**
+ * Stands in for a starting segment until next() maps it. It keeps that segment's `logId` so an
+ * advance never restarts below the iterator's position.
+ */
+function placeholderLogBuffer(logId: number): LogBuffer {
+	const logBuffer = Buffer.alloc(0) as unknown as LogBuffer;
+	logBuffer.logId = logId;
+	logBuffer.size = 0;
+	logBuffer.dataView = new DataView(logBuffer.buffer);
+	return logBuffer;
+}
+
 function endOfReadable(
 	untilCursor: LogIterator | undefined,
 	logBuffer: LogBuffer,
 	position: number
-): IteratorResult<TransactionEntry> {
+): IteratorResult<PositionedTransactionEntry> {
 	if (
 		untilCursor &&
 		LogIterator.reached(

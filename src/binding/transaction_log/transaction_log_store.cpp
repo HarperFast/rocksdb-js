@@ -357,30 +357,35 @@ std::weak_ptr<LogPosition> TransactionLogStore::getLastCommittedPosition() {
 		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 
 		// Double-check after acquiring lock
-		if (this->lastCommittedPosition->fullPosition == 0) {
-			LogPosition initialPosition = { 0, 0 };
-
-			// First, try to use the last flushed position from disk
-			if (flushedPosition.fullPosition > 0) {
-				initialPosition = flushedPosition;
-			}
-			// If no flushed position exists, use the beginning of the first extant log file
-			else if (!this->sequenceFiles.empty()) {
-				auto firstLogFile = this->sequenceFiles.begin()->second;
-				initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, firstLogFile->sequenceNumber };
-			}
-			// Otherwise, use current position
-			else {
-				uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
-				if (currentSeq > 0) {
-					initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, currentSeq };
-				}
-			}
-
-			*this->lastCommittedPosition = initialPosition;
-		}
+		this->seedLastCommittedPositionLocked(flushedPosition);
 	}
 	return this->lastCommittedPosition;
+}
+
+void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPosition) {
+	if (this->lastCommittedPosition->fullPosition != 0) {
+		return;
+	}
+	LogPosition initialPosition = { 0, 0 };
+
+	// First, try to use the last flushed position from disk
+	if (flushedPosition.fullPosition > 0) {
+		initialPosition = flushedPosition;
+	}
+	// If no flushed position exists, use the beginning of the first extant log file
+	else if (!this->sequenceFiles.empty()) {
+		auto firstLogFile = this->sequenceFiles.begin()->second;
+		initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, firstLogFile->sequenceNumber };
+	}
+	// Otherwise, use current position
+	else {
+		uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
+		if (currentSeq > 0) {
+			initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, currentSeq };
+		}
+	}
+
+	*this->lastCommittedPosition = initialPosition;
 }
 
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {
@@ -856,7 +861,10 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.uncommittedTransactions = static_cast<uint32_t>(this->uncommittedTransactionPositions.size());
 	out.oldestSequenceNumber = this->sequenceFiles.empty() ? 0 : this->sequenceFiles.begin()->first;
 
-	if (this->lastCommittedPosition && this->lastCommittedPosition->fullPosition > 0) {
+	// Seeded as a first query() seeds it, so a log nothing has read or written yet still reports a
+	// position a reader can start from.
+	this->seedLastCommittedPositionLocked(flushedPosition);
+	if (this->lastCommittedPosition->fullPosition > 0) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
 	}
