@@ -800,16 +800,17 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								);
 							}
 							if (nextLogBuffer) {
-								startMissing = false;
 								const unavailable = unavailableLogCount;
+								// it is non-current log file, we can safely use or cache the size; otherwise use the
+								// latest position from loadLastPosition. Read before any cursor state changes.
+								const nextSize =
+									latestLogId > nextLogBuffer.logId
+										? (nextLogBuffer.size ?? (nextLogBuffer.size = readableExtent(nextLogBuffer)))
+										: latestSize;
+								startMissing = false;
 								dataView = nextLogBuffer.dataView;
 								logBuffer = nextLogBuffer;
-								if (latestLogId > logBuffer!.logId) {
-									// it is non-current log file, we can safely use or cache the size
-									size = logBuffer!.size ?? (logBuffer!.size = readableExtent(logBuffer!));
-								} else {
-									size = latestSize; // use the latest position from loadLastPosition
-								}
+								size = nextSize;
 								position = TRANSACTION_LOG_FILE_HEADER_SIZE;
 								startProofPending = false;
 								previousEndedTransaction = true;
