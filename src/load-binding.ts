@@ -182,9 +182,11 @@ export type TransactionLogQueryOptions = {
 	/**
 	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
 	 * an iterator's `position` or `getStats().lastCommittedPosition`. Cannot be combined with
-	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). An offset that
-	 * is not an entry boundary throws RangeError; a position in a purged segment makes the first
-	 * `next()` throw TransactionLogGapError.
+	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
+	 * position this log returned: the offset is not checked to be an entry boundary, and any other
+	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
+	 * reader stuck reporting done). A position in a purged segment makes the first `next()` throw
+	 * TransactionLogGapError.
 	 */
 	startPosition?: TransactionLogPosition;
 };
