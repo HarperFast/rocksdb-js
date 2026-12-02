@@ -111,10 +111,9 @@ describe('Transaction log positions', () => {
 			expect(iterator.next().done).toBe(true);
 		}));
 
-	it('starts at the watermark of a log nothing was written to yet', () =>
+	it('starts at the watermark of a log nothing was written to or read from yet', () =>
 		dbRunner(({ db }) => {
 			const log = db.useLog('foo');
-			log.query();
 			const position = log.getStats().lastCommittedPosition!;
 			expect(position).toEqual({ sequence: 1, offset: FILE_HEADER });
 			expect(log.getLogFileSize(1)).toBe(0);
@@ -122,6 +121,21 @@ describe('Transaction log positions', () => {
 			expect(iterator.next().done).toBe(true);
 			add(db, log, 'first');
 			expect(texts(iterator)).toEqual(['first']);
+		}));
+
+	it('starts at a watermark at the end of a segment, then reads past the rotation', () =>
+		dbRunner(rotating, ({ db }) => {
+			const log = db.useLog('foo');
+			// 10-byte entries fill 8 frames of a 200-byte segment; the 9th rotates before it is written
+			for (let i = 0; i < 8; i++) add(db, log, `e${i}`.padEnd(10, '.'));
+			const position = log.getStats().lastCommittedPosition!;
+			expect(position).toEqual({ sequence: 1, offset: log.getLogFileSize(1) });
+			expect(log.getLogFileSize(2)).toBe(0);
+			const iterator = log.query({ startPosition: position });
+			expect(iterator.next().done).toBe(true);
+			add(db, log, 'next'.padEnd(10, '.'));
+			expect(log.getLogFileSize(2)).toBeGreaterThan(0);
+			expect(texts(iterator)).toEqual(['next'.padEnd(10, '.')]);
 		}));
 
 	it('starts at a watermark that names a segment not created yet', () =>
@@ -162,6 +176,58 @@ describe('Transaction log positions', () => {
 			expect(entries[0].timestamp).toBeLessThan(late.timestamp);
 			// what a timestamp start cannot express
 			expect(texts(log.query({ start: late.timestamp, exclusiveStart: true }))).toEqual([]);
+		}));
+
+	it('separates transactions that share a timestamp', () =>
+		dbRunner(({ db }) => {
+			const log = db.useLog('foo');
+			const timestamp = Date.now() - 60_000;
+			for (const entries of [['a1', 'a2'], ['b1'], ['c1']]) {
+				db.transactionSync((txn) => {
+					txn.setTimestamp(timestamp);
+					for (const text of entries) log.addEntry(Buffer.from(text), txn.id);
+				});
+			}
+			const [a1, a2, b1] = Array.from(log.query({ start: 0 }));
+			expect(new Set([a1, a2, b1].map((entry) => entry.timestamp))).toEqual(new Set([timestamp]));
+			expect(fromPosition(log, a1.nextPosition)).toEqual(['a2', 'b1', 'c1']);
+			expect(fromPosition(log, a2.nextPosition)).toEqual(['b1', 'c1']);
+			expect(fromPosition(log, b1.nextPosition)).toEqual(['c1']);
+			// what an exact timestamp start cannot express
+			expect(texts(log.query({ start: timestamp, exactStart: true }))).toEqual([
+				'a1',
+				'a2',
+				'b1',
+				'c1',
+			]);
+		}));
+
+	it('follows a log whose transactions arrive with out-of-order timestamps', () =>
+		dbRunner(rotating, ({ db }) => {
+			const log = db.useLog('foo');
+			const base = Date.now() - 3_600_000;
+			// as a replication receiver writes them: each transaction adopts its origin timestamp
+			const replicate = (text: string, offset: number) =>
+				db.transactionSync((txn) => {
+					txn.setTimestamp(base + offset);
+					txn.putSync(text, offset);
+					log.addEntry(Buffer.from(text.padEnd(10, '.')), txn.id);
+				});
+			const offsets = [5000, 1000, 3000, 1000, 2000, 9000, 4000, 1500, 8000, 2500, 7000, 500];
+			offsets.forEach((offset, i) => replicate(`r${i}`, offset));
+			const all = Array.from(log.query({ start: 0 }), (entry) => ({
+				text: entry.data.toString(),
+				nextPosition: entry.nextPosition,
+			}));
+			expect(all.at(-1)!.nextPosition.sequence).toBeGreaterThan(1);
+			for (let i = 0; i < all.length; i++) {
+				expect(fromPosition(log, all[i].nextPosition)).toEqual(
+					all.slice(i + 1).map((entry) => entry.text)
+				);
+			}
+			const tail = log.getStats().lastCommittedPosition!;
+			replicate('oldest', 1);
+			expect(fromPosition(log, tail)).toEqual(['oldest'.padEnd(10, '.')]);
 		}));
 
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
@@ -428,6 +494,27 @@ describe('Transaction log positions', () => {
 			log._currentLogBuffer = undefined;
 			return vi.spyOn(log, '_getMemoryMapOfFile').mockReturnValue(copy as typeof real);
 		}
+
+		it('starts at the live watermark without walking the frames before it', () =>
+			dbRunner(({ db }) => {
+				const log = db.useLog('foo');
+				for (let i = 0; i < 20; i++) add(db, log, `${i % 10}`);
+				const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 1);
+				const watermark = log.getStats().lastCommittedPosition!;
+				expect(watermark).toEqual({ sequence: 1, offset: frame(20) });
+				// no framing resumes after frame 2, so a walk to any later offset fails
+				const map = damaged(log, (copy) => {
+					for (let i = 2; i < 20; i++) copy.writeUInt32BE(0, frame(i) + 8);
+				});
+				try {
+					expect(log.query({ startPosition: watermark }).next().done).toBe(true);
+					expect(() => log.query({ startPosition: { sequence: 1, offset: frame(19) } })).toThrow(
+						RangeError
+					);
+				} finally {
+					map.mockRestore();
+				}
+			}));
 
 		it('accepts the positions a reader yields past the break and rejects ones inside it', () =>
 			dbRunner(({ db }) => {

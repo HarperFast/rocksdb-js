@@ -2729,8 +2729,7 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     after this position, in log order, whatever its timestamp. A transaction with an earlier
     timestamp that commits after the position is still returned, which no `start` timestamp can
     express. Pass an entry's `nextPosition`, or `log.getStats().lastCommittedPosition` to read
-    everything committed after now (on a log with no files it is `null` until the log is first
-    read or written; such a log has nothing committed, so `{ start: 0 }` reads it whole). It
+    everything committed after now, including on a log nothing has been written to yet. It
     combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
     `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
     segment.
@@ -2788,11 +2787,10 @@ The iterator produces an object with the log entry timestamp and data.
 
 ```typescript
 const log = db.useLog('foo');
-const position = log.getStats().lastCommittedPosition;
+const position = log.getStats().lastCommittedPosition!;
 const state = readCurrentState();
 // later: every transaction committed after `position`, including one with an older timestamp
-const changes = position ? log.query({ startPosition: position }) : log.query({ start: 0 });
-for (const entry of changes) {
+for (const entry of log.query({ startPosition: position })) {
 	apply(entry);
 	if (entry.endTxn) savePosition(entry.nextPosition);
 }

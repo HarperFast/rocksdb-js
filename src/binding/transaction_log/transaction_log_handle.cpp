@@ -158,6 +158,9 @@ bool TransactionLogHandle::collectStats(TransactionLogStoreStats& out) {
 	if (!store) {
 		return false;
 	}
+	// Seeds the committed watermark as a first query() does, so a log nothing has read or written
+	// yet still reports a lastCommittedPosition a reader can start from.
+	store->getLastCommittedPosition();
 	store->collectStats(out);
 	return true;
 }
