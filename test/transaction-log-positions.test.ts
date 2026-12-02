@@ -648,7 +648,7 @@ describe('Transaction log positions', () => {
 				expect(texts(iterator)).toEqual(['a2', 'b']);
 			}));
 
-		it('proves a position in an older segment from its size while it stays unmappable', () =>
+		it('rejects a position past an older segment that stays unmappable, and waits at its end', () =>
 			dbRunner(rotating, ({ db }) => {
 				const log = db.useLog('foo');
 				const all = fillSegments(db, log);
@@ -664,16 +664,17 @@ describe('Transaction log positions', () => {
 					.mockImplementation((sequence) =>
 						sequence === 1 ? undefined : original.call(log, sequence)
 					);
+				let atEnd!: TransactionLogIterator;
 				try {
 					const past = log.query({ startPosition: { sequence: 1, offset: end + 1 } });
 					expect(() => past.next()).toThrow(RangeError);
 					expect(past.next().done).toBe(true);
-					expect(texts(log.query({ startPosition: { sequence: 1, offset: end } }))).toEqual(
-						fromSegment2
-					);
+					atEnd = log.query({ startPosition: { sequence: 1, offset: end } });
+					expect(atEnd.next().done).toBe(true);
 				} finally {
 					map.mockRestore();
 				}
+				expect(texts(atEnd)).toEqual(fromSegment2);
 			}));
 
 		it('does not let an unproved start position serve as an until bound', () =>
