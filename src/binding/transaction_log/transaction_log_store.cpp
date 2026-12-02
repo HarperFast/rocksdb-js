@@ -393,16 +393,17 @@ void TransactionLogStore::captureOpenedPosition(LogPosition flushedPosition) {
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 	this->seedLastCommittedPositionLocked(flushedPosition);
 	LogPosition opened = *this->lastCommittedPosition;
-	// txn.state can record a log-only commit appended after the flush's sync, which a power loss can
-	// still take, so never report past the bytes the segment has now.
-	auto file = this->sequenceFiles.find(opened.logSequenceNumber);
-	if (file != this->sequenceFiles.end() && file->second->isOpen()) {
+	// Report a frontier as a reader does: a full segment takes no more appends, so its end is the next
+	// segment's header, and offset 0 is the header.
+	uint32_t sequence = opened.logSequenceNumber;
+	auto file = this->sequenceFiles.find(sequence);
+	if (file != this->sequenceFiles.end() && sequence == this->currentSequenceNumber.load(std::memory_order_relaxed) &&
+		this->nextSequenceNumber == sequence + 1) {
 		uint32_t size = file->second->size.load(std::memory_order_relaxed);
-		if (opened.positionInLogFile > size) {
-			opened.positionInLogFile = size;
+		if (size >= this->maxFileSize && opened.positionInLogFile == size) {
+			opened = { 0, sequence + 1 };
 		}
 	}
-	// Offset 0 is the same frontier as the header, which is what a reader reports for it.
 	if (opened.logSequenceNumber != 0 && opened.positionInLogFile < TRANSACTION_LOG_FILE_HEADER_SIZE) {
 		opened.positionInLogFile = TRANSACTION_LOG_FILE_HEADER_SIZE;
 	}
@@ -2562,6 +2563,10 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// unflagged files until a boundary is found. Once the flushed file has been
 	// scanned, older files cannot improve the floor and need not be read.
 	LogPosition recoveredPosition = { 0, 0 };
+	// The bytes the flushed segment holds. txn.state can name a log-only commit appended after
+	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
+	// while txn.state survives, so the watermark must not be seeded past them.
+	uint32_t flushedSegmentEnd = UINT32_MAX;
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {
 		if (it->first > storeCurrentSeq) {
 			continue;
@@ -2583,6 +2588,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 				uint32_t completeEnd = isCurrent && !readOnly
 					? logFile->lastCompleteTransactionEnd.load(std::memory_order_relaxed)
 					: logFile->scanForLastCompleteTransactionEnd();
+				if (it->first == flushedPosition.logSequenceNumber) {
+					flushedSegmentEnd = logFile->size.load(std::memory_order_relaxed);
+				}
 				if (openedForScan) {
 					logFile->close();
 				}
@@ -2613,7 +2621,11 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			break;
 		}
 	}
-	*store->lastCommittedPosition = recoveredPosition < flushedPosition ? flushedPosition : recoveredPosition;
+	LogPosition flushedBound = flushedPosition;
+	if (flushedBound.positionInLogFile > flushedSegmentEnd) {
+		flushedBound.positionInLogFile = flushedSegmentEnd;
+	}
+	*store->lastCommittedPosition = recoveredPosition < flushedBound ? flushedBound : recoveredPosition;
 	if (sequenceRaisedPastFlushed) {
 		// No segment at or after txn.state's survives, so nothing is committed past
 		// the new sequence's start. Seeding there, as an in-process retirement does,

@@ -9,7 +9,7 @@ import {
 } from '../src/index.ts';
 import { constants, resetTestSwitchesForTesting } from '../src/load-binding.ts';
 import { dbRunner } from './lib/util.ts';
-import { truncateSync, unlinkSync } from 'node:fs';
+import { readFileSync, truncateSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
@@ -307,28 +307,53 @@ describe('Transaction log positions', () => {
 			expect(fromPosition(log, later.openedPosition)).toEqual(['after-reopen']);
 		}));
 
-	it.skipIf(process.platform === 'win32')(
-		'caps the opened position at the bytes a segment has when the flushed state is past them',
-		() =>
-			dbRunner(({ db, dbPath }) => {
+	it.skipIf(process.platform === 'win32').each([false, true])(
+		'starts the watermark at the bytes the flushed segment has when the flushed state is past them (later segment: %s)',
+		(laterSegment) =>
+			dbRunner(async ({ db, dbPath }) => {
 				let log = db.useLog('foo');
 				for (let i = 0; i < 5; i++) add(db, log, `t${i}`);
 				const read = withPositions(log.query({ start: 0 }));
+				const end = read.at(-1)!.position;
 				db.flushSync();
-				expect(log.getStats().lastFlushedPosition).toEqual(read.at(-1)!.position);
+				await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(end));
 				db.close();
 				// a power loss that kept txn.state but not the last two transactions' bytes
+				const directory = join(dbPath, 'transaction_logs', 'foo');
 				const cut = read[2].position;
-				truncateSync(join(dbPath, 'transaction_logs', 'foo', '1.txnlog'), cut.offset);
+				truncateSync(join(directory, '1.txnlog'), cut.offset);
+				if (laterSegment) {
+					writeFileSync(
+						join(directory, '2.txnlog'),
+						readFileSync(join(directory, '1.txnlog')).subarray(0, FILE_HEADER)
+					);
+				}
 				db.open();
 				log = db.useLog('foo');
-				const { openedPosition, lastFlushedPosition } = log.getStats();
-				expect(lastFlushedPosition).toEqual(read.at(-1)!.position);
+				const { openedPosition, lastCommittedPosition, lastFlushedPosition } = log.getStats();
+				expect(lastFlushedPosition).toEqual(end);
 				expect(openedPosition).toEqual(cut);
+				expect(lastCommittedPosition).toEqual(cut);
 				add(db, log, 'after');
 				expect(fromPosition(log, openedPosition)).toEqual(['after']);
 			})
 	);
+
+	it("reports the end of a full segment as the next segment's start", () =>
+		dbRunner(rotating, ({ db }) => {
+			let log = db.useLog('foo');
+			add(db, log, 'a');
+			// a batch larger than the segment limit fills a segment of its own
+			add(db, log, 'b'.repeat(300));
+			const rotatedTo = log.getStats().lastCommittedPosition!;
+			expect(rotatedTo).toEqual({ sequence: 3, offset: 0 });
+			db.close();
+			db.open();
+			log = db.useLog('foo');
+			expect(log.getStats().openedPosition).toEqual({ sequence: 3, offset: FILE_HEADER });
+			add(db, log, 'after');
+			expect(fromPosition(log, rotatedTo)).toEqual(['after']);
+		}));
 
 	it.skipIf(process.platform === 'win32')(
 		'reports the opened position of a fully purged log at a segment header, as a reader does',
@@ -501,10 +526,8 @@ describe('Transaction log positions', () => {
 			for (const bad of [
 				{ sequence: 1, offset: 1 },
 				{ sequence: 1, offset: FILE_HEADER - 1 },
-				// past the end of a segment that is no longer written to
 				{ sequence: 1, offset: extent + 1 },
 				{ sequence: 1, offset: 0xffffffff },
-				// past the header of a segment that was never written
 				{ sequence: committed.sequence + 1, offset: FILE_HEADER + ENTRY_HEADER + 1 },
 				{ sequence: 1000, offset: 0 },
 			]) {

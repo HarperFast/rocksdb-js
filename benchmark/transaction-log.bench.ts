@@ -88,7 +88,6 @@ describe('Transaction log', () => {
 					for (let i = 0; i < 100; i++) log.addEntry(data, txn.id);
 				});
 			}
-			// a start near the end of a full segment, short of the watermark
 			let last;
 			const iterator = log.query({ start: 0 });
 			for (const _entry of iterator) {
