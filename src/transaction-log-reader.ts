@@ -687,17 +687,15 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							// Observe rotation before the extent, so an append racing rotation cannot be missed.
 							const latestLogId = loadLastPosition(transactionLog, !!readUncommitted).logId;
 							const fileSize = transactionLog.getLogFileSize(logBuffer!.logId);
-							if (startProofPending && fileSize > 0 && position >= fileSize) {
+							if (startProofPending && fileSize > 0) {
 								if (position > fileSize) {
 									const error = notEntryBoundary(logBuffer!.logId, position);
 									iterator.close();
 									throw error;
 								}
-								// A retired segment's size is its marked logical end. An active one's can end
-								// inside a torn frame (a read-only open does not recover it), so it waits to map.
-								if (logBuffer!.logId < latestLogId) {
-									startProofPending = false;
-								}
+								// Its size can end inside a torn frame (no recovery ran on it), so only a
+								// mapping proves the offset; until then, wait as for any unmappable segment.
+								return endOfReadable(untilCursor, logBuffer!, position);
 							}
 							if (logBuffer!.logId >= latestLogId || fileSize > position) {
 								return endOfReadable(untilCursor, logBuffer!, position);
