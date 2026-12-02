@@ -2733,14 +2733,19 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
     `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
     segment.
-    - An offset that is not an entry boundary throws a `RangeError` from `query()`. The check walks
-      the segment's entries up to the offset on the calling thread, once per query (about 0.5 ms
-      for a full 16 MB segment of 100-byte entries, 4 ms for 1-byte entries; it grows with the
-      segment's size, and on a damaged segment it can scan byte by byte up to the offset), unless
-      the position is the start of a segment or the current `lastCommittedPosition`. If the segment cannot be mapped at that
-      moment, the first `next()` that maps it runs the check instead, and on failure throws the
-      `RangeError` and closes the iterator. Until then the iterator does not count as reached when
-      used as another query's `until`.
+    - **The position must be one this log returned**: an iterator's `position` or
+      `getStats().lastCommittedPosition`. `query()` does not check that the offset is an entry
+      boundary, and any other value gives undefined results. An entry header (13 bytes: timestamp,
+      length, flags) has no checksum or magic number, so an offset inside an entry is read as a
+      header: a zero or `NaN` timestamp there reads as the end of the log and the iterator reports
+      done at that offset on every pull; a zero or overrunning length throws `CorruptFrameError`;
+      anything else is taken as an entry made of the wrong bytes (returned, or skipped when its
+      timestamp or flags say so) and reading continues from its declared end, possibly for
+      several entries. The only offsets rejected (`RangeError` from `query()`) are
+      between 1 and the segment header size, past the end of a segment that is no longer written
+      to, and past the header of a segment that was never written. A sequence more than one past
+      the newest segment is rejected too; one past it is where the next segment will start, so the
+      query waits there.
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
       segment the next commit will be written to. A log handle
@@ -2749,8 +2754,6 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       reports a gap once that segment is purged, even though nothing after it was lost.
     - A position names a place in one log. A position from another log, or from before
       `purgeLogs({ destroy: true })`, may be accepted and read from an unrelated place.
-    - On a damaged log, a position a reader returned just past a broken entry can be rejected
-      later, once the committed extent has grown. Start from a timestamp in that case.
 
 An unbounded query whose starting segment is temporarily unmappable reports done and retries
 its original position on the next pull.

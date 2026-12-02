@@ -2,7 +2,6 @@ import {
 	CorruptFrameError,
 	RocksDatabase,
 	TransactionLogGapError,
-	TransactionLogUntilUnreachedError,
 	type TransactionEntry,
 	type TransactionLog,
 	type TransactionLogIterator,
@@ -426,22 +425,19 @@ describe('Transaction log positions', () => {
 			)
 	);
 
-	it('rejects an offset that is not an entry boundary', () =>
+	it('rejects the offsets it can check without reading the segment', () =>
 		dbRunner(rotating, ({ db }) => {
 			const log = db.useLog('foo');
-			const all = fillSegments(db, log);
-			const { sequence, offset } = all[1].position;
+			fillSegments(db, log);
 			const committed = log.getStats().lastCommittedPosition!;
 			const extent = log.getLogFileSize(1);
 			for (const bad of [
-				{ sequence, offset: offset + 1 },
-				{ sequence, offset: offset + ENTRY_HEADER },
 				{ sequence: 1, offset: 1 },
 				{ sequence: 1, offset: FILE_HEADER - 1 },
-				{ sequence: 1, offset: FILE_HEADER + 1 },
+				// past the end of a segment that is no longer written to
 				{ sequence: 1, offset: extent + 1 },
 				{ sequence: 1, offset: 0xffffffff },
-				{ sequence: committed.sequence, offset: committed.offset + 1 },
+				// past the header of a segment that was never written
 				{ sequence: committed.sequence + 1, offset: FILE_HEADER + ENTRY_HEADER + 1 },
 				{ sequence: 1000, offset: 0 },
 			]) {
@@ -588,45 +584,46 @@ describe('Transaction log positions', () => {
 			};
 		}
 
-		it('skips a batch already marked aborted from a start before or inside it', () =>
+		it('skips a batch marked aborted from a start before it', () =>
 			dbRunner(async ({ db }) => {
 				const log = db.useLog('foo');
-				const { transaction, release, before, inside } = await pinned(db, log, false);
+				const { transaction, release, before } = await pinned(db, log, false);
 				release();
 				await expect(transaction).rejects.toThrow('give up');
 				add(db, log, 'after');
 				expect(texts(log.query({ start: 0 }))).toEqual(['before', 'after']);
 				expect(fromPosition(log, before)).toEqual(['after']);
-				expect(fromPosition(log, inside)).toEqual(['after']);
 			}));
 
-		it.each([
-			{ commit: false, expected: ['after'] },
-			{ commit: true, expected: ['pinned-2', 'after'] },
-		])(
-			'decides whether the batch was aborted only once it is committed past (commit: $commit)',
-			({ commit, expected }) =>
-				dbRunner(async ({ db }) => {
-					const log = db.useLog('foo');
-					const { transaction, release, inside } = await pinned(db, log, commit);
-					const iterator = log.query({ startPosition: inside });
-					expect(texts(log.query({ startPosition: inside, readUncommitted: true }))).toEqual([
-						'pinned-2',
-					]);
-					await db.transaction(async (txn) => {
-						log.addEntry(Buffer.from('after'), txn.id);
-						await txn.put('other', 'v');
-					});
-					expect(iterator.next().done).toBe(true);
-					release();
-					if (commit) {
-						await transaction;
-					} else {
-						await expect(transaction).rejects.toThrow('give up');
-					}
-					expect(texts(iterator)).toEqual(expected);
-				})
-		);
+		it('waits at a start inside the batch until it commits, then reads the rest of it', () =>
+			dbRunner(async ({ db }) => {
+				const log = db.useLog('foo');
+				const { transaction, release, inside } = await pinned(db, log, true);
+				const iterator = log.query({ startPosition: inside });
+				expect(texts(log.query({ startPosition: inside, readUncommitted: true }))).toEqual([
+					'pinned-2',
+				]);
+				await db.transaction(async (txn) => {
+					log.addEntry(Buffer.from('after'), txn.id);
+					await txn.put('other', 'v');
+				});
+				expect(iterator.next().done).toBe(true);
+				release();
+				await transaction;
+				expect(texts(iterator)).toEqual(['pinned-2', 'after']);
+			}));
+
+		// Documented: a start inside a batch does not see the abort flag on the batch's first entry.
+		// Only a readUncommitted read issues such a position.
+		it('reads the rest of an aborted batch from an uncommitted position inside it', () =>
+			dbRunner(async ({ db }) => {
+				const log = db.useLog('foo');
+				const { transaction, release, inside } = await pinned(db, log, false);
+				release();
+				await expect(transaction).rejects.toThrow('give up');
+				add(db, log, 'after');
+				expect(fromPosition(log, inside)).toEqual(['pinned-2', 'after']);
+			}));
 	});
 
 	describe('with a segment that cannot be mapped at query time', () => {
@@ -636,7 +633,7 @@ describe('Transaction log positions', () => {
 			return vi.spyOn(log, '_getMemoryMapOfFile').mockReturnValue(undefined);
 		}
 
-		it('proves the position once the segment maps, then reads from it', () =>
+		it('reads from the position once the segment maps', () =>
 			dbRunner(({ db }) => {
 				const log = db.useLog('foo');
 				add(db, log, 'a1', 'a2');
@@ -653,7 +650,7 @@ describe('Transaction log positions', () => {
 				expect(texts(iterator)).toEqual(['a2', 'b']);
 			}));
 
-		it('rejects a position past an older segment that stays unmappable, and waits at its end', () =>
+		it('continues at the next segment from the end of an older one that stays unmappable', () =>
 			dbRunner(rotating, ({ db }) => {
 				const log = db.useLog('foo');
 				const all = fillSegments(db, log);
@@ -669,55 +666,11 @@ describe('Transaction log positions', () => {
 					.mockImplementation((sequence) =>
 						sequence === 1 ? undefined : original.call(log, sequence)
 					);
-				let atEnd!: TransactionLogIterator;
 				try {
-					const past = log.query({ startPosition: { sequence: 1, offset: end + 1 } });
-					expect(() => past.next()).toThrow(RangeError);
-					expect(past.next().done).toBe(true);
-					atEnd = log.query({ startPosition: { sequence: 1, offset: end } });
-					expect(atEnd.next().done).toBe(true);
+					expect(fromPosition(log, { sequence: 1, offset: end })).toEqual(fromSegment2);
 				} finally {
 					map.mockRestore();
 				}
-				expect(texts(atEnd)).toEqual(fromSegment2);
-			}));
-
-		it('does not let an unproved start position serve as an until bound', () =>
-			dbRunner(({ db }) => {
-				const log = db.useLog('foo');
-				add(db, log, 'a1', 'a2');
-				add(db, log, 'b');
-				const [a1] = withPositions(log.query({ start: 0 }));
-				const map = unmappable(log);
-				let bound!: TransactionLogIterator;
-				try {
-					bound = log.query({ startPosition: { sequence: 1, offset: a1.position.offset + 1 } });
-				} finally {
-					map.mockRestore();
-				}
-				const follower = log.query({ start: 0, until: bound });
-				expect(() => follower.next()).toThrow(TransactionLogUntilUnreachedError);
-				expect(() => bound.next()).toThrow(RangeError);
-				expect(texts(follower)).toEqual(['a1', 'a2', 'b']);
-			}));
-
-		it('rejects an offset that is not a boundary once the segment maps', () =>
-			dbRunner(({ db }) => {
-				const log = db.useLog('foo');
-				add(db, log, 'a1', 'a2');
-				const [a1] = withPositions(log.query({ start: 0 }));
-				const map = unmappable(log);
-				let iterator!: TransactionLogIterator;
-				try {
-					iterator = log.query({
-						startPosition: { sequence: 1, offset: a1.position.offset + 1 },
-					});
-					expect(iterator.next().done).toBe(true);
-				} finally {
-					map.mockRestore();
-				}
-				expect(() => iterator.next()).toThrow(RangeError);
-				expect(iterator.next().done).toBe(true);
 			}));
 	});
 
@@ -734,49 +687,7 @@ describe('Transaction log positions', () => {
 			return vi.spyOn(log, '_getMemoryMapOfFile').mockReturnValue(copy as typeof real);
 		}
 
-		it.each([
-			['a zero', 0],
-			['a NaN', Number.NaN],
-		])('rejects a position past %s timestamp, where the reader stops', (_, timestamp) =>
-			dbRunner(({ db }) => {
-				const log = db.useLog('foo');
-				for (let i = 0; i < 20; i++) add(db, log, `${i % 10}`);
-				const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 1);
-				const map = damaged(log, (copy) => copy.writeDoubleBE(timestamp, frame(3)));
-				try {
-					expect(texts(log.query({ start: 0 }))).toEqual(['0', '1', '2']);
-					expect(fromPosition(log, { sequence: 1, offset: frame(3) })).toEqual([]);
-					expect(() => log.query({ startPosition: { sequence: 1, offset: frame(5) } })).toThrow(
-						RangeError
-					);
-				} finally {
-					map.mockRestore();
-				}
-			})
-		);
-
-		it('starts at the live watermark without walking the frames before it', () =>
-			dbRunner(({ db }) => {
-				const log = db.useLog('foo');
-				for (let i = 0; i < 20; i++) add(db, log, `${i % 10}`);
-				const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 1);
-				const watermark = log.getStats().lastCommittedPosition!;
-				expect(watermark).toEqual({ sequence: 1, offset: frame(20) });
-				// no framing resumes after frame 2, so a walk to any later offset fails
-				const map = damaged(log, (copy) => {
-					for (let i = 2; i < 20; i++) copy.writeUInt32BE(0, frame(i) + 8);
-				});
-				try {
-					expect(log.query({ startPosition: watermark }).next().done).toBe(true);
-					expect(() => log.query({ startPosition: { sequence: 1, offset: frame(19) } })).toThrow(
-						RangeError
-					);
-				} finally {
-					map.mockRestore();
-				}
-			}));
-
-		it('accepts the positions a reader yields past the break and rejects ones inside it', () =>
+		it('resumes from the positions a reader yields past the break', () =>
 			dbRunner(({ db }) => {
 				const log = db.useLog('foo');
 				for (let i = 0; i < 20; i++) add(db, log, `${i % 10}`);
@@ -804,11 +715,6 @@ describe('Transaction log positions', () => {
 					for (let i = resumed; i < past.length; i++) {
 						expect(fromPosition(log, past[i].position)).toEqual(
 							past.slice(i + 1).map((entry) => entry.text)
-						);
-					}
-					for (const inside of [frame(3), frame(4) + 1]) {
-						expect(() => log.query({ startPosition: { sequence: 1, offset: inside } })).toThrow(
-							RangeError
 						);
 					}
 				} finally {
