@@ -4,6 +4,7 @@ import {
 	type TransactionEntry,
 	TransactionLog,
 	type TransactionLogIterator,
+	type TransactionLogPosition,
 	type TransactionLogQueryOptions,
 } from './load-binding.ts';
 
@@ -73,6 +74,35 @@ class LogIterator implements TransactionLogIterator {
 	// undefined means closed, as for reached().
 	static scanEnd(value: LogIterator, logId: number, size: number): number | undefined {
 		return value.#control('scanEnd', logId, size) as number | undefined;
+	}
+}
+
+// Keyed by a segment mapping's ArrayBuffer, which every entry's `data` shares.
+const mappingOrigins = new WeakMap<ArrayBufferLike, { logId: number; byteOffset: number }>();
+
+// The position is derived from `data` rather than stored: an extra field costs every entry,
+// whether its position is read or not.
+class LogEntry implements TransactionEntry {
+	declare timestamp: number;
+	declare endTxn: boolean;
+	declare data: Buffer;
+
+	constructor(timestamp: number, endTxn: boolean, data: Buffer) {
+		this.timestamp = timestamp;
+		this.endTxn = endTxn;
+		this.data = data;
+	}
+
+	get nextPosition(): TransactionLogPosition {
+		const data = this.data;
+		const origin = mappingOrigins.get(data?.buffer);
+		if (origin === undefined) {
+			throw new TypeError("nextPosition is unavailable once an entry's data is replaced");
+		}
+		return {
+			sequence: origin.logId,
+			offset: data.byteOffset - origin.byteOffset + data.byteLength,
+		};
 	}
 }
 
@@ -259,6 +289,112 @@ function corruptFrame(
 	};
 }
 
+function isUint32(value: unknown): value is number {
+	return Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 0xffffffff;
+}
+
+/**
+ * Proves that `offset` is an entry boundary by walking frames from the segment header, resyncing
+ * past a framing break as the reader does so that a position it yields after one is accepted.
+ * Returns the last boundary at or below `offset` that ends a transaction (where batch state is
+ * known without reading further back), or -1 when `offset` is not a boundary. `dataEnd` must be
+ * the bound the reader itself would resync against.
+ */
+function startPositionAnchor(logBuffer: LogBuffer, offset: number, dataEnd: number): number {
+	if (offset > dataEnd) {
+		return -1;
+	}
+	const dataView = logBuffer.dataView;
+	let position = TRANSACTION_LOG_FILE_HEADER_SIZE;
+	let anchor = position;
+	while (position < offset) {
+		if (!frameFits(dataView, position, dataEnd)) {
+			const resyncPosition = findResyncPosition(dataView, position + 1, dataEnd);
+			if (resyncPosition === undefined || resyncPosition > offset) {
+				return -1;
+			}
+			position = anchor = resyncPosition;
+			continue;
+		}
+		position += TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+		const flags = logBuffer[position - 1];
+		position += dataView.getUint32(position - TRANSACTION_LOG_ENTRY_HEADER_SIZE + 8);
+		if ((flags & TRANSACTION_LOG_ENTRY_LAST_FLAG) !== 0) {
+			anchor = position;
+		}
+	}
+	return position === offset ? anchor : -1;
+}
+
+// Out-parameters of `seedBatchState()`: the batch state a sequential reader holds at the offset.
+let seededEndedTransaction = true;
+let seededTimestamp = Number.NaN;
+let seededSkippingAborted = false;
+
+/**
+ * Replays the reader's transaction-start rule (see "Aborted batches" in
+ * src/binding/transaction_log/DESIGN.md) over the frames in `[anchor, offset)`, which
+ * `startPositionAnchor()` proved. A committed read runs this only once the watermark covers
+ * `offset`: before that, the batch may still be marked aborted.
+ */
+function seedBatchState(logBuffer: LogBuffer, anchor: number, offset: number): void {
+	const dataView = logBuffer.dataView;
+	let endedTransaction = true;
+	let previousTimestamp = Number.NaN;
+	let skippingAborted = false;
+	for (let position = anchor; position < offset;) {
+		const timestamp = dataView.getFloat64(position);
+		const length = dataView.getUint32(position + 8);
+		position += TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+		const flags = logBuffer[position - 1];
+		const aborted = (flags & TRANSACTION_LOG_ENTRY_ABORTED_FLAG) !== 0;
+		if (endedTransaction || timestamp !== previousTimestamp || aborted) {
+			skippingAborted = aborted;
+		}
+		endedTransaction = (flags & TRANSACTION_LOG_ENTRY_LAST_FLAG) !== 0;
+		previousTimestamp = timestamp;
+		position += length;
+	}
+	seededEndedTransaction = endedTransaction;
+	seededTimestamp = previousTimestamp;
+	seededSkippingAborted = skippingAborted;
+}
+
+/**
+ * `startPositionAnchor()` for a start position in a mapped segment, against the bound the reader
+ * would resync with: the committed extent for an offset at or below it, otherwise the written
+ * extent. The live committed watermark is a batch boundary by construction and needs no walk.
+ */
+function proveStartPosition(
+	transactionLog: TransactionLog,
+	logBuffer: LogBuffer,
+	offset: number,
+	readUncommitted: boolean
+): number {
+	FLOAT_TO_UINT32[0] = transactionLog._lastCommittedPosition![0];
+	const committedLogId = UINT32_FROM_FLOAT[1];
+	const committedOffset = UINT32_FROM_FLOAT[0];
+	if (committedLogId === logBuffer.logId && committedOffset === offset) {
+		return offset;
+	}
+	const extent = readableExtent(logBuffer);
+	let dataEnd = extent;
+	if (!readUncommitted && committedLogId >= logBuffer.logId) {
+		const committedEnd =
+			committedLogId === logBuffer.logId ? Math.min(committedOffset, extent) : extent;
+		if (offset <= committedEnd) {
+			dataEnd = committedEnd;
+		}
+	}
+	return startPositionAnchor(logBuffer, offset, dataEnd);
+}
+
+function notEntryBoundary(sequence: number, offset: number): RangeError {
+	return new RangeError(
+		`startPosition offset ${offset} is not an entry boundary of transaction log ${sequence}`
+	);
+}
+
 /**
  * Returns an iterable for transaction entries within the specified range of timestamps
  * This iterable can be iterated over multiple times, and subsequent iterations will continue
@@ -281,11 +417,35 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			readUncommitted,
 			exclusiveStart,
 			until,
+			startPosition,
 		}: TransactionLogQueryOptions = {}
 	): TransactionLogIterator {
 		let untilCursor = LogIterator.cursor(until);
 		if (until !== undefined && (!untilCursor || !LogIterator.isFrom(untilCursor, this))) {
 			throw new TypeError('until must be an iterator from query() on the same transaction log');
+		}
+		let startSequence = 0;
+		let startOffset = 0;
+		if (startPosition !== undefined) {
+			if (start !== undefined || exactStart || startFromLastFlushed || exclusiveStart) {
+				throw new TypeError(
+					'startPosition cannot be combined with start, exactStart, exclusiveStart or startFromLastFlushed'
+				);
+			}
+			// read once: an accessor must not change the value between the check and its use
+			startSequence = startPosition?.sequence;
+			startOffset = startPosition?.offset;
+			if (!isUint32(startSequence) || startSequence === 0 || !isUint32(startOffset)) {
+				throw new TypeError(
+					'startPosition must be { sequence, offset } with a positive integer sequence and a non-negative integer offset'
+				);
+			}
+			if (startOffset < TRANSACTION_LOG_FILE_HEADER_SIZE) {
+				if (startOffset !== 0) {
+					throw notEntryBoundary(startSequence, startOffset);
+				}
+				startOffset = TRANSACTION_LOG_FILE_HEADER_SIZE;
+			}
 		}
 		if (!this._lastCommittedPosition) {
 			// if this is the first time we are querying the log, initialize the last committed position and memory map cache
@@ -318,7 +478,11 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 		let previousTimestamp = Number.NaN;
 		let skippingAborted = false;
 
-		if (start === undefined && !startFromLastFlushed) {
+		if (startSequence !== 0) {
+			logId = startSequence;
+			position = startOffset;
+			start = 0;
+		} else if (start === undefined && !startFromLastFlushed) {
 			// if no start timestamp is specified, start from the last committed position
 			position = size;
 			if (position === 0) {
@@ -415,6 +579,44 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			}
 		}
 
+		// The boundary at or below a start position that next() seeds batch state from, or -1 when
+		// there is nothing to seed. See "Positioned starts" in src/binding/transaction_log/DESIGN.md.
+		let startAnchor = -1;
+		let startProofPending = false;
+		if (startSequence !== 0) {
+			if (!startUnmapped) {
+				if (startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE) {
+					startAnchor = proveStartPosition(this, logBuffer, startOffset, !!readUncommitted);
+					if (startAnchor < 0) {
+						throw notEntryBoundary(startSequence, startOffset);
+					}
+					if (startAnchor === startOffset) {
+						startAnchor = -1;
+					}
+				}
+			} else {
+				// whatever the segment held past the start is ours to read, so losing it is a gap
+				gapFloor = logId - 1;
+				if (this.getLogFileSize(logId) > 0) {
+					startProofPending = startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE;
+				} else {
+					const committedLogId = loadLastPosition(this, false).logId;
+					// Missing below the watermark means purged; purge moves the watermark past any segment
+					// it removes, so one at or past it was never written.
+					if (logId >= committedLogId) {
+						if (startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE) {
+							throw notEntryBoundary(startSequence, startOffset);
+						}
+						if (logId > committedLogId && logId > this.getStats().currentSequenceNumber) {
+							throw new RangeError(
+								`startPosition sequence ${logId} is past the end of the transaction log`
+							);
+						}
+					}
+				}
+			}
+		}
+
 		dataView = logBuffer.dataView;
 
 		if (latestLogId < logId) {
@@ -432,7 +634,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 		let peekedLogId = 0;
 		let peekedPosition = 0;
 		let closed = false;
-		let needsCursorCheck = untilCursor !== undefined || startUnmapped;
+		let needsCursorCheck = untilCursor !== undefined || startUnmapped || startAnchor >= 0;
 
 		const iterator = new LogIterator(
 			ITERATOR_TOKEN,
@@ -453,7 +655,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						const limit = LogIterator.scanEnd(untilCursor, logBuffer!.logId, size);
 						if (limit === undefined) {
 							untilCursor = undefined;
-							needsCursorCheck = startUnmapped;
+							needsCursorCheck = startUnmapped || startAnchor >= 0;
 						} else {
 							if (
 								position >= limit &&
@@ -474,6 +676,22 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					if (startUnmapped) {
 						const mapped = getLogMemoryMap(transactionLog, logBuffer!.logId);
 						if (mapped) {
+							if (startProofPending) {
+								startAnchor = proveStartPosition(
+									transactionLog,
+									mapped,
+									position,
+									!!readUncommitted
+								);
+								if (startAnchor < 0) {
+									iterator.close();
+									throw notEntryBoundary(mapped.logId, position);
+								}
+								if (startAnchor === position) {
+									startAnchor = -1;
+								}
+								startProofPending = false;
+							}
 							logBuffer = mapped;
 							dataView = mapped.dataView;
 						} else {
@@ -489,8 +707,26 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							}
 						}
 						startUnmapped = false;
-						needsCursorCheck = untilCursor !== undefined;
+						needsCursorCheck = untilCursor !== undefined || startAnchor >= 0;
 						size = 0;
+					}
+					if (startAnchor >= 0) {
+						if (!readUncommitted) {
+							FLOAT_TO_UINT32[0] = transactionLog._lastCommittedPosition![0];
+							if (
+								!pastStop(UINT32_FROM_FLOAT[1], UINT32_FROM_FLOAT[0], startSequence, position + 1)
+							) {
+								// Until the watermark passes the start, the enclosing batch may still be marked
+								// aborted; its marker is synced before the watermark is released past it.
+								return endOfReadable(untilCursor, logBuffer!, position);
+							}
+						}
+						seedBatchState(logBuffer!, startAnchor, position);
+						previousEndedTransaction = seededEndedTransaction;
+						previousTimestamp = seededTimestamp;
+						skippingAborted = seededSkippingAborted;
+						startAnchor = -1;
+						needsCursorCheck = untilCursor !== undefined;
 					}
 				}
 				let timestamp: number;
@@ -685,11 +921,11 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						// fits in the same block, just subarray the data out
 						return {
 							done: false,
-							value: {
+							value: new LogEntry(
 								timestamp,
-								endTxn: previousEndedTransaction,
-								data: logBuffer!.subarray(entryStart, position),
-							},
+								previousEndedTransaction,
+								logBuffer!.subarray(entryStart, position)
+							),
 						};
 					}
 					if (position >= scanEnd) {
@@ -968,6 +1204,7 @@ function getLogMemoryMap(transactionLog: TransactionLog, logId: number): LogBuff
 	}
 	logBuffer.logId = logId;
 	logBuffer.dataView = new DataView(logBuffer.buffer);
+	mappingOrigins.set(logBuffer.buffer, { logId, byteOffset: logBuffer.byteOffset });
 	transactionLog._logBuffers!.set(logId, new WeakRef(logBuffer)); // add to cache
 	let maxMisses = 3;
 	for (const [logId, reference] of transactionLog._logBuffers!) {

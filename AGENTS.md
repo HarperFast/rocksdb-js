@@ -1663,7 +1663,8 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
       flag it. Mapped-empty segments are not counted (nothing was lost), and neither is anything
       at or below the segment the iterator was _positioned_ at (`gapFloor`), unless that segment
       did not map at query time while still the reader's to read — not written yet (positioned at
-      its header) or live but unmappable (the store still has it) — so the floor is one lower. A
+      its header), live but unmappable (the store still has it), or named by `startPosition`
+      (whose caller claims everything after it) — so the floor is one lower. A
       starting segment that did not map is held by an empty placeholder that keeps its `logId`, and
       the iterator keeps its position: `next()` retries the mapping while the segment is still the
       reader's (unread entries remain, or it has not been written past yet). Once a later segment
@@ -1671,7 +1672,8 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
       segment is gone, it counts it against the floor. The extent is checked after observing the
       later segment so a racing append cannot be missed. A placeholder with `logId` 0 walked up from
       the lowest retained segment and redelivered everything before the reader's position (#956); counting from it would also
-      report a prefix the reader never owned. Initial positioning before the oldest retained entry is therefore not signalled:
+      report a prefix the reader never owned. Initial positioning by timestamp before the oldest retained entry is therefore not signalled
+      (a `startPosition` in a purged segment is):
       the purged segments' timestamps no longer exist to compare against, and Harper guards that
       case at reconnect (`shouldForceBaseCopyForRetention`). A missing sequence number means
       continuity is unknown, not that it held entries (a rotation can skip a sequence whose

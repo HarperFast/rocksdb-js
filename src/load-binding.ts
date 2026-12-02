@@ -179,6 +179,14 @@ export type TransactionLogQueryOptions = {
 	 * Invalid or foreign-log iterators throw TypeError at query creation.
 	 */
 	until?: TransactionLogIterator;
+	/**
+	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
+	 * an entry's `nextPosition` or `getStats().lastCommittedPosition`. Cannot be combined with
+	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). An offset that
+	 * is not an entry boundary throws RangeError; a position in a purged segment makes the first
+	 * `next()` throw TransactionLogGapError.
+	 */
+	startPosition?: TransactionLogPosition;
 };
 
 export interface TransactionLogIterator extends IterableIterator<TransactionEntry> {
@@ -192,6 +200,13 @@ export type TransactionEntry = {
 	timestamp: number;
 	data: Buffer;
 	endTxn: boolean;
+	/**
+	 * Position of the entry that follows this one (after an `endTxn` entry, the position just after
+	 * its transaction), to pass as `startPosition`. A getter derived from `data`: each read returns
+	 * a new object, it throws a TypeError once `data` is replaced, and copying the entry with spread
+	 * or `structuredClone()` does not carry it.
+	 */
+	readonly nextPosition: TransactionLogPosition;
 };
 
 /**
