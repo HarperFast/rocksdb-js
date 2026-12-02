@@ -1,7 +1,7 @@
 import {
 	constants,
 	type LogBuffer,
-	type PositionedTransactionEntry,
+	type TransactionEntry,
 	TransactionLog,
 	type TransactionLogIterator,
 	type TransactionLogPosition,
@@ -14,11 +14,11 @@ const UINT32_FROM_FLOAT = new Uint32Array(FLOAT_TO_UINT32.buffer);
 const EXACT_START_SPAN = new Float64Array(3);
 
 type IteratorControl = (
-	operation: 'peek' | 'close' | 'reached' | 'scanEnd',
+	operation: 'peek' | 'close' | 'reached' | 'scanEnd' | 'position',
 	logId?: number,
 	position?: number,
 	atSegmentEnd?: boolean
-) => IteratorResult<PositionedTransactionEntry> | boolean | number | void;
+) => IteratorResult<TransactionEntry> | TransactionLogPosition | boolean | number | void;
 const ITERATOR_TOKEN = Symbol('transactionLogIterator');
 // Captured so a subclass overriding equals() cannot vouch for a foreign bound.
 const logEquals: (this: TransactionLog, other: unknown) => boolean =
@@ -27,7 +27,7 @@ const logEquals: (this: TransactionLog, other: unknown) => boolean =
 class LogIterator implements TransactionLogIterator {
 	#sourceLog: TransactionLog;
 	#control: IteratorControl;
-	next: () => IteratorResult<PositionedTransactionEntry>;
+	next: () => IteratorResult<TransactionEntry>;
 
 	constructor(
 		token: typeof ITERATOR_TOKEN,
@@ -53,8 +53,12 @@ class LogIterator implements TransactionLogIterator {
 		return this;
 	}
 
-	peek(): IteratorResult<PositionedTransactionEntry> {
-		return this.#control('peek') as IteratorResult<PositionedTransactionEntry>;
+	peek(): IteratorResult<TransactionEntry> {
+		return this.#control('peek') as IteratorResult<TransactionEntry>;
+	}
+
+	get position(): TransactionLogPosition {
+		return this.#control('position') as TransactionLogPosition;
 	}
 
 	close(): void {
@@ -74,44 +78,6 @@ class LogIterator implements TransactionLogIterator {
 	// undefined means closed, as for reached().
 	static scanEnd(value: LogIterator, logId: number, size: number): number | undefined {
 		return value.#control('scanEnd', logId, size) as number | undefined;
-	}
-}
-
-const mappingOrigins = new WeakMap<
-	ArrayBufferLike,
-	{ logId: number; byteOffset: number; dataView: DataView }
->();
-
-// The position is derived from `data` rather than stored: an extra field costs every entry,
-// whether its position is read or not. The frame header in front of `data` must still describe
-// this entry, so a replaced `data` throws rather than answering for another frame.
-class LogEntry implements PositionedTransactionEntry {
-	declare timestamp: number;
-	declare endTxn: boolean;
-	declare data: Buffer;
-
-	constructor(timestamp: number, endTxn: boolean, data: Buffer) {
-		this.timestamp = timestamp;
-		this.endTxn = endTxn;
-		this.data = data;
-	}
-
-	get nextPosition(): TransactionLogPosition {
-		const data = this.data;
-		const origin = mappingOrigins.get(data?.buffer);
-		const frame = data?.byteOffset - TRANSACTION_LOG_ENTRY_HEADER_SIZE;
-		if (
-			origin === undefined ||
-			frame < origin.byteOffset + TRANSACTION_LOG_FILE_HEADER_SIZE ||
-			origin.dataView.getFloat64(frame) !== this.timestamp ||
-			origin.dataView.getUint32(frame + 8) !== data.byteLength
-		) {
-			throw new TypeError("nextPosition is unavailable once an entry's data is replaced");
-		}
-		return {
-			sequence: origin.logId,
-			offset: data.byteOffset - origin.byteOffset + data.byteLength,
-		};
 	}
 }
 
@@ -646,9 +612,14 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 			}
 		}
 
-		let peeked: IteratorResult<PositionedTransactionEntry> | undefined;
+		let peeked: IteratorResult<TransactionEntry> | undefined;
 		let peekedLogId = 0;
 		let peekedPosition = 0;
+		// `position` read-ahead runs past what was returned: peek() caches an entry, and a pull
+		// skips frames it does not return. This is the end of the last entry next() returned.
+		let returnedLogId = logBuffer.logId;
+		let returnedPosition = position;
+		let peekedEndPosition = 0;
 		let closed = false;
 		let needsCursorCheck = untilCursor !== undefined || startUnmapped || startAnchor >= 0;
 
@@ -664,6 +635,8 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						if (!closed) {
 							peeked = undefined;
 							needsCursorCheck = untilCursor !== undefined;
+							returnedLogId = peekedLogId;
+							returnedPosition = peekedEndPosition;
 						}
 						return result;
 					}
@@ -977,14 +950,16 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					const entryStart = position;
 					position += length;
 					if (matchesRange) {
+						returnedLogId = logBuffer!.logId;
+						returnedPosition = position;
 						// fits in the same block, just subarray the data out
 						return {
 							done: false,
-							value: new LogEntry(
+							value: {
 								timestamp,
-								previousEndedTransaction,
-								logBuffer!.subarray(entryStart, position)
-							),
+								endTxn: previousEndedTransaction,
+								data: logBuffer!.subarray(entryStart, position),
+							},
 						};
 					}
 					if (position >= scanEnd) {
@@ -1073,6 +1048,8 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					if (peeked) {
 						return peeked;
 					}
+					const previousLogId = returnedLogId;
+					const previousPosition = returnedPosition;
 					const result = iterator.next();
 					if (!result.done) {
 						peeked = result;
@@ -1080,8 +1057,14 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						peekedLogId = logBuffer!.logId;
 						peekedPosition =
 							position - result.value.data.length - TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+						peekedEndPosition = position;
+						returnedLogId = previousLogId;
+						returnedPosition = previousPosition;
 					}
 					return result;
+				}
+				if (operation === 'position') {
+					return { sequence: returnedLogId, offset: returnedPosition };
 				}
 				if (operation === 'close') {
 					closed = true;
@@ -1138,7 +1121,7 @@ function endOfReadable(
 	untilCursor: LogIterator | undefined,
 	logBuffer: LogBuffer,
 	position: number
-): IteratorResult<PositionedTransactionEntry> {
+): IteratorResult<TransactionEntry> {
 	if (
 		untilCursor &&
 		LogIterator.reached(
@@ -1282,11 +1265,6 @@ function getLogMemoryMap(transactionLog: TransactionLog, logId: number): LogBuff
 	}
 	logBuffer.logId = logId;
 	logBuffer.dataView = new DataView(logBuffer.buffer);
-	mappingOrigins.set(logBuffer.buffer, {
-		logId,
-		byteOffset: logBuffer.byteOffset,
-		dataView: logBuffer.dataView,
-	});
 	transactionLog._logBuffers!.set(logId, new WeakRef(logBuffer)); // add to cache
 	let maxMisses = 3;
 	for (const [logId, reference] of transactionLog._logBuffers!) {

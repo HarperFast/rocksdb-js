@@ -37,7 +37,6 @@ export {
 	supportedCompression,
 	TransactionLog,
 	type FlushOptions,
-	type PositionedTransactionEntry,
 	type TransactionEntry,
 	type TransactionLogIterator,
 	type TransactionLogPosition,

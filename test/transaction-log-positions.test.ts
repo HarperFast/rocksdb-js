@@ -3,7 +3,6 @@ import {
 	RocksDatabase,
 	TransactionLogGapError,
 	TransactionLogUntilUnreachedError,
-	type PositionedTransactionEntry,
 	type TransactionEntry,
 	type TransactionLog,
 	type TransactionLogIterator,
@@ -38,17 +37,26 @@ function fromPosition(log: TransactionLog, startPosition: TransactionLogPosition
 	return texts(log.query({ startPosition }));
 }
 
+/** Drains `iterator`, recording its position after each entry it returns. */
+function withPositions(iterator: TransactionLogIterator) {
+	const read: { text: string; timestamp: number; position: TransactionLogPosition }[] = [];
+	for (const entry of iterator) {
+		read.push({
+			text: entry.data.toString(),
+			timestamp: entry.timestamp,
+			position: iterator.position,
+		});
+	}
+	return read;
+}
+
 function fillSegments(db: RocksDatabase, log: TransactionLog, transactions = 30) {
 	for (let i = 0; i < transactions; i++) {
 		const entries = Array.from({ length: (i % 3) + 1 }, (_, j) => `t${i}e${j}`.padEnd(10, '.'));
 		add(db, log, ...entries);
 	}
-	const all = Array.from(log.query({ start: 0 }), (entry) => ({
-		text: entry.data.toString(),
-		endTxn: entry.endTxn,
-		nextPosition: entry.nextPosition,
-	}));
-	expect(all.at(-1)!.nextPosition.sequence).toBeGreaterThan(3);
+	const all = withPositions(log.query({ start: 0 }));
+	expect(all.at(-1)!.position.sequence).toBeGreaterThan(3);
 	return all;
 }
 
@@ -58,28 +66,81 @@ describe('Transaction log positions', () => {
 		resetTestSwitchesForTesting();
 	});
 
-	it('gives each entry the position after it, which after a transaction is the end of it', () =>
+	it('reports the position after each entry it returns, which after a transaction is its end', () =>
 		dbRunner(({ db }) => {
 			const log = db.useLog('foo');
 			add(db, log, 'a1', 'a2');
 			add(db, log, 'b1');
-			const [a1, a2, b1] = Array.from(log.query({ start: 0 }));
 			const afterA1 = FILE_HEADER + ENTRY_HEADER + 2;
 			const afterA = afterA1 + ENTRY_HEADER + 2;
-			expect([a1.endTxn, a2.endTxn, b1.endTxn]).toEqual([false, true, true]);
-			expect(a1.nextPosition).toEqual({ sequence: 1, offset: afterA1 });
-			expect(a2.nextPosition).toEqual({ sequence: 1, offset: afterA });
-			expect(b1.nextPosition).toEqual(log.getStats().lastCommittedPosition);
+			const iterator = log.query({ start: 0 });
+			expect(iterator.position).toEqual({ sequence: 1, offset: FILE_HEADER });
+			const a1 = iterator.next().value!;
+			expect(iterator.position).toEqual({ sequence: 1, offset: afterA1 });
+			expect(iterator.next().value!.endTxn).toBe(true);
+			expect(iterator.position).toEqual({ sequence: 1, offset: afterA });
+			iterator.next();
+			const end = log.getStats().lastCommittedPosition!;
+			expect(iterator.position).toEqual(end);
+			expect(iterator.next().done).toBe(true);
+			expect(iterator.position).toEqual(end);
+			expect(iterator.position).not.toBe(iterator.position);
 			expect(Object.keys(a1)).toEqual(['timestamp', 'endTxn', 'data']);
-			expect(JSON.parse(JSON.stringify(a1))).not.toHaveProperty('nextPosition');
-			expect(a1.nextPosition).not.toBe(a1.nextPosition);
-			for (const replacement of [Buffer.from('a2'), b1.data, a2.data.subarray(1)]) {
-				a2.data = replacement;
-				expect(() => a2.nextPosition).toThrow(TypeError);
-			}
+
+			add(db, log, 'c1');
+			expect(fromPosition(log, end)).toEqual(['c1']);
+			expect(texts(iterator)).toEqual(['c1']);
+			expect(iterator.position).toEqual(log.getStats().lastCommittedPosition);
+		}));
+
+	it('moves the position only when next() returns an entry', () =>
+		dbRunner(({ db }) => {
+			const log = db.useLog('foo');
+			add(db, log, 'a');
+			const [a] = Array.from(log.query({ start: 0 }));
+			db.transactionSync((txn) => {
+				txn.setTimestamp(a.timestamp - 1_000_000);
+				log.addEntry(Buffer.from('old'), txn.id);
+			});
+			add(db, log, 'b');
+
 			const peeking = log.query({ start: 0 });
-			expect(peeking.peek().value!.nextPosition).toEqual(a1.nextPosition);
-			expect(peeking.next().value!.nextPosition).toEqual(a1.nextPosition);
+			const start = peeking.position;
+			expect(peeking.peek().value!.data.toString()).toBe('a');
+			expect(peeking.position).toEqual(start);
+			peeking.next();
+			const afterA = peeking.position;
+			expect(afterA).not.toEqual(start);
+			expect(peeking.peek().value!.data.toString()).toBe('old');
+			expect(peeking.position).toEqual(afterA);
+			peeking.next();
+			expect(fromPosition(log, peeking.position)).toEqual(['b']);
+
+			// 'b' is past `end`: the pull that skips it reports done and leaves the position after 'old'
+			const filtered = log.query({ startPosition: afterA, end: a.timestamp - 500_000 });
+			expect(texts(filtered)).toEqual(['old']);
+			expect(filtered.position).toEqual(peeking.position);
+		}));
+
+	it('reports where each kind of query starts before its first entry', () =>
+		dbRunner(rotating, ({ db }) => {
+			const log = db.useLog('foo');
+			const all = fillSegments(db, log);
+			for (const options of [
+				{},
+				{ start: 0 },
+				{ start: all[10].timestamp, exactStart: true },
+				{ startFromLastFlushed: true },
+				{ startPosition: all[4].position },
+			]) {
+				const query = log.query(options);
+				expect(fromPosition(log, query.position), JSON.stringify(options)).toEqual(texts(query));
+			}
+			expect(log.query({ startPosition: { sequence: 1, offset: 0 } }).position).toEqual({
+				sequence: 1,
+				offset: FILE_HEADER,
+			});
+			expect(log.query().position).toEqual(log.getStats().lastCommittedPosition);
 		}));
 
 	it('resumes from any entry with exactly the entries after it, across rotations', () =>
@@ -87,11 +148,11 @@ describe('Transaction log positions', () => {
 			const log = db.useLog('foo');
 			const all = fillSegments(db, log);
 			const segmentEnds = all.filter(
-				(entry, i) => all[i + 1] && all[i + 1].nextPosition.sequence !== entry.nextPosition.sequence
+				(entry, i) => all[i + 1] && all[i + 1].position.sequence !== entry.position.sequence
 			);
 			expect(segmentEnds.length).toBeGreaterThan(2);
 			for (let i = 0; i < all.length; i++) {
-				expect(fromPosition(log, all[i].nextPosition), `after entry ${i}`).toEqual(
+				expect(fromPosition(log, all[i].position), `after entry ${i}`).toEqual(
 					all.slice(i + 1).map((entry) => entry.text)
 				);
 			}
@@ -187,11 +248,11 @@ describe('Transaction log positions', () => {
 					for (const text of entries) log.addEntry(Buffer.from(text), txn.id);
 				});
 			}
-			const [a1, a2, b1] = Array.from(log.query({ start: 0 }));
+			const [a1, a2, b1] = withPositions(log.query({ start: 0 }));
 			expect(new Set([a1, a2, b1].map((entry) => entry.timestamp))).toEqual(new Set([timestamp]));
-			expect(fromPosition(log, a1.nextPosition)).toEqual(['a2', 'b1', 'c1']);
-			expect(fromPosition(log, a2.nextPosition)).toEqual(['b1', 'c1']);
-			expect(fromPosition(log, b1.nextPosition)).toEqual(['c1']);
+			expect(fromPosition(log, a1.position)).toEqual(['a2', 'b1', 'c1']);
+			expect(fromPosition(log, a2.position)).toEqual(['b1', 'c1']);
+			expect(fromPosition(log, b1.position)).toEqual(['c1']);
 			expect(texts(log.query({ start: timestamp, exactStart: true }))).toEqual([
 				'a1',
 				'a2',
@@ -212,13 +273,10 @@ describe('Transaction log positions', () => {
 				});
 			const offsets = [5000, 1000, 3000, 1000, 2000, 9000, 4000, 1500, 8000, 2500, 7000, 500];
 			offsets.forEach((offset, i) => replicate(`r${i}`, offset));
-			const all = Array.from(log.query({ start: 0 }), (entry) => ({
-				text: entry.data.toString(),
-				nextPosition: entry.nextPosition,
-			}));
-			expect(all.at(-1)!.nextPosition.sequence).toBeGreaterThan(1);
+			const all = withPositions(log.query({ start: 0 }));
+			expect(all.at(-1)!.position.sequence).toBeGreaterThan(1);
 			for (let i = 0; i < all.length; i++) {
-				expect(fromPosition(log, all[i].nextPosition)).toEqual(
+				expect(fromPosition(log, all[i].position)).toEqual(
 					all.slice(i + 1).map((entry) => entry.text)
 				);
 			}
@@ -232,14 +290,14 @@ describe('Transaction log positions', () => {
 			let log = db.useLog('foo');
 			const all = fillSegments(db, log);
 			const inSegment2 = all.find(
-				(entry, i) => entry.nextPosition.sequence === 2 && all[i + 1]?.nextPosition.sequence === 2
+				(entry, i) => entry.position.sequence === 2 && all[i + 1]?.position.sequence === 2
 			)!;
-			const survivors = all.filter((entry) => entry.nextPosition.sequence >= 3);
+			const survivors = all.filter((entry) => entry.position.sequence >= 3);
 			db.close();
 			unlinkSync(join(dbPath, 'transaction_logs', 'foo', '2.txnlog'));
 			db.open();
 			log = db.useLog('foo');
-			for (const position of [inSegment2.nextPosition, { sequence: 2, offset: 0 }]) {
+			for (const position of [inSegment2.position, { sequence: 2, offset: 0 }]) {
 				const iterator = log.query({ startPosition: position });
 				expect(() => iterator.next()).toThrow(
 					expect.objectContaining({ name: 'TransactionLogGapError', resumeLogId: 3 })
@@ -252,8 +310,8 @@ describe('Transaction log positions', () => {
 		dbRunner(rotating, ({ db, dbPath }) => {
 			let log = db.useLog('foo');
 			const all = fillSegments(db, log);
-			const position = all.find((entry) => entry.nextPosition.sequence === 2)!.nextPosition;
-			const survivors = all.filter((entry) => entry.nextPosition.sequence >= 3);
+			const position = all.find((entry) => entry.position.sequence === 2)!.position;
+			const survivors = all.filter((entry) => entry.position.sequence >= 3);
 			db.close();
 			unlinkSync(join(dbPath, 'transaction_logs', 'foo', '2.txnlog'));
 			db.open();
@@ -283,8 +341,8 @@ describe('Transaction log positions', () => {
 			dbRunner(rotating, ({ db, dbPath }) => {
 				let log = db.useLog('foo');
 				const all = fillSegments(db, log);
-				const position = all.find((entry) => entry.nextPosition.sequence === 2)!.nextPosition;
-				const survivors = all.filter((entry) => entry.nextPosition.sequence >= 4);
+				const position = all.find((entry) => entry.position.sequence === 2)!.position;
+				const survivors = all.filter((entry) => entry.position.sequence >= 4);
 				const logDirectory = join(dbPath, 'transaction_logs', 'foo');
 				db.close();
 				unlinkSync(join(logDirectory, '2.txnlog'));
@@ -324,7 +382,7 @@ describe('Transaction log positions', () => {
 				({ db }, { db: reader }) => {
 					const log = db.useLog('foo');
 					const all = fillSegments(db, log);
-					const position = all[2].nextPosition;
+					const position = all[2].position;
 					db.flushSync();
 					add(db, log, 'after-flush');
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
@@ -345,7 +403,7 @@ describe('Transaction log positions', () => {
 				({ db }, { db: reader }) => {
 					const log = db.useLog('foo');
 					const all = fillSegments(db, log);
-					const position = all[2].nextPosition;
+					const position = all[2].position;
 					db.flushSync();
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
 					const { fileCount, currentSequenceNumber } = log.getStats();
@@ -368,7 +426,7 @@ describe('Transaction log positions', () => {
 		dbRunner(rotating, ({ db }) => {
 			const log = db.useLog('foo');
 			const all = fillSegments(db, log);
-			const { sequence, offset } = all[1].nextPosition;
+			const { sequence, offset } = all[1].position;
 			const committed = log.getStats().lastCommittedPosition!;
 			const extent = log.getLogFileSize(1);
 			for (const bad of [
@@ -443,18 +501,18 @@ describe('Transaction log positions', () => {
 		dbRunner(({ db }) => {
 			const log = db.useLog('foo');
 			add(db, log, 'a');
-			const [a] = Array.from(log.query({ start: 0 }));
+			const [a] = withPositions(log.query({ start: 0 }));
 			db.transactionSync((txn) => {
 				txn.setTimestamp(a.timestamp - 1_000_000);
 				log.addEntry(Buffer.from('old'), txn.id);
 			});
 			add(db, log, 'b');
-			expect(
-				texts(log.query({ startPosition: a.nextPosition, end: a.timestamp - 500_000 }))
-			).toEqual(['old']);
+			expect(texts(log.query({ startPosition: a.position, end: a.timestamp - 500_000 }))).toEqual([
+				'old',
+			]);
 
 			const live = log.query();
-			const replay = log.query({ startPosition: a.nextPosition, until: live });
+			const replay = log.query({ startPosition: a.position, until: live });
 			expect(texts(replay)).toEqual(['old', 'b']);
 			add(db, log, 'c');
 			expect(replay.next().done).toBe(true);
@@ -466,7 +524,7 @@ describe('Transaction log positions', () => {
 		dbRunner(rotating, ({ db }) => {
 			const log = db.useLog('foo');
 			const all = fillSegments(db, log);
-			const saved = JSON.stringify(all[5].nextPosition);
+			const saved = JSON.stringify(all[5].position);
 			db.close();
 			db.open();
 			expect(fromPosition(db.useLog('foo'), JSON.parse(saved))).toEqual(
@@ -514,9 +572,9 @@ describe('Transaction log positions', () => {
 			competed();
 			const first = await Promise.race([retrying, settled]);
 			if (first !== 'retrying') throw first;
-			const uncommitted = Array.from(log.query({ start: 0, readUncommitted: true }));
+			const uncommitted = withPositions(log.query({ start: 0, readUncommitted: true }));
 			const positionAfter = (text: string) =>
-				uncommitted.find((entry) => entry.data.toString() === text)!.nextPosition;
+				uncommitted.find((entry) => entry.text === text)!.position;
 			return {
 				transaction,
 				release,
@@ -578,11 +636,11 @@ describe('Transaction log positions', () => {
 				const log = db.useLog('foo');
 				add(db, log, 'a1', 'a2');
 				add(db, log, 'b');
-				const [a1] = Array.from(log.query({ start: 0 }));
+				const [a1] = withPositions(log.query({ start: 0 }));
 				const map = unmappable(log);
 				let iterator!: TransactionLogIterator;
 				try {
-					iterator = log.query({ startPosition: a1.nextPosition });
+					iterator = log.query({ startPosition: a1.position });
 					expect(iterator.next().done).toBe(true);
 				} finally {
 					map.mockRestore();
@@ -596,7 +654,7 @@ describe('Transaction log positions', () => {
 				const all = fillSegments(db, log);
 				const end = log.getLogFileSize(1);
 				const fromSegment2 = all
-					.filter((entry) => entry.nextPosition.sequence >= 2)
+					.filter((entry) => entry.position.sequence >= 2)
 					.map((entry) => entry.text);
 				const original = log._getMemoryMapOfFile;
 				log._logBuffers?.clear();
@@ -623,11 +681,11 @@ describe('Transaction log positions', () => {
 				const log = db.useLog('foo');
 				add(db, log, 'a1', 'a2');
 				add(db, log, 'b');
-				const [a1] = Array.from(log.query({ start: 0 }));
+				const [a1] = withPositions(log.query({ start: 0 }));
 				const map = unmappable(log);
 				let bound!: TransactionLogIterator;
 				try {
-					bound = log.query({ startPosition: { sequence: 1, offset: a1.nextPosition.offset + 1 } });
+					bound = log.query({ startPosition: { sequence: 1, offset: a1.position.offset + 1 } });
 				} finally {
 					map.mockRestore();
 				}
@@ -641,12 +699,12 @@ describe('Transaction log positions', () => {
 			dbRunner(({ db }) => {
 				const log = db.useLog('foo');
 				add(db, log, 'a1', 'a2');
-				const [a1] = Array.from(log.query({ start: 0 }));
+				const [a1] = withPositions(log.query({ start: 0 }));
 				const map = unmappable(log);
 				let iterator!: TransactionLogIterator;
 				try {
 					iterator = log.query({
-						startPosition: { sequence: 1, offset: a1.nextPosition.offset + 1 },
+						startPosition: { sequence: 1, offset: a1.position.offset + 1 },
 					});
 					expect(iterator.next().done).toBe(true);
 				} finally {
@@ -722,23 +780,25 @@ describe('Transaction log positions', () => {
 				});
 				try {
 					const reader = log.query({ start: 0 });
-					const past: PositionedTransactionEntry[] = [];
+					const past: { text: string; position: TransactionLogPosition }[] = [];
 					let breaks = 0;
 					for (let step = 0; step < 40; step++) {
 						try {
 							const result = reader.next();
 							if (result.done) break;
-							past.push(result.value);
+							past.push({ text: result.value.data.toString(), position: reader.position });
 						} catch (error) {
 							expect(error).toBeInstanceOf(CorruptFrameError);
 							breaks++;
 						}
 					}
 					expect(breaks).toBe(1);
-					const resumed = past.findIndex((entry) => entry.nextPosition.offset > frame(6));
+					const resumed = past.findIndex((entry) => entry.position.offset > frame(6));
 					expect(resumed).toBeGreaterThan(1);
 					for (let i = resumed; i < past.length; i++) {
-						expect(fromPosition(log, past[i].nextPosition)).toEqual(texts(past.slice(i + 1)));
+						expect(fromPosition(log, past[i].position)).toEqual(
+							past.slice(i + 1).map((entry) => entry.text)
+						);
 					}
 					for (const inside of [frame(3), frame(4) + 1]) {
 						expect(() => log.query({ startPosition: { sequence: 1, offset: inside } })).toThrow(

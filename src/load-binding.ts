@@ -181,7 +181,7 @@ export type TransactionLogQueryOptions = {
 	until?: TransactionLogIterator;
 	/**
 	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
-	 * an entry's `nextPosition` or `getStats().lastCommittedPosition`. Cannot be combined with
+	 * an iterator's `position` or `getStats().lastCommittedPosition`. Cannot be combined with
 	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). An offset that
 	 * is not an entry boundary throws RangeError; a position in a purged segment makes the first
 	 * `next()` throw TransactionLogGapError.
@@ -189,9 +189,16 @@ export type TransactionLogQueryOptions = {
 	startPosition?: TransactionLogPosition;
 };
 
-export interface TransactionLogIterator extends IterableIterator<PositionedTransactionEntry> {
+export interface TransactionLogIterator extends IterableIterator<TransactionEntry> {
 	/** Inspect the next entry without consuming it. A done result is never cached. */
-	peek(): IteratorResult<PositionedTransactionEntry>;
+	peek(): IteratorResult<TransactionEntry>;
+	/**
+	 * The position just after the last entry `next()` returned, to pass as `startPosition` to
+	 * resume at the entry after it; before the first entry, where the query started. A peeked entry
+	 * moves it only once `next()` returns it, and frames a pull skips without returning do not.
+	 * Each read returns a new object.
+	 */
+	readonly position: TransactionLogPosition;
 	/** Permanently end this iterator and release any iterators bounded by it. */
 	close(): void;
 }
@@ -200,17 +207,6 @@ export type TransactionEntry = {
 	timestamp: number;
 	data: Buffer;
 	endTxn: boolean;
-};
-
-/** An entry yielded by `TransactionLog.query()`. */
-export type PositionedTransactionEntry = TransactionEntry & {
-	/**
-	 * Position of the entry that follows this one (after an `endTxn` entry, the position just after
-	 * its transaction), to pass as `startPosition`. A getter computed from `data`: each read returns
-	 * a new object, it throws a TypeError once `data` is replaced (except by another frame with the
-	 * same timestamp and length), and copying the entry with spread or `structuredClone()` drops it.
-	 */
-	readonly nextPosition: TransactionLogPosition;
 };
 
 /**
