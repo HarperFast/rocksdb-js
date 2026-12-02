@@ -2760,14 +2760,14 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       a purged position and re-anchor from your own checkpoint. A position at or before it, or
       saved by this process, is used as is. `openedPosition` is the end of the last complete
       transaction that this process's recovery found on disk when it opened the log, stopping at
-      the first damaged entry, or `{ sequence: 0, offset: 0 }` when it proved nothing (always on a
-      read-only or secondary open). It never comes from the flushed state, which can name
+      the first damaged entry, or `{ sequence: 0, offset: 0 }` when it proved nothing (always when
+      a read-only or secondary open loads the log itself). It never comes from the flushed state, which can name
       entries a power loss took. It is a conservative lower bound: a position that survived can
       still compare after it and is then treated as lost too.
       - It proves only the segment it names. A position in an older segment compares before it,
         and if that segment lost its end, a position past what remains is rejected with a
         `RangeError` (from `query()`, or the first `next()` when the segment cannot be mapped
-        then).
+        then). Re-anchor on that `RangeError` as on `TransactionLogGapError`.
       - The check holds against the first process that opens the log after the one that saved
         the position. A position left unchecked through that process can pass a later process's
         check and land inside an entry the intervening process wrote, after one crash and one

@@ -902,8 +902,6 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.uncommittedTransactions = static_cast<uint32_t>(this->uncommittedTransactionPositions.size());
 	out.oldestSequenceNumber = this->sequenceFiles.empty() ? 0 : this->sequenceFiles.begin()->first;
 
-	// Seeded as a first query() seeds it, so a log nothing has read or written yet still reports a
-	// position a reader can start from.
 	this->seedLastCommittedPositionLocked(flushedPosition);
 	if (this->lastCommittedPosition->fullPosition > 0) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
@@ -2562,15 +2560,15 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			// Non-creating: a segment that vanished before this scan must be
 			// skipped, not recreated as a header-only ghost.
 			bool vanished = openedForScan && !logFile->openExisting(store->latestTimestamp);
+			if (it->first == flushedPosition.logSequenceNumber) {
+				flushedSegmentEnd = vanished ? 0 : logFile->size.load(std::memory_order_relaxed);
+			}
 			if (!vanished) {
 				// The current file's cached boundary is a product of recoverTail's
 				// scan; a read-only load skipped recovery, so scan here instead.
 				uint32_t completeEnd = isCurrent && !readOnly
 					? logFile->lastCompleteTransactionEnd.load(std::memory_order_relaxed)
 					: logFile->scanForLastCompleteTransactionEnd();
-				if (it->first == flushedPosition.logSequenceNumber) {
-					flushedSegmentEnd = logFile->size.load(std::memory_order_relaxed);
-				}
 				if (openedForScan) {
 					logFile->close();
 				}

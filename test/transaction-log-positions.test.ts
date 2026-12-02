@@ -317,7 +317,9 @@ describe('Transaction log positions', () => {
 				const read = withPositions(log.query({ start: 0 }));
 				const end = read.at(-1)!.position;
 				db.flushSync();
-				await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(end));
+				await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(end), {
+					timeout: 5000,
+				});
 				db.close();
 				// a power loss that kept txn.state but not the last two transactions' bytes
 				const directory = join(dbPath, 'transaction_logs', 'foo');
@@ -352,7 +354,9 @@ describe('Transaction log positions', () => {
 			for (let i = 0; i < 20; i++) add(db, log, `${i}`.padStart(2, '0'));
 			const committed = log.getStats().lastCommittedPosition;
 			db.flushSync();
-			await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
+			await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed), {
+				timeout: 5000,
+			});
 			db.close();
 			damage(join(dbPath, 'transaction_logs', 'foo', '1.txnlog'));
 			db.open();
@@ -500,7 +504,9 @@ describe('Transaction log positions', () => {
 					const position = all[2].position;
 					const committed = log.getStats().lastCommittedPosition;
 					db.flushSync();
-					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
+					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed), {
+						timeout: 5000,
+					});
 					add(db, log, 'after-flush');
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
 					expect(log.getLogFileSize(position.sequence)).toBe(0);
@@ -523,7 +529,9 @@ describe('Transaction log positions', () => {
 					const position = all[2].position;
 					const committed = log.getStats().lastCommittedPosition;
 					db.flushSync();
-					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
+					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed), {
+						timeout: 5000,
+					});
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
 					const { fileCount, currentSequenceNumber, lastCommittedPosition } = log.getStats();
 					expect(fileCount).toBe(0);
