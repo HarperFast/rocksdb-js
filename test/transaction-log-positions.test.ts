@@ -340,41 +340,6 @@ describe('Transaction log positions', () => {
 			})
 	);
 
-	it("reports the end of a full segment as the next segment's start", () =>
-		dbRunner(rotating, ({ db }) => {
-			let log = db.useLog('foo');
-			add(db, log, 'a');
-			// a batch larger than the segment limit fills a segment of its own
-			add(db, log, 'b'.repeat(300));
-			const rotatedTo = log.getStats().lastCommittedPosition!;
-			expect(rotatedTo).toEqual({ sequence: 3, offset: 0 });
-			db.close();
-			db.open();
-			log = db.useLog('foo');
-			expect(log.getStats().openedPosition).toEqual({ sequence: 3, offset: FILE_HEADER });
-			add(db, log, 'after');
-			expect(fromPosition(log, rotatedTo)).toEqual(['after']);
-		}));
-
-	it.skipIf(process.platform === 'win32')(
-		'reports the opened position of a fully purged log at a segment header, as a reader does',
-		() =>
-			dbRunner(rotating, ({ db }) => {
-				let log = db.useLog('foo');
-				fillSegments(db, log);
-				db.flushSync();
-				db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
-				expect(log.getStats().fileCount).toBe(0);
-				const tail = log.query().position;
-				db.close();
-				db.open();
-				log = db.useLog('foo');
-				const { openedPosition } = log.getStats();
-				expect(openedPosition.offset).toBe(FILE_HEADER);
-				expect(tail).toEqual(openedPosition);
-			})
-	);
-
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
 		dbRunner(rotating, ({ db, dbPath }) => {
 			let log = db.useLog('foo');

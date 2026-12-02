@@ -2759,9 +2759,9 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       `getStats().openedPosition` (`lastCommittedPosition` as it was when this process opened the
       log, after recovery, capped at the bytes on disk) names lost entries: treat it like a purged
       position and re-anchor. A position at or before it, or saved by this process, is used as is.
-      A saved start of the next segment, `{ sequence: s + 1, offset: 0 }`, is after it when the
-      restarted writer is still on segment `s`; re-anchoring is right there too, since resuming
-      would skip what the writer appends to `s`. The check holds against
+      It is a conservative lower bound: a position that survived can still compare after it (for
+      example the start of a segment the writer had published but not written to) and is then
+      treated as lost too. The check holds against
       the first process that opened the log after the one that saved the position, so check
       saved positions in every process that opens the log: a position that survives two crashes
       unchecked can pass against a later process's `openedPosition` and land inside an entry
