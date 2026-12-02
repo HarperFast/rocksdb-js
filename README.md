@@ -2749,8 +2749,7 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     - A position names a place in one log. A position from another log, or from before
       `purgeLogs({ destroy: true })`, may be accepted and read from an unrelated place.
     - On a damaged log, a position a reader returned just past a broken entry can be rejected
-      later, once the committed extent has grown past a second break nearby. Start from a
-      timestamp in that case.
+      later, once the committed extent has grown. Start from a timestamp in that case.
 
 An unbounded query whose starting segment is temporarily unmappable reports done and retries
 its original position on the next pull.
