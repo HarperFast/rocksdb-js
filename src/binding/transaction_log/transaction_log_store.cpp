@@ -645,6 +645,9 @@ std::optional<TransactionLogBackupEntry> TransactionLogStore::captureFlushedStat
 	std::error_code existsEc;
 	const bool exists = std::filesystem::exists(statePath, existsEc);
 	if (existsEc) {
+		if (vanished()) {
+			return std::nullopt;
+		}
 		throw std::runtime_error("Unable to stat " + statePath.string() + ": " + existsEc.message());
 	}
 	if (!exists) {
