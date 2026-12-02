@@ -71,6 +71,8 @@ The private `LogIterator` brand validates bounds without a per-query registry in
 
 A start inside a batch, an iterator's `position` after an entry without `endTxn`, begins with a fresh batch state, so the first entry read is treated as a transaction start. That is correct for every position a committed read issues: it returns only entries of batches that are not aborted, whose abort markers are synced before the watermark passes them ("Abort markers"). A position a `readUncommitted` read issued inside a batch that is later aborted reads the rest of that batch as live.
 
+A position is crash-durable only up to the last log sync. Appends are synced before a RocksDB flush (`databaseFlushBegin()`), not at commit, so after an OS crash or power loss a segment can come back shorter than a position a reader already returned, and the writer appends over that offset again. `recoverTail()` cannot tell: the lost bytes are simply absent. `getStats().openedPosition` is the committed watermark at the end of `TransactionLogStore::load()`, after recovery and the load-time purge, so a consumer can tell a position saved by an earlier process that names lost bytes (it is past `openedPosition`) from one that does not. The comparison is only sound against the first load after the process that saved the position: once that load appends, a second crash can leave a later load's `openedPosition` past the stale offset with different frames under it. It is captured per store load, so an in-process reopen after every handle closed captures it again.
+
 A start segment that does not map is classified by the committed watermark's sequence:
 
 - **It still has bytes:** the reader waits for the first pull that maps it, as for any unmappable start.

@@ -185,8 +185,9 @@ export type TransactionLogQueryOptions = {
 	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
 	 * position this log returned: the offset is not checked to be an entry boundary, and any other
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
-	 * reader stuck reporting done). A position in a purged segment makes the first `next()` throw
-	 * TransactionLogGapError.
+	 * reader stuck reporting done). A position past `getStats().lastFlushedPosition` is not
+	 * crash-durable: compare one saved by an earlier process with `getStats().openedPosition`.
+	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError.
 	 */
 	startPosition?: TransactionLogPosition;
 };
@@ -246,6 +247,12 @@ export type TransactionLogStats = {
 	nextLogPosition: TransactionLogPosition;
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
+	/**
+	 * `lastCommittedPosition` as it was when this log was opened (after crash recovery), fixed until
+	 * every handle on the database closes. A position an earlier process saved that is after it
+	 * names bytes lost in a crash.
+	 */
+	openedPosition: TransactionLogPosition;
 	purge: {
 		oldestFileAgeMs: number;
 		purgeableFiles: number;

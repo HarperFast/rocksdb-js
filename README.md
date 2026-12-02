@@ -2746,6 +2746,20 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       to, and past the header of a segment that was never written. A sequence more than one past
       the newest segment is rejected too; one past it is where the next segment will start, so the
       query waits there.
+    - **A position past `getStats().lastFlushedPosition` is not crash-durable.** Log writes are
+      synced to disk only before the database flushes, not at each commit. After an OS crash or
+      power loss, the entries after the last sync may be gone, and new entries are written over
+      the same offsets, so a resume from a position past that point gives undefined results. A
+      process crash that the OS survives loses nothing. To detect the case, save an id for the
+      process with each position. On resume, a position saved by an earlier process that is after
+      `getStats().openedPosition` (`lastCommittedPosition` as it was when this process opened the
+      log, after recovery) names lost entries: treat it like a purged position and re-anchor. A
+      position at or before it, or saved by this process, is used as is. The check holds against
+      the first process that opened the log after the one that saved the position, so check
+      saved positions in every process that opens the log: a position that survives two crashes
+      unchecked can pass against a later process's `openedPosition` and land inside an entry
+      that process wrote. A position past the end of an older segment that lost its end is
+      rejected with a `RangeError` when that segment can be mapped.
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
       segment the next commit will be written to. A log handle

@@ -282,6 +282,31 @@ describe('Transaction log positions', () => {
 			expect(fromPosition(log, tail)).toEqual(['oldest'.padEnd(10, '.')]);
 		}));
 
+	it('reports where the committed log ended when it was opened, and keeps it as commits land', () =>
+		dbRunner(rotating, ({ db }) => {
+			let log = db.useLog('foo');
+			const fresh = log.getStats();
+			expect(fresh.openedPosition).toEqual({ sequence: 1, offset: FILE_HEADER });
+			expect(fresh.openedPosition).toEqual(fresh.lastCommittedPosition);
+			add(db, log, 'a');
+			expect(log.getStats().openedPosition).toEqual(fresh.openedPosition);
+
+			fillSegments(db, log);
+			const beforeClose = log.getStats().lastCommittedPosition!;
+			expect(beforeClose.sequence).toBeGreaterThan(1);
+			db.close();
+			db.open();
+			log = db.useLog('foo');
+			const reopened = log.getStats();
+			expect(reopened.openedPosition).toEqual(beforeClose);
+			expect(reopened.openedPosition).toEqual(reopened.lastCommittedPosition);
+			add(db, log, 'after-reopen');
+			const later = log.getStats();
+			expect(later.openedPosition).toEqual(beforeClose);
+			expect(later.lastCommittedPosition).not.toEqual(beforeClose);
+			expect(fromPosition(log, later.openedPosition)).toEqual(['after-reopen']);
+		}));
+
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
 		dbRunner(rotating, ({ db, dbPath }) => {
 			let log = db.useLog('foo');

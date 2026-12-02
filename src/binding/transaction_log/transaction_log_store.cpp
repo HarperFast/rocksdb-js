@@ -389,6 +389,12 @@ void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPos
 	*this->lastCommittedPosition = initialPosition;
 }
 
+void TransactionLogStore::captureOpenedPosition(LogPosition flushedPosition) {
+	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+	this->seedLastCommittedPositionLocked(flushedPosition);
+	this->openedPosition = *this->lastCommittedPosition;
+}
+
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 	uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
@@ -909,6 +915,7 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
 	}
+	out.openedPosition = this->openedPosition;
 
 	const bool retentionEnabled = this->retentionMs.count() > 0;
 
@@ -2611,6 +2618,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			DEBUG_LOG("%p TransactionLogStore::load Failed to purge expired files\n", store.get());
 		}
 	}
+	store->captureOpenedPosition(flushedPosition);
 
 	return store;
 }

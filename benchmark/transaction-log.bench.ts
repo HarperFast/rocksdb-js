@@ -37,9 +37,10 @@ describe('Transaction log', () => {
 	function writeDrainLog(ctx: BenchmarkContext<RocksDatabase>) {
 		if (ctx.log) return;
 		ctx.log = ctx.db.useLog('0');
-		for (let t = 0; t < 100; t++) {
+		// 1,000 transactions of 10 entries each
+		for (let t = 0; t < 1000; t++) {
 			ctx.db.transactionSync((txn) => {
-				for (let i = 0; i < 100; i++) ctx.log.addEntry(data, txn.id);
+				for (let i = 0; i < 10; i++) ctx.log.addEntry(data, txn.id);
 			});
 		}
 	}
@@ -61,6 +62,18 @@ describe('Transaction log', () => {
 			let _last: number | undefined;
 			const iterator = log.query({ start: 0 });
 			for (const _entry of iterator) _last = iterator.position.offset;
+		},
+	});
+
+	benchmark('rocksdb', {
+		name: 'drain a 10,000-entry transaction-log query, reading the position at each transaction end',
+		setup: writeDrainLog,
+		bench({ log }) {
+			let _last: number | undefined;
+			const iterator = log.query({ start: 0 });
+			for (const entry of iterator) {
+				if (entry.endTxn) _last = iterator.position.offset;
+			}
 		},
 	});
 
