@@ -2784,9 +2784,10 @@ The iterator produces an object with the log entry timestamp and data.
     this one: `sequence` is the log file and `offset` the byte offset in it. After an entry whose
     `endTxn` is `true`, it is the position just after that transaction. Pass it as
     `startPosition` to resume after this entry. It is a getter computed from `data`, so a read that
-    never asks for it costs nothing. Each read returns a new object. Replacing `data` with another
-    view of the log changes it, and replacing it with anything else makes it throw a `TypeError`.
-    Copying the entry with spread, `JSON.stringify()` or `structuredClone()` drops it.
+    never asks for it costs nothing. Each read returns a new object. Once `data` is replaced it
+    throws a `TypeError`; the one replacement it cannot detect is another entry's `data` with the
+    same timestamp and length, such as an equal-length entry of the same transaction. Copying the
+    entry with spread, `JSON.stringify()` or `structuredClone()` drops it.
 
 ```typescript
 const log = db.useLog('foo');

@@ -206,9 +206,9 @@ export type TransactionEntry = {
 export type PositionedTransactionEntry = TransactionEntry & {
 	/**
 	 * Position of the entry that follows this one (after an `endTxn` entry, the position just after
-	 * its transaction), to pass as `startPosition`. A getter computed from `data`, so it follows a
-	 * replaced `data` (throwing a TypeError for one that is not a view of the log), each read
-	 * returns a new object, and copying the entry with spread or `structuredClone()` drops it.
+	 * its transaction), to pass as `startPosition`. A getter computed from `data`: each read returns
+	 * a new object, it throws a TypeError once `data` is replaced (except by another frame with the
+	 * same timestamp and length), and copying the entry with spread or `structuredClone()` drops it.
 	 */
 	readonly nextPosition: TransactionLogPosition;
 };

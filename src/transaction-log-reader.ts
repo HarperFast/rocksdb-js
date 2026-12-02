@@ -794,7 +794,18 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							if (!nextLogBuffer && startMissing && startSequence !== 0) {
 								// A purged start position whose successor is not readable yet: the loss is known
 								// now, so report it and wait at the successor instead of reading as caught up.
-								const resumeLogId = transactionLog._nextLogId(logBuffer!.logId) || latestLogId;
+								// the first successor with entries, past registered ones that are gone or empty
+								let resumeLogId = transactionLog._nextLogId(logBuffer!.logId);
+								let empty = 0;
+								while (resumeLogId !== 0 && resumeLogId < latestLogId) {
+									const fileSize = transactionLog.getLogFileSize(resumeLogId);
+									if (fileSize > TRANSACTION_LOG_FILE_HEADER_SIZE) break;
+									if (fileSize > 0) empty++;
+									resumeLogId = transactionLog._nextLogId(resumeLogId);
+								}
+								if (resumeLogId === 0 || resumeLogId > latestLogId) {
+									resumeLogId = latestLogId;
+								}
 								const lastLogId = Math.max(fromLogId, gapFloor);
 								logBuffer = placeholderLogBuffer(resumeLogId);
 								dataView = logBuffer.dataView;
@@ -807,7 +818,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								throw new TransactionLogGapError(
 									lastLogId,
 									resumeLogId,
-									resumeLogId - 1 - lastLogId
+									resumeLogId - 1 - lastLogId - empty
 								);
 							}
 							if (nextLogBuffer) {
@@ -1085,7 +1096,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					return;
 				}
 				const boundLogId = peeked ? peekedLogId : logBuffer!.logId;
-				// An unproved start position bounds nothing past its segment's header.
 				const boundPosition = peeked
 					? peekedPosition
 					: startProofPending
