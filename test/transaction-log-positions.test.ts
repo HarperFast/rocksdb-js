@@ -404,9 +404,10 @@ describe('Transaction log positions', () => {
 					const position = all[2].position;
 					db.flushSync();
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
-					const { fileCount, currentSequenceNumber } = log.getStats();
+					const { fileCount, currentSequenceNumber, lastCommittedPosition } = log.getStats();
 					expect(fileCount).toBe(0);
-					const iterator = reader.useLog('foo').query({ startPosition: position });
+					const readerLog = reader.useLog('foo');
+					const iterator = readerLog.query({ startPosition: position });
 					expect(() => iterator.next()).toThrow(
 						expect.objectContaining({
 							name: 'TransactionLogGapError',
@@ -414,8 +415,13 @@ describe('Transaction log positions', () => {
 						})
 					);
 					expect(iterator.next().done).toBe(true);
+					const uncommitted = readerLog.query({ startPosition: position, readUncommitted: true });
+					expect(() => uncommitted.next()).toThrow(TransactionLogGapError);
+					const tail = readerLog.query({ startPosition: lastCommittedPosition! });
+					expect(tail.next().done).toBe(true);
 					add(db, log, 'later');
 					expect(texts(iterator)).toEqual(['later']);
+					expect(texts(tail)).toEqual(['later']);
 				}
 			)
 	);

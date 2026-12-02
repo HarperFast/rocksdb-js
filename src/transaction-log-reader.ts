@@ -216,8 +216,12 @@ function frameFits(dataView: DataView, pos: number, dataEnd: number): boolean {
  * The JS counterpart of `findFramingResumeOffset()` in `transaction_log_recovery.cpp`, which the
  * open-time scan and the timestamp index use to keep walking past the same break.
  */
-function findResyncPosition(dataView: DataView, from: number, dataEnd: number): number | undefined {
-	const lastStart = dataEnd - TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+function findResyncPosition(
+	dataView: DataView,
+	from: number,
+	dataEnd: number,
+	lastStart: number = dataEnd - TRANSACTION_LOG_ENTRY_HEADER_SIZE
+): number | undefined {
 	for (let start = from; start <= lastStart; start++) {
 		let pos = start;
 		let frames = 0;
@@ -269,8 +273,9 @@ function isUint32(value: unknown): value is number {
 }
 
 /**
- * Proves that `offset` is an entry boundary by walking frames from the segment header, resyncing
- * past a framing break as the reader does so that a position it yields after one is accepted.
+ * Proves that `offset` is an entry boundary by walking frames from the segment header with the
+ * checks of the loop in next(), in its order, resyncing past a framing break as that loop does so
+ * that a position it yields after one is accepted.
  * Returns the last boundary at or below `offset` that ends a transaction (where batch state is
  * known without reading further back), or -1 when `offset` is not a boundary. `dataEnd` must be
  * the bound the reader itself would resync against.
@@ -283,7 +288,6 @@ function startPositionAnchor(logBuffer: LogBuffer, offset: number, dataEnd: numb
 	let position = TRANSACTION_LOG_FILE_HEADER_SIZE;
 	let anchor = position;
 	while (position < offset) {
-		// the same checks, in the same order, as the reader's loop in next()
 		if (position + TRANSACTION_LOG_ENTRY_HEADER_SIZE <= dataEnd) {
 			if (!dataView.getFloat64(position)) {
 				return -1;
@@ -299,8 +303,13 @@ function startPositionAnchor(logBuffer: LogBuffer, offset: number, dataEnd: numb
 				continue;
 			}
 		}
-		const resyncPosition = findResyncPosition(dataView, position + 1, dataEnd);
-		if (resyncPosition === undefined || resyncPosition > offset) {
+		const resyncPosition = findResyncPosition(
+			dataView,
+			position + 1,
+			dataEnd,
+			Math.min(offset, dataEnd - TRANSACTION_LOG_ENTRY_HEADER_SIZE)
+		);
+		if (resyncPosition === undefined) {
 			return -1;
 		}
 		position = anchor = resyncPosition;
@@ -587,7 +596,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						const headLogId = loadLastPosition(this, true).logId;
 						if (
 							logId > headLogId + 1 ||
-							(logId === headLogId + 1 && logId > (this.getStats()?.currentSequenceNumber ?? 0))
+							(logId === headLogId + 1 && logId > (this.getStats()?.currentSequenceNumber ?? logId))
 						) {
 							throw new RangeError(
 								`startPosition sequence ${logId} is past the end of the transaction log`
@@ -1135,8 +1144,13 @@ function pastStop(logId: number, position: number, stopLogId: number, stopPositi
 }
 
 function mayJumpTo(untilCursor: LogIterator | undefined, logId: number, position: number) {
-	// A jump can land on the bound, but cannot pass it. Offsets are integer byte positions.
-	return !untilCursor || LogIterator.reached(untilCursor, logId, position - 1) !== true;
+	// A jump can land on the bound, but cannot pass it. scanEnd, not reached(), so an unproved start
+	// position bounds the jump at its segment's header.
+	if (!untilCursor) {
+		return true;
+	}
+	const limit = LogIterator.scanEnd(untilCursor, logId, position);
+	return limit === undefined || limit >= position;
 }
 
 // Out-parameter of `skipToTail()`: the tail's mapping when it is in another segment. Set only on
