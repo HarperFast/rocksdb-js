@@ -2,6 +2,8 @@ import {
 	CorruptFrameError,
 	RocksDatabase,
 	TransactionLogGapError,
+	TransactionLogUntilUnreachedError,
+	type PositionedTransactionEntry,
 	type TransactionEntry,
 	type TransactionLog,
 	type TransactionLogIterator,
@@ -11,7 +13,6 @@ import { constants, resetTestSwitchesForTesting } from '../src/load-binding.ts';
 import { dbRunner } from './lib/util.ts';
 import { unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const {
@@ -37,7 +38,6 @@ function fromPosition(log: TransactionLog, startPosition: TransactionLogPosition
 	return texts(log.query({ startPosition }));
 }
 
-/** Entries of several segments: 1-3 entries per transaction, about 8 entries per segment. */
 function fillSegments(db: RocksDatabase, log: TransactionLog, transactions = 30) {
 	for (let i = 0; i < transactions; i++) {
 		const entries = Array.from({ length: (i % 3) + 1 }, (_, j) => `t${i}e${j}`.padEnd(10, '.'));
@@ -70,11 +70,9 @@ describe('Transaction log positions', () => {
 			expect(a1.nextPosition).toEqual({ sequence: 1, offset: afterA1 });
 			expect(a2.nextPosition).toEqual({ sequence: 1, offset: afterA });
 			expect(b1.nextPosition).toEqual(log.getStats().lastCommittedPosition);
-			// the entry's own fields are unchanged; the position is a getter building a new object
 			expect(Object.keys(a1)).toEqual(['timestamp', 'endTxn', 'data']);
 			expect(JSON.parse(JSON.stringify(a1))).not.toHaveProperty('nextPosition');
 			expect(a1.nextPosition).not.toBe(a1.nextPosition);
-			// derived from `data`, so it cannot be answered once `data` is replaced
 			a2.data = Buffer.from('a2');
 			expect(() => a2.nextPosition).toThrow(TypeError);
 			const peeking = log.query({ start: 0 });
@@ -272,6 +270,33 @@ describe('Transaction log positions', () => {
 			)
 	);
 
+	it.skipIf(process.platform === 'win32')(
+		'reports a gap for a purged position before anything is written after it',
+		() =>
+			dbRunner(
+				{ dbOptions: [rotating.dbOptions[0], rotating.dbOptions[0]] },
+				({ db }, { db: reader }) => {
+					const log = db.useLog('foo');
+					const all = fillSegments(db, log);
+					const position = all[2].nextPosition;
+					db.flushSync();
+					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
+					const { fileCount, currentSequenceNumber } = log.getStats();
+					expect(fileCount).toBe(0);
+					const iterator = reader.useLog('foo').query({ startPosition: position });
+					expect(() => iterator.next()).toThrow(
+						expect.objectContaining({
+							name: 'TransactionLogGapError',
+							resumeLogId: currentSequenceNumber,
+						})
+					);
+					expect(iterator.next().done).toBe(true);
+					add(db, log, 'later');
+					expect(texts(iterator)).toEqual(['later']);
+				}
+			)
+	);
+
 	it('rejects an offset that is not an entry boundary', () =>
 		dbRunner(rotating, ({ db }) => {
 			const log = db.useLog('foo');
@@ -383,31 +408,60 @@ describe('Transaction log positions', () => {
 			RocksDatabase.config({ transactionLogAbortMarkers: true });
 			let release!: () => void;
 			const gate = new Promise<void>((resolve) => (release = resolve));
-			let logged!: () => void;
-			const loggedAndConflicted = new Promise<void>((resolve) => (logged = resolve));
+			let staged!: () => void;
+			const firstStaged = new Promise<void>((resolve) => (staged = resolve));
+			let competed!: () => void;
+			const competitorCommitted = new Promise<void>((resolve) => (competed = resolve));
+			let retried!: () => void;
+			const retrying = new Promise<string>((resolve) => (retried = () => resolve('retrying')));
 			const transaction = db.transaction(async (txn, attempt) => {
 				if (attempt === 1) {
 					log.addEntry(Buffer.from('pinned-1'), txn.id);
 					log.addEntry(Buffer.from('pinned-2'), txn.id);
 					await txn.put('k', 'pinned');
-					await delay(50);
+					staged();
+					await competitorCommitted;
 					return;
 				}
 				expect(txn.logWritten()).toBe(true);
-				logged();
+				retried();
 				await gate;
 				if (!commit) throw new Error('give up');
 			});
+			await firstStaged;
 			await db.transaction(async (txn) => {
 				log.addEntry(Buffer.from('before'), txn.id);
 				await txn.put('k', 'conflict');
 			});
-			await loggedAndConflicted;
-			const [first] = Array.from(log.query({ start: 0, readUncommitted: true })).filter(
-				(entry) => entry.data.toString() === 'pinned-1'
+			competed();
+			const settled = transaction.then(
+				() => new Error('the transaction committed without retrying'),
+				(error) => error
 			);
-			return { transaction, release, inside: first.nextPosition };
+			const first = await Promise.race([retrying, settled]);
+			if (first !== 'retrying') throw first;
+			const uncommitted = Array.from(log.query({ start: 0, readUncommitted: true }));
+			const positionAfter = (text: string) =>
+				uncommitted.find((entry) => entry.data.toString() === text)!.nextPosition;
+			return {
+				transaction,
+				release,
+				before: positionAfter('before'),
+				inside: positionAfter('pinned-1'),
+			};
 		}
+
+		it('skips a batch already marked aborted from a start before or inside it', () =>
+			dbRunner(async ({ db }) => {
+				const log = db.useLog('foo');
+				const { transaction, release, before, inside } = await pinned(db, log, false);
+				release();
+				await expect(transaction).rejects.toThrow('give up');
+				add(db, log, 'after');
+				expect(texts(log.query({ start: 0 }))).toEqual(['before', 'after']);
+				expect(fromPosition(log, before)).toEqual(['after']);
+				expect(fromPosition(log, inside)).toEqual(['after']);
+			}));
 
 		it.each([
 			{ commit: false, expected: ['after'] },
@@ -462,6 +516,53 @@ describe('Transaction log positions', () => {
 				expect(texts(iterator)).toEqual(['a2', 'b']);
 			}));
 
+		it('proves a position in an older segment from its size while it stays unmappable', () =>
+			dbRunner(rotating, ({ db }) => {
+				const log = db.useLog('foo');
+				const all = fillSegments(db, log);
+				const end = log.getLogFileSize(1);
+				const fromSegment2 = all
+					.filter((entry) => entry.nextPosition.sequence >= 2)
+					.map((entry) => entry.text);
+				const original = log._getMemoryMapOfFile;
+				log._logBuffers?.clear();
+				log._currentLogBuffer = undefined;
+				const map = vi
+					.spyOn(log, '_getMemoryMapOfFile')
+					.mockImplementation((sequence) =>
+						sequence === 1 ? undefined : original.call(log, sequence)
+					);
+				try {
+					const past = log.query({ startPosition: { sequence: 1, offset: end + 1 } });
+					expect(() => past.next()).toThrow(RangeError);
+					expect(past.next().done).toBe(true);
+					expect(texts(log.query({ startPosition: { sequence: 1, offset: end } }))).toEqual(
+						fromSegment2
+					);
+				} finally {
+					map.mockRestore();
+				}
+			}));
+
+		it('does not let an unproved start position serve as an until bound', () =>
+			dbRunner(({ db }) => {
+				const log = db.useLog('foo');
+				add(db, log, 'a1', 'a2');
+				add(db, log, 'b');
+				const [a1] = Array.from(log.query({ start: 0 }));
+				const map = unmappable(log);
+				let bound!: TransactionLogIterator;
+				try {
+					bound = log.query({ startPosition: { sequence: 1, offset: a1.nextPosition.offset + 1 } });
+				} finally {
+					map.mockRestore();
+				}
+				const follower = log.query({ start: 0, until: bound });
+				expect(() => follower.next()).toThrow(TransactionLogUntilUnreachedError);
+				expect(() => bound.next()).toThrow(RangeError);
+				expect(texts(follower)).toEqual(['a1', 'a2', 'b']);
+			}));
+
 		it('rejects an offset that is not a boundary once the segment maps', () =>
 			dbRunner(({ db }) => {
 				const log = db.useLog('foo');
@@ -495,6 +596,27 @@ describe('Transaction log positions', () => {
 			return vi.spyOn(log, '_getMemoryMapOfFile').mockReturnValue(copy as typeof real);
 		}
 
+		it.each([
+			['a zero', 0],
+			['a NaN', Number.NaN],
+		])('rejects a position past %s timestamp, where the reader stops', (_, timestamp) =>
+			dbRunner(({ db }) => {
+				const log = db.useLog('foo');
+				for (let i = 0; i < 20; i++) add(db, log, `${i % 10}`);
+				const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 1);
+				const map = damaged(log, (copy) => copy.writeDoubleBE(timestamp, frame(3)));
+				try {
+					expect(texts(log.query({ start: 0 }))).toEqual(['0', '1', '2']);
+					expect(fromPosition(log, { sequence: 1, offset: frame(3) })).toEqual([]);
+					expect(() => log.query({ startPosition: { sequence: 1, offset: frame(5) } })).toThrow(
+						RangeError
+					);
+				} finally {
+					map.mockRestore();
+				}
+			})
+		);
+
 		it('starts at the live watermark without walking the frames before it', () =>
 			dbRunner(({ db }) => {
 				const log = db.useLog('foo');
@@ -526,7 +648,7 @@ describe('Transaction log positions', () => {
 				});
 				try {
 					const reader = log.query({ start: 0 });
-					const past: TransactionEntry[] = [];
+					const past: PositionedTransactionEntry[] = [];
 					let breaks = 0;
 					for (let step = 0; step < 40; step++) {
 						try {

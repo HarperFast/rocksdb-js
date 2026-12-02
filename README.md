@@ -2734,11 +2734,14 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
     segment.
     - An offset that is not an entry boundary throws a `RangeError` from `query()`. The check walks
-      the segment's entries up to the offset, once per query. If the segment cannot be mapped at
-      that moment, the first `next()` that maps it runs the check instead, and on failure throws
-      the `RangeError` and closes the iterator.
+      the segment's entries up to the offset, once per query, unless the position is the start of
+      a segment or the current `lastCommittedPosition`. If the segment cannot be mapped at that
+      moment, the first `next()` that maps it runs the check instead, and on failure throws the
+      `RangeError` and closes the iterator. Until then the iterator does not count as reached when
+      used as another query's `until`.
     - A position in a segment that retention has purged makes the first `next()` throw
-      `TransactionLogGapError`; iteration then continues at the next surviving segment. A log handle
+      `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
+      segment the next commit will be written to. A log handle
       that still has the purged segment mapped reads it instead, since its entries are still the
       committed history. A position at the very end of a segment counts as being in it, so it
       reports a gap once that segment is purged, even though nothing after it was lost.
@@ -2781,9 +2784,9 @@ The iterator produces an object with the log entry timestamp and data.
     this one: `sequence` is the log file and `offset` the byte offset in it. After an entry whose
     `endTxn` is `true`, it is the position just after that transaction. Pass it as
     `startPosition` to resume after this entry. It is a getter computed from `data`, so a read that
-    never asks for it costs nothing: each read returns a new object, it throws a `TypeError` once
-    `data` is replaced, and copying the entry with spread, `JSON.stringify()` or `structuredClone()`
-    does not carry it.
+    never asks for it costs nothing. Each read returns a new object. Replacing `data` with another
+    view of the log changes it, and replacing it with anything else makes it throw a `TypeError`.
+    Copying the entry with spread, `JSON.stringify()` or `structuredClone()` drops it.
 
 ```typescript
 const log = db.useLog('foo');
