@@ -434,11 +434,13 @@ describe('Transaction log positions', () => {
 		() =>
 			dbRunner(
 				{ dbOptions: [rotating.dbOptions[0], rotating.dbOptions[0]] },
-				({ db }, { db: reader }) => {
+				async ({ db }, { db: reader }) => {
 					const log = db.useLog('foo');
 					const all = fillSegments(db, log);
 					const position = all[2].position;
+					const committed = log.getStats().lastCommittedPosition;
 					db.flushSync();
+					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
 					add(db, log, 'after-flush');
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
 					expect(log.getLogFileSize(position.sequence)).toBe(0);
@@ -455,11 +457,13 @@ describe('Transaction log positions', () => {
 		() =>
 			dbRunner(
 				{ dbOptions: [rotating.dbOptions[0], rotating.dbOptions[0]] },
-				({ db }, { db: reader }) => {
+				async ({ db }, { db: reader }) => {
 					const log = db.useLog('foo');
 					const all = fillSegments(db, log);
 					const position = all[2].position;
+					const committed = log.getStats().lastCommittedPosition;
 					db.flushSync();
+					await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed));
 					db.purgeLogs({ name: 'foo', before: Date.now() + 1000 });
 					const { fileCount, currentSequenceNumber, lastCommittedPosition } = log.getStats();
 					expect(fileCount).toBe(0);
@@ -703,6 +707,23 @@ describe('Transaction log positions', () => {
 					map.mockRestore();
 				}
 				expect(texts(iterator)).toEqual(['a2', 'b']);
+			}));
+
+		it('rejects an offset past an older segment that maps only after query()', () =>
+			dbRunner(rotating, ({ db }) => {
+				const log = db.useLog('foo');
+				fillSegments(db, log);
+				const end = log.getLogFileSize(1);
+				log._logBuffers?.clear();
+				log._currentLogBuffer = undefined;
+				const map = vi.spyOn(log, '_getMemoryMapOfFile').mockReturnValueOnce(undefined);
+				try {
+					const past = log.query({ startPosition: { sequence: 1, offset: end + 1 } });
+					expect(() => past.next()).toThrow(RangeError);
+					expect(past.next().done).toBe(true);
+				} finally {
+					map.mockRestore();
+				}
 			}));
 
 		it('continues at the next segment from the end of an older one that stays unmappable, and rejects past it', () =>

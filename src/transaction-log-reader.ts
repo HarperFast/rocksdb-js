@@ -466,7 +466,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 				// exists, and a restart can leave the writer on the head until it writes. The head is the
 				// last segment with bytes, which a published frontier is not yet.
 				let headLogId = loadLastPosition(this, true).logId;
-				if (headLogId > 1 && this.getLogFileSize(headLogId) === 0) {
+				if (headLogId > 0 && this.getLogFileSize(headLogId) === 0) {
 					headLogId--;
 				}
 				if (logId > headLogId + 1) {
@@ -546,6 +546,11 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					if (startUnmapped) {
 						const mapped = getLogMemoryMap(transactionLog, logBuffer!.logId);
 						if (mapped) {
+							if (startSequence !== 0 && position > readableExtent(mapped)) {
+								const error = outsideSegment(mapped.logId, position);
+								iterator.close();
+								throw error;
+							}
 							logBuffer = mapped;
 							dataView = mapped.dataView;
 						} else {

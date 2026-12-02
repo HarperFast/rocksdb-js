@@ -251,8 +251,8 @@ export type TransactionLogStats = {
 	lastCommittedPosition: TransactionLogPosition | null;
 	/**
 	 * `lastCommittedPosition` as it was when this log was opened (after crash recovery, capped at the
-	 * bytes on disk) or created, fixed until every handle on the database closes. A position an
-	 * earlier process saved that is after it names bytes lost in a crash.
+	 * bytes on disk) or created, fixed until every handle on the database closes. A conservative
+	 * lower bound: this process cannot confirm a position an earlier process saved that is after it.
 	 */
 	openedPosition: TransactionLogPosition;
 	purge: {

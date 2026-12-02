@@ -2757,8 +2757,8 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       process crash that the OS survives loses nothing. To detect the case, save an id for the
       process with each position. On resume, a position saved by an earlier process that is after
       `getStats().openedPosition` (`lastCommittedPosition` as it was when this process opened the
-      log, after recovery, capped at the bytes on disk) names lost entries: treat it like a purged
-      position and re-anchor. A position at or before it, or saved by this process, is used as is.
+      log, after recovery, capped at the bytes on disk) cannot be confirmed to name entries that
+      survived: treat it like a purged position and re-anchor. A position at or before it, or saved by this process, is used as is.
       It is a conservative lower bound: a position that survived can still compare after it (for
       example the start of a segment the writer had published but not written to) and is then
       treated as lost too. The check holds against
