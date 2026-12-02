@@ -59,7 +59,8 @@ describe('Transaction log', () => {
 		setup: writeDrainLog,
 		bench({ log }) {
 			let _last: number | undefined;
-			for (const entry of log.query({ start: 0 })) _last = entry.nextPosition.offset;
+			const iterator = log.query({ start: 0 });
+			for (const _entry of iterator) _last = iterator.position.offset;
 		},
 	});
 
@@ -77,10 +78,11 @@ describe('Transaction log', () => {
 			}
 			// one entry short of segment 1's end, so neither the watermark nor the header short-cuts the walk
 			let last;
-			for (const entry of log.query({ start: 0 })) {
-				if (entry.nextPosition.sequence !== 1) break;
+			const iterator = log.query({ start: 0 });
+			for (const _entry of iterator) {
+				if (iterator.position.sequence !== 1) break;
 				ctx.position = last;
-				last = entry.nextPosition;
+				last = iterator.position;
 			}
 		},
 		bench({ log, position }) {

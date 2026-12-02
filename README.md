@@ -2728,7 +2728,7 @@ Returns an iterable/iterator that streams all log entries for the given filter.
   - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or
     after this position, in log order, whatever its timestamp. A transaction with an earlier
     timestamp that commits after the position is still returned, which no `start` timestamp can
-    express. Pass an entry's `nextPosition`, or `log.getStats().lastCommittedPosition` to read
+    express. Pass an iterator's `position`, or `log.getStats().lastCommittedPosition` to read
     everything committed after now, including on a log nothing has been written to yet. It
     combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
     `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
@@ -2760,6 +2760,27 @@ out of readable entries short of the bound throws instead, so an unavailable seg
 silently trigger a handoff. Exact-start queries take the index's stop-to-tail jump only when
 its target does not pass the handoff position.
 
+`iterator.position` is the `{ sequence, offset }` just after the last entry `next()` returned:
+`sequence` is the log file and `offset` the byte offset in it. Passed as `startPosition`, it
+resumes at the entry after that one, so after an entry whose `endTxn` is `true` it is the position
+just after that transaction. Before the first entry it is where the query started. It does not move
+when `next()` reports done, skips entries it does not return (outside `end`, or aborted), or
+throws; and a peeked entry moves it only once `next()` returns that entry. It is correct when read
+right after each `next()`, including in a `map()` callback over the iterator. Each read returns a
+new object.
+
+```typescript
+const log = db.useLog('foo');
+const position = log.getStats().lastCommittedPosition!;
+const state = readCurrentState();
+// later: every transaction committed after `position`, including one with an older timestamp
+const changes = log.query({ startPosition: position });
+for (const entry of changes) {
+	apply(entry);
+	if (entry.endTxn) savePosition(changes.position);
+}
+```
+
 `iterator.close()` permanently ends the iterator and releases its cached entry and mapping.
 It is idempotent; later `next()` and `peek()` calls report done. Breaking out of `for...of`
 keeps the iterator resumable and does not close it. Destroying a log with
@@ -2780,25 +2801,6 @@ The iterator produces an object with the log entry timestamp and data.
   - `data: Buffer` The entry data.
   - `timestamp: number` The entry timestamp used to collate entries by transaction.
   - `endTxn: boolean` This is `true` when the entry is the last entry in a transaction.
-  - `nextPosition: { sequence: number; offset: number }` The position of the entry that follows
-    this one: `sequence` is the log file and `offset` the byte offset in it. After an entry whose
-    `endTxn` is `true`, it is the position just after that transaction. Pass it as
-    `startPosition` to resume after this entry. It is a getter computed from `data`, so a read that
-    never asks for it costs nothing. Each read returns a new object. Once `data` is replaced it
-    throws a `TypeError`; the one replacement it cannot detect is another entry's `data` with the
-    same timestamp and length, such as an equal-length entry of the same transaction. Copying the
-    entry with spread, `JSON.stringify()` or `structuredClone()` drops it.
-
-```typescript
-const log = db.useLog('foo');
-const position = log.getStats().lastCommittedPosition!;
-const state = readCurrentState();
-// later: every transaction committed after `position`, including one with an older timestamp
-for (const entry of log.query({ startPosition: position })) {
-	apply(entry);
-	if (entry.endTxn) savePosition(entry.nextPosition);
-}
-```
 
 These errors leave the iterator usable:
 
