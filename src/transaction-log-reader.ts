@@ -77,10 +77,14 @@ class LogIterator implements TransactionLogIterator {
 	}
 }
 
-const mappingOrigins = new WeakMap<ArrayBufferLike, { logId: number; byteOffset: number }>();
+const mappingOrigins = new WeakMap<
+	ArrayBufferLike,
+	{ logId: number; byteOffset: number; dataView: DataView }
+>();
 
 // The position is derived from `data` rather than stored: an extra field costs every entry,
-// whether its position is read or not.
+// whether its position is read or not. The frame header in front of `data` must still describe
+// this entry, so a replaced `data` throws rather than answering for another frame.
 class LogEntry implements PositionedTransactionEntry {
 	declare timestamp: number;
 	declare endTxn: boolean;
@@ -95,7 +99,13 @@ class LogEntry implements PositionedTransactionEntry {
 	get nextPosition(): TransactionLogPosition {
 		const data = this.data;
 		const origin = mappingOrigins.get(data?.buffer);
-		if (origin === undefined) {
+		const frame = data?.byteOffset - TRANSACTION_LOG_ENTRY_HEADER_SIZE;
+		if (
+			origin === undefined ||
+			frame < origin.byteOffset + TRANSACTION_LOG_FILE_HEADER_SIZE ||
+			origin.dataView.getFloat64(frame) !== this.timestamp ||
+			origin.dataView.getUint32(frame + 8) !== data.byteLength
+		) {
 			throw new TypeError("nextPosition is unavailable once an entry's data is replaced");
 		}
 		return {
@@ -607,7 +617,13 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 						if (startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE) {
 							throw notEntryBoundary(startSequence, startOffset);
 						}
-						if (logId > loadLastPosition(this, true).logId + 1) {
+						// The writer is on the written head or, after a rotation, the sequence past it;
+						// only that second case needs the store's current sequence.
+						const headLogId = loadLastPosition(this, true).logId;
+						if (
+							logId > headLogId + 1 ||
+							(logId === headLogId + 1 && logId > this.getStats().currentSequenceNumber)
+						) {
 							throw new RangeError(
 								`startPosition sequence ${logId} is past the end of the transaction log`
 							);
@@ -704,8 +720,11 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 									iterator.close();
 									throw error;
 								}
-								// the segment's end is a boundary
-								startProofPending = false;
+								// A retired segment's size is its marked logical end. An active one's can end
+								// inside a torn frame (a read-only open does not recover it), so it waits to map.
+								if (logBuffer!.logId < latestLogId) {
+									startProofPending = false;
+								}
 							}
 							if (logBuffer!.logId >= latestLogId || fileSize > position) {
 								return endOfReadable(untilCursor, logBuffer!, position);
@@ -713,6 +732,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							if (fileSize === 0) {
 								// Probe from below the missing segment without moving its advertised cursor.
 								startMissing = true;
+								startProofPending = false;
 							}
 						}
 						startUnmapped = false;
@@ -771,26 +791,24 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								latestLogId,
 								gapFloor
 							);
-							if (
-								!nextLogBuffer &&
-								startMissing &&
-								startSequence !== 0 &&
-								transactionLog._nextLogId(logBuffer!.logId) === 0
-							) {
-								// A purged start position with nothing written after it yet: the loss is known
-								// now, so report it rather than reading as caught up until a successor exists.
-								const unavailable = latestLogId - 1 - Math.max(fromLogId, gapFloor);
+							if (!nextLogBuffer && startMissing && startSequence !== 0) {
+								// A purged start position whose successor is not readable yet: the loss is known
+								// now, so report it and wait at the successor instead of reading as caught up.
+								const resumeLogId = transactionLog._nextLogId(logBuffer!.logId) || latestLogId;
 								const lastLogId = Math.max(fromLogId, gapFloor);
-								logBuffer = placeholderLogBuffer(latestLogId);
+								logBuffer = placeholderLogBuffer(resumeLogId);
 								dataView = logBuffer.dataView;
 								position = TRANSACTION_LOG_FILE_HEADER_SIZE;
 								size = 0;
-								gapFloor = latestLogId - 1;
+								gapFloor = resumeLogId - 1;
 								startMissing = false;
-								startProofPending = false;
 								startUnmapped = true;
 								needsCursorCheck = true;
-								throw new TransactionLogGapError(lastLogId, latestLogId, unavailable);
+								throw new TransactionLogGapError(
+									lastLogId,
+									resumeLogId,
+									resumeLogId - 1 - lastLogId
+								);
 							}
 							if (nextLogBuffer) {
 								startMissing = false;
@@ -1254,7 +1272,11 @@ function getLogMemoryMap(transactionLog: TransactionLog, logId: number): LogBuff
 	}
 	logBuffer.logId = logId;
 	logBuffer.dataView = new DataView(logBuffer.buffer);
-	mappingOrigins.set(logBuffer.buffer, { logId, byteOffset: logBuffer.byteOffset });
+	mappingOrigins.set(logBuffer.buffer, {
+		logId,
+		byteOffset: logBuffer.byteOffset,
+		dataView: logBuffer.dataView,
+	});
 	transactionLog._logBuffers!.set(logId, new WeakRef(logBuffer)); // add to cache
 	let maxMisses = 3;
 	for (const [logId, reference] of transactionLog._logBuffers!) {

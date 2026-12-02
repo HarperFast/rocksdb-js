@@ -73,8 +73,10 @@ describe('Transaction log positions', () => {
 			expect(Object.keys(a1)).toEqual(['timestamp', 'endTxn', 'data']);
 			expect(JSON.parse(JSON.stringify(a1))).not.toHaveProperty('nextPosition');
 			expect(a1.nextPosition).not.toBe(a1.nextPosition);
-			a2.data = Buffer.from('a2');
-			expect(() => a2.nextPosition).toThrow(TypeError);
+			for (const replacement of [Buffer.from('a2'), b1.data, a2.data.subarray(1)]) {
+				a2.data = replacement;
+				expect(() => a2.nextPosition).toThrow(TypeError);
+			}
 			const peeking = log.query({ start: 0 });
 			expect(peeking.peek().value!.nextPosition).toEqual(a1.nextPosition);
 			expect(peeking.next().value!.nextPosition).toEqual(a1.nextPosition);
@@ -172,7 +174,6 @@ describe('Transaction log positions', () => {
 			const entries = Array.from(log.query({ startPosition: position }));
 			expect(texts(entries)).toEqual(['early']);
 			expect(entries[0].timestamp).toBeLessThan(late.timestamp);
-			// what a timestamp start cannot express
 			expect(texts(log.query({ start: late.timestamp, exclusiveStart: true }))).toEqual([]);
 		}));
 
@@ -191,7 +192,6 @@ describe('Transaction log positions', () => {
 			expect(fromPosition(log, a1.nextPosition)).toEqual(['a2', 'b1', 'c1']);
 			expect(fromPosition(log, a2.nextPosition)).toEqual(['b1', 'c1']);
 			expect(fromPosition(log, b1.nextPosition)).toEqual(['c1']);
-			// what an exact timestamp start cannot express
 			expect(texts(log.query({ start: timestamp, exactStart: true }))).toEqual([
 				'a1',
 				'a2',
@@ -204,7 +204,6 @@ describe('Transaction log positions', () => {
 		dbRunner(rotating, ({ db }) => {
 			const log = db.useLog('foo');
 			const base = Date.now() - 3_600_000;
-			// as a replication receiver writes them: each transaction adopts its origin timestamp
 			const replicate = (text: string, offset: number) =>
 				db.transactionSync((txn) => {
 					txn.setTimestamp(base + offset);
@@ -247,6 +246,35 @@ describe('Transaction log positions', () => {
 				);
 				expect(texts(iterator)).toEqual(survivors.map((entry) => entry.text));
 			}
+		}));
+
+	it('reports a gap for a missing start segment before its successor can be mapped', () =>
+		dbRunner(rotating, ({ db, dbPath }) => {
+			let log = db.useLog('foo');
+			const all = fillSegments(db, log);
+			const position = all.find((entry) => entry.nextPosition.sequence === 2)!.nextPosition;
+			const survivors = all.filter((entry) => entry.nextPosition.sequence >= 3);
+			db.close();
+			unlinkSync(join(dbPath, 'transaction_logs', 'foo', '2.txnlog'));
+			db.open();
+			log = db.useLog('foo');
+			const original = log._getMemoryMapOfFile;
+			const map = vi
+				.spyOn(log, '_getMemoryMapOfFile')
+				.mockImplementation((sequence) =>
+					sequence === 3 ? undefined : original.call(log, sequence)
+				);
+			let iterator!: TransactionLogIterator;
+			try {
+				iterator = log.query({ startPosition: position });
+				expect(() => iterator.next()).toThrow(
+					expect.objectContaining({ name: 'TransactionLogGapError', resumeLogId: 3 })
+				);
+				expect(iterator.next().done).toBe(true);
+			} finally {
+				map.mockRestore();
+			}
+			expect(texts(iterator)).toEqual(survivors.map((entry) => entry.text));
 		}));
 
 	it.skipIf(process.platform === 'win32')(
@@ -316,6 +344,14 @@ describe('Transaction log positions', () => {
 				// nothing was ever written past the watermark's segment
 				{ sequence: committed.sequence + 1, offset: FILE_HEADER + ENTRY_HEADER + 1 },
 				{ sequence: 1000, offset: 0 },
+			]) {
+				expect(() => log.query({ startPosition: bad }), JSON.stringify(bad)).toThrow(RangeError);
+			}
+			// a segment past the one the writer is on
+			const head = log.getStats().currentSequenceNumber;
+			for (const bad of [
+				{ sequence: head + 1, offset: 0 },
+				{ sequence: head + 2, offset: 0 },
 			]) {
 				expect(() => log.query({ startPosition: bad }), JSON.stringify(bad)).toThrow(RangeError);
 			}
@@ -428,16 +464,17 @@ describe('Transaction log positions', () => {
 				await gate;
 				if (!commit) throw new Error('give up');
 			});
-			await firstStaged;
+			const settled = transaction.then(
+				() => new Error('the transaction committed without retrying'),
+				(error) => error
+			);
+			const staging = await Promise.race([firstStaged.then(() => 'staged'), settled]);
+			if (staging !== 'staged') throw staging;
 			await db.transaction(async (txn) => {
 				log.addEntry(Buffer.from('before'), txn.id);
 				await txn.put('k', 'conflict');
 			});
 			competed();
-			const settled = transaction.then(
-				() => new Error('the transaction committed without retrying'),
-				(error) => error
-			);
 			const first = await Promise.race([retrying, settled]);
 			if (first !== 'retrying') throw first;
 			const uncommitted = Array.from(log.query({ start: 0, readUncommitted: true }));
