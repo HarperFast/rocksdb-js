@@ -37,7 +37,6 @@ function fromPosition(log: TransactionLog, startPosition: TransactionLogPosition
 	return texts(log.query({ startPosition }));
 }
 
-/** Drains `iterator`, recording its position after each entry it returns. */
 function withPositions(iterator: TransactionLogIterator) {
 	const read: { text: string; timestamp: number; position: TransactionLogPosition }[] = [];
 	for (const entry of iterator) {

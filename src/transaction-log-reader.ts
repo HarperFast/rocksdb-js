@@ -571,7 +571,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					}
 				}
 			} else {
-				// whatever the segment held past the start is ours to read, so losing it is a gap
 				gapFloor = logId - 1;
 				if (this.getLogFileSize(logId) > 0) {
 					startProofPending = startOffset > TRANSACTION_LOG_FILE_HEADER_SIZE;
@@ -703,7 +702,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							if (fileSize === 0) {
 								// Probe from below the missing segment without moving its advertised cursor.
 								startMissing = true;
-								startProofPending = false;
 							}
 						}
 						startUnmapped = false;
@@ -765,7 +763,6 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							if (!nextLogBuffer && startMissing && startSequence !== 0) {
 								// A purged start position whose successor is not readable yet: the loss is known
 								// now, so report it and wait at the successor instead of reading as caught up.
-								// the first successor with entries, past registered ones that are gone or empty
 								let resumeLogId = transactionLog._nextLogId(logBuffer!.logId);
 								let empty = 0;
 								while (resumeLogId !== 0 && resumeLogId < latestLogId) {
@@ -784,6 +781,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 								size = 0;
 								gapFloor = resumeLogId - 1;
 								startMissing = false;
+								startProofPending = false;
 								startUnmapped = true;
 								needsCursorCheck = true;
 								throw new TransactionLogGapError(
@@ -794,6 +792,7 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 							}
 							if (nextLogBuffer) {
 								startMissing = false;
+								startProofPending = false;
 								const unavailable = unavailableLogCount;
 								dataView = nextLogBuffer.dataView;
 								logBuffer = nextLogBuffer;
@@ -948,16 +947,13 @@ Object.defineProperty(TransactionLog.prototype, 'query', {
 					const entryStart = position;
 					position += length;
 					if (matchesRange) {
+						// fits in the same block, just subarray the data out
+						const data = logBuffer!.subarray(entryStart, position);
 						returnedLogId = logBuffer!.logId;
 						returnedPosition = position;
-						// fits in the same block, just subarray the data out
 						return {
 							done: false,
-							value: {
-								timestamp,
-								endTxn: previousEndedTransaction,
-								data: logBuffer!.subarray(entryStart, position),
-							},
+							value: { timestamp, endTxn: previousEndedTransaction, data },
 						};
 					}
 					if (position >= scanEnd) {
