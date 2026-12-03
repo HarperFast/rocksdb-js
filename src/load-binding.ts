@@ -1338,10 +1338,10 @@ export const isTransactionCommitAdmissionDelayedForTesting: () => boolean =
  * `1` while constructing the async state, `2` in the worker's execute, `3` in the completion, `4` in
  * the registry purge's close-claim allocation, `5` as a registered async commit is dispatched,
  * `6` in a `withLock()` completion with its pin held, `7` before retry context allocation, `8` after
- * retry TSFN creation.
+ * retry TSFN creation, `9` before a retried commit begins its replacement RocksDB transaction.
  */
 export const forceAsyncExceptionForTesting: (
-	stage: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8,
+	stage: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9,
 	count: number
 ) => void = binding.forceAsyncExceptionForTesting;
 

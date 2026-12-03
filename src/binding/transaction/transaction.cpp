@@ -820,7 +820,16 @@ static void executeCommitWork(TransactionCommitState* state) {
 			// reads are re-taken on the new snapshot (db.transaction()'s retry loop does this).
 			// The caller re-runs the body through this handle, so one still closed ends the commit.
 			if (txnHandle->dbHandle && !txnHandle->dbHandle->isCancelled()) {
-				txnHandle->resetTransaction(descriptor);
+				// A throw must not leave this execute: on a commit thread or libuv worker it terminates the
+				// process. resetTransaction() keeps the old transaction when it throws.
+				try {
+					txnHandle->resetTransaction(descriptor);
+				} catch (const std::bad_alloc&) {
+					state->status = rocksdb::Status::MemoryLimit();
+					state->errorCode = OUT_OF_MEMORY_CODE;
+				} catch (...) {
+					state->status = rocksdb::Status::Aborted();
+				}
 			} else {
 				state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");
 			}
