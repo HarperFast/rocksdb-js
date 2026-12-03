@@ -257,6 +257,8 @@ export type StatsAllExtras = {
 	'rocksdb.remote.compact.read.bytes': number;
 	'rocksdb.remote.compact.write.bytes': number;
 	'rocksdb.remote.compact.resumed.bytes': number;
+	'rocksdb.remote.compact.input.blob.file.count': number;
+	'rocksdb.remote.compact.blob.result.declined.count': number;
 	'rocksdb.hot.file.read.bytes': number;
 	'rocksdb.warm.file.read.bytes': number;
 	'rocksdb.cool.file.read.bytes': number;
