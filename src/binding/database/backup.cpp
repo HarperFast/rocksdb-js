@@ -294,6 +294,13 @@ static rocksdb::Status runCreateBackup(AsyncBackupState* state) {
 	rocksdb::BackupEngine* rawEngine = nullptr;
 	rocksdb::Status status = rocksdb::BackupEngine::Open(state->engineOptions, rocksdb::Env::Default(), &rawEngine);
 	std::unique_ptr<rocksdb::BackupEngine> engine(rawEngine);
+	auto cancelled = [state]() { return state->handle && state->handle->isCancelled(); };
+	std::vector<CapturedTransactionLogStore> captured;
+	if (status.ok() && state->backupTransactionLogs) {
+		status = captureTransactionLogStores(
+			state->descriptor.get(), state->createOptions.flush_before_backup, cancelled, captured
+		);
+	}
 	if (status.ok()) {
 		status = engine->CreateNewBackupWithMetadata(
 			state->createOptions,
@@ -315,8 +322,9 @@ static rocksdb::Status runCreateBackup(AsyncBackupState* state) {
 			try {
 				std::filesystem::path logsDir =
 					std::filesystem::path(backupDir) / "transaction_logs" / std::to_string(state->backupId);
-				status = backupTransactionLogsToDir(state->descriptor.get(), logsDir, state->engineOptions.sync,
-					[state]() { return state->handle && state->handle->isCancelled(); });
+				status = backupTransactionLogsToDir(
+					state->descriptor.get(), logsDir, state->engineOptions.sync, cancelled, &captured
+				);
 			} catch (...) {
 				engine->DeleteBackup(state->backupId).PermitUncheckedError();
 				throw;

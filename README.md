@@ -3186,9 +3186,17 @@ const id = await db.backup('/path/to/backups', { metadata: 'nightly-2026-06-04' 
 When `transactionLogs` is enabled, the log snapshot is staged and atomically renamed into
 `<backupDir>/transaction_logs/<backupId>/` only after every file has been copied (and fsynced, per
 `sync`), so a crash mid-backup can never leave a partial log snapshot for a listed backup id — a
-backup either has its complete snapshot or none. The snapshot is captured just after the RocksDB
-engine snapshot, so restored logs may run slightly ahead of the restored key-value data (never
-behind it), which is safe for redo-style logs replayed against the restored data.
+backup either has its complete snapshot or none. For both backup overloads, each log's replay
+position (`txn.state`) is captured before the table files are listed, so it never skips a write the
+files lack; it may lag them, and a restore then replays writes they already hold, as recovery after
+a crash does. Later log entries are copied too.
+
+Take the backup on the primary. For a directory backup, you can instead stop the writer (including
+pending flushes and close), then open a fresh read-only view and keep the writer stopped until the
+backup finishes. An existing read-only or secondary view may still be stale after the writer stops
+and must not be paired with its newer shared `txn.state`. See
+[transaction log snapshots](docs/backups.md#transaction-log-snapshots) for shared replay and
+retention guidance.
 
 `checkDiskSpace` (on by default) rejects with an I/O error — its message reports the available and
 required bytes — before any files are copied, so a full destination fails fast instead of partway
@@ -3221,10 +3229,17 @@ await db.backup(Writable.toWeb(createWriteStream('/path/to/backup.tar.gz')), { g
 
 `BackupStreamOptions`:
 
-| Option              | Type      | Default                | Description                                                         |
-| ------------------- | --------- | ---------------------- | ------------------------------------------------------------------- |
-| `flushBeforeBackup` | `boolean` | `true` if WAL disabled | Flush the memtable before streaming.                                |
-| `gzip`              | `boolean` | `false`                | Gzip-compress the archive, producing a `.tar.gz` instead of `.tar`. |
+| Option              | Type      | Default                | Description                                                             |
+| ------------------- | --------- | ---------------------- | ----------------------------------------------------------------------- |
+| `flushBeforeBackup` | `boolean` | `true` if WAL disabled | Flush the memtable before streaming.                                    |
+| `gzip`              | `boolean` | `false`                | Gzip-compress the archive, producing a `.tar.gz` instead of `.tar`.     |
+| `transactionLogs`   | `boolean` | `false`                | Include the transaction log stores and their captured replay positions. |
+
+With `transactionLogs: true`, the archive includes `transaction_logs/<store>/` after the database
+files. Both overloads follow the shared [transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots)
+for replay positions. Take a stream backup on the primary: a read-only view cannot stream one
+([#1187](https://github.com/HarperFast/rocksdb-js/issues/1187)).
+Log retention stays pinned while the stream holds its snapshot, so a slow consumer delays log purges.
 
 Stream backups are always full snapshots (no incremental sharing), have no `backups.*` management
 API, and **cannot be resumed** — a failed transfer must be restarted from the beginning. See

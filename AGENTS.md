@@ -1837,6 +1837,17 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     non-participating writer may exist. See
     [participation](src/binding/core/DESIGN.md#participation-is-per-column-family).
 
+40. **A backup's `txn.state` is never ahead of its table files**: a backup that copies transaction
+    logs pins each store's retention and reads its `txn.state` before it lists the files, then copies
+    that captured value. A position read after the listing can skip writes the files lack; one read
+    before only replays writes they hold, which replay already tolerates after a crash. When the
+    listing would flush, the backup flushes and records that flush's position first, so a quiet
+    database's position matches its files. A store registered after the capture is copied without a
+    `txn.state`. A read-only or secondary view can remain stale after the writer stops while
+    `txn.state` has advanced: back up on the primary, or stop the writer including flushes and close,
+    then open a fresh read-only view and keep the writer stopped throughout the backup. See
+    [backup replay position](src/binding/database/DESIGN.md#backup-replay-position).
+
 ## Debugging native heap corruption
 
 AddressSanitizer is the first choice (`ROCKSDB_ASAN=1 node-gyp rebuild` toggles `-fsanitize=address`
