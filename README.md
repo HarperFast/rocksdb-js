@@ -2748,12 +2748,14 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
       that was never written. A sequence more than one past the newest segment with entries is
       rejected too; one past it is where the next segment will start, so the query waits there
-      until the writer reaches it. After a restart that found the segment of
-      `getStats().lastFlushedPosition` removed and a later segment with no complete transaction, a
-      position past the header of the removed segment, `getStats().lastCommittedPosition`
-      included, is rejected with a `RangeError` instead of a gap until the next commit moves the
-      watermark (a position at its header waits, then reports the gap). Re-anchor on that
-      `RangeError` as on `TransactionLogGapError`.
+      until the writer reaches it. While the committed watermark still names a segment that was
+      removed, a position past that segment's header is rejected with a `RangeError` instead of a
+      gap (a position at its header waits, then reports the gap). That happens after a restart
+      that found the segment of `getStats().lastFlushedPosition` removed and no later segment
+      holding a complete transaction, until the next commit (`getStats().lastCommittedPosition`
+      itself is then such a position), and while a transaction logged before a purge is still
+      uncommitted. Re-anchor on a `RangeError` from a position this log returned as on
+      `TransactionLogGapError`.
     - A position a `readUncommitted` query returned inside a transaction that is later aborted
       reads the rest of that transaction as committed: the abort mark is on the transaction's first
       entry, which a start inside it does not read. Positions from committed reads never fall
