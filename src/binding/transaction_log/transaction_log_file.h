@@ -267,12 +267,6 @@ struct TransactionLogFile final {
 	std::atomic<uint32_t> lastCompleteTransactionEnd = 0;
 
 	/**
-	 * The same scan's `validEnd`: where contiguous valid framing from the header ends. Unlike
-	 * `lastCompleteTransactionEnd` it never moves past a framing break.
-	 */
-	std::atomic<uint32_t> lastValidEnd = 0;
-
-	/**
 	 * The time of the last write to this file, kept in-memory to avoid a
 	 * stat() syscall on every commit for the maxAgeThreshold check and on
 	 * every stats poll for the retention gauges. Seeded to "now" at

@@ -528,13 +528,6 @@ const stats: TransactionLogStats = log.getStats();
   It is not `null` once the log has a store; the type keeps `null` for compatibility.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
-- `openedPosition: object` The end of the last complete transaction this open's crash recovery
-  found on disk, stopping at the first damaged entry, or `{ sequence: 0, offset: 0 }` when it
-  proved nothing (always when a read-only or secondary open loads the log itself): a conservative lower bound of what an
-  earlier process wrote that this one can still read. It does not move as commits land; it is captured again only when every handle on the
-  database has closed and it is opened again. See `startPosition` in the README for how to use it.
-  - `sequence: number` The log file sequence number.
-  - `offset: number` The byte offset within that file.
 - `purge: object`
   - `oldestFileAgeMs: number` Age in milliseconds of the oldest file on disk.
   - `purgeableFiles: number` Number of files past the retention threshold that lie entirely at or

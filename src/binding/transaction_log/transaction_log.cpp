@@ -692,7 +692,6 @@ napi_value TransactionLog::GetStats(napi_env env, napi_callback_info info) {
 	// positions
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "nextLogPosition", buildPositionObject(env, s.nextLogPosition)));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastFlushedPosition", buildPositionObject(env, s.lastFlushedPosition)));
-	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "openedPosition", buildPositionObject(env, s.openedPosition)));
 	if (s.hasLastCommittedPosition) {
 		NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastCommittedPosition", buildPositionObject(env, s.lastCommittedPosition)));
 	} else {

@@ -448,7 +448,6 @@ uint32_t TransactionLogFile::scanForLastCompleteTransactionEnd() {
 		throw DBException(std::string(error.what()) + ": " + this->path.string());
 	}
 	this->lastCompleteTransactionEnd.store(scan.lastCompleteTransactionEnd, std::memory_order_relaxed);
-	this->lastValidEnd.store(scan.validEnd, std::memory_order_relaxed);
 	return scan.lastCompleteTransactionEnd;
 }
 
@@ -520,7 +519,6 @@ void TransactionLogFile::recoverTail(uint32_t protectedPosition) {
 	// Publish the complete-transaction boundary from this same scan so the store can
 	// seed its committed watermark without re-reading the file.
 	this->lastCompleteTransactionEnd.store(scan.lastCompleteTransactionEnd, std::memory_order_relaxed);
-	this->lastValidEnd.store(scan.validEnd, std::memory_order_relaxed);
 	switch (scan.kind) {
 		case RecoveryScan::Kind::Clean:
 #ifdef PLATFORM_POSIX

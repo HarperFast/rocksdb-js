@@ -58,6 +58,59 @@ function fillSegments(db: RocksDatabase, log: TransactionLog, transactions = 30)
 	return all;
 }
 
+// Attempt 1 logs its entries and loses a commit conflict to a transaction that logs `competitor`
+// (when given); the retry holds the transaction open with its batch logged but neither committed nor
+// marked aborted until `release()`.
+async function pinned(
+	db: RocksDatabase,
+	log: TransactionLog,
+	commit: boolean,
+	competitor: string | null = 'before'
+) {
+	RocksDatabase.config({ transactionLogAbortMarkers: true });
+	let release!: () => void;
+	const gate = new Promise<void>((resolve) => (release = resolve));
+	let staged!: () => void;
+	const firstStaged = new Promise<void>((resolve) => (staged = resolve));
+	let competed!: () => void;
+	const competitorCommitted = new Promise<void>((resolve) => (competed = resolve));
+	let retried!: () => void;
+	const retrying = new Promise<string>((resolve) => (retried = () => resolve('retrying')));
+	const transaction = db.transaction(async (txn, attempt) => {
+		if (attempt === 1) {
+			log.addEntry(Buffer.from('pinned-1'), txn.id);
+			log.addEntry(Buffer.from('pinned-2'), txn.id);
+			await txn.put('k', 'pinned');
+			staged();
+			await competitorCommitted;
+			return;
+		}
+		expect(txn.logWritten()).toBe(true);
+		retried();
+		await gate;
+		if (!commit) throw new Error('give up');
+	});
+	const settled = transaction.then(
+		() => new Error('the transaction committed without retrying'),
+		(error) => error
+	);
+	const staging = await Promise.race([firstStaged.then(() => 'staged'), settled]);
+	if (staging !== 'staged') throw staging;
+	await db.transaction(async (txn) => {
+		if (competitor) log.addEntry(Buffer.from(competitor), txn.id);
+		await txn.put('k', 'conflict');
+	});
+	competed();
+	const first = await Promise.race([retrying, settled]);
+	if (first !== 'retrying') throw first;
+	const uncommitted = withPositions(log.query({ start: 0, readUncommitted: true }));
+	return {
+		transaction,
+		release,
+		positionAfter: (text: string) => uncommitted.find((entry) => entry.text === text)!.position,
+	};
+}
+
 describe('Transaction log positions', () => {
 	afterEach(() => {
 		RocksDatabase.config({ transactionLogAbortMarkers: false });
@@ -283,31 +336,6 @@ describe('Transaction log positions', () => {
 			expect(fromPosition(log, tail)).toEqual(['oldest'.padEnd(10, '.')]);
 		}));
 
-	it('reports where the committed log ended when it was opened, and keeps it as commits land', () =>
-		dbRunner(rotating, ({ db }) => {
-			let log = db.useLog('foo');
-			const fresh = log.getStats();
-			expect(fresh.openedPosition).toEqual({ sequence: 1, offset: FILE_HEADER });
-			expect(fresh.openedPosition).toEqual(fresh.lastCommittedPosition);
-			add(db, log, 'a');
-			expect(log.getStats().openedPosition).toEqual(fresh.openedPosition);
-
-			fillSegments(db, log);
-			const beforeClose = log.getStats().lastCommittedPosition!;
-			expect(beforeClose.sequence).toBeGreaterThan(1);
-			db.close();
-			db.open();
-			log = db.useLog('foo');
-			const reopened = log.getStats();
-			expect(reopened.openedPosition).toEqual(beforeClose);
-			expect(reopened.openedPosition).toEqual(reopened.lastCommittedPosition);
-			add(db, log, 'after-reopen');
-			const later = log.getStats();
-			expect(later.openedPosition).toEqual(beforeClose);
-			expect(later.lastCommittedPosition).not.toEqual(beforeClose);
-			expect(fromPosition(log, later.openedPosition)).toEqual(['after-reopen']);
-		}));
-
 	it.skipIf(process.platform === 'win32').each([false, true])(
 		'starts the watermark at the bytes the flushed segment has when the flushed state is past them (later segment: %s)',
 		(laterSegment) =>
@@ -333,76 +361,57 @@ describe('Transaction log positions', () => {
 				}
 				db.open();
 				log = db.useLog('foo');
-				const { openedPosition, lastCommittedPosition, lastFlushedPosition } = log.getStats();
+				const { lastCommittedPosition, lastFlushedPosition } = log.getStats();
 				expect(lastFlushedPosition).toEqual(end);
-				expect(openedPosition).toEqual(cut);
 				expect(lastCommittedPosition).toEqual(cut);
 				add(db, log, 'after');
-				expect(fromPosition(log, openedPosition)).toEqual(['after']);
+				expect(fromPosition(log, lastCommittedPosition!)).toEqual(['after']);
 			})
 	);
 
-	describe('opened position after damage', () => {
-		const frame = (i: number) => FILE_HEADER + i * (ENTRY_HEADER + 2);
-
-		async function damagedReopen(
-			db: RocksDatabase,
-			dbPath: string,
-			damage: (path: string) => void
-		) {
-			const log = db.useLog('foo');
-			for (let i = 0; i < 20; i++) add(db, log, `${i}`.padStart(2, '0'));
-			const committed = log.getStats().lastCommittedPosition;
-			db.flushSync();
-			await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(committed), {
-				timeout: 5000,
-			});
-			db.close();
-			damage(join(dbPath, 'transaction_logs', 'foo', '1.txnlog'));
-			db.open();
-			return db.useLog('foo').getStats().openedPosition;
-		}
-
-		it.skipIf(process.platform === 'win32')(
-			'stops at a torn tail that recovery keeps below the flushed position',
-			() =>
-				dbRunner(async ({ db, dbPath }) => {
-					const opened = await damagedReopen(db, dbPath, (path) =>
-						truncateSync(path, frame(12) + 5)
-					);
-					expect(opened).toEqual({ sequence: 1, offset: frame(12) });
-				})
-		);
-
-		it.skipIf(process.platform === 'win32')(
-			'stops at a framing break that the committed watermark resyncs past',
-			() =>
-				dbRunner(async ({ db, dbPath }) => {
-					const opened = await damagedReopen(db, dbPath, (path) => {
-						const bytes = readFileSync(path);
-						bytes.writeUInt32BE(0xffff, frame(5) + 8);
-						writeFileSync(path, bytes);
-					});
-					expect(opened).toEqual({ sequence: 1, offset: frame(5) });
-				})
-		);
-
-		it('reports no proof on a read-only open', () =>
-			dbRunner(({ db, dbPath }) => {
-				const log = db.useLog('foo');
-				add(db, log, 'a');
+	it.skipIf(process.platform === 'win32')(
+		'hides a transaction still committing after a restart lost bytes the flushed state covers',
+		() =>
+			dbRunner(async ({ db, dbPath }) => {
+				let log = db.useLog('foo');
+				for (let i = 0; i < 5; i++) add(db, log, `t${i}`);
+				const end = log.getStats().lastCommittedPosition;
+				db.flushSync();
+				await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(end), {
+					timeout: 5000,
+				});
 				db.close();
-				const readOnly = RocksDatabase.open(dbPath, { readOnly: true });
-				try {
-					expect(readOnly.useLog('foo').getStats().openedPosition).toEqual({
-						sequence: 0,
-						offset: 0,
-					});
-				} finally {
-					readOnly.close();
-				}
-			}));
-	});
+				// a power loss that kept txn.state but not the last two transactions' bytes
+				truncateSync(
+					join(dbPath, 'transaction_logs', 'foo', '1.txnlog'),
+					FILE_HEADER + 3 * (ENTRY_HEADER + 2)
+				);
+				db.open();
+				log = db.useLog('foo');
+				// its batch lands on the lost offsets, below the flushed position
+				const { transaction, release } = await pinned(db, log, true, null);
+				expect(texts(log.query({ start: 0 }))).toEqual(['t0', 't1', 't2']);
+				release();
+				await transaction;
+				expect(texts(log.query({ start: 0 }))).toEqual(['t0', 't1', 't2', 'pinned-1', 'pinned-2']);
+			})
+	);
+
+	it('waits at one past the newest segment, then reads the entries written there', () =>
+		dbRunner(rotating, ({ db }) => {
+			const log = db.useLog('foo');
+			fillSegments(db, log);
+			const next = log.getStats().currentSequenceNumber + 1;
+			const iterator = log.query({ startPosition: { sequence: next, offset: 0 } });
+			expect(iterator.next().done).toBe(true);
+			for (let i = 0; i < 20; i++) add(db, log, `w${i}`.padEnd(10, '.'));
+			expect(log.getStats().currentSequenceNumber).toBeGreaterThan(next);
+			const fromNext = withPositions(log.query({ start: 0 }))
+				.filter((entry) => entry.position.sequence >= next)
+				.map((entry) => entry.text);
+			expect(fromNext.length).toBeGreaterThan(0);
+			expect(texts(iterator)).toEqual(fromNext);
+		}));
 
 	it('reports a gap for a position in a missing segment, then continues at the survivor', () =>
 		dbRunner(rotating, ({ db, dbPath }) => {
@@ -662,60 +671,11 @@ describe('Transaction log positions', () => {
 		}));
 
 	describe('starting inside a transaction that is not resolved yet', () => {
-		// Attempt 1 logs both entries and loses a commit conflict; the retry holds the transaction
-		// open with its batch logged but neither committed nor marked aborted.
-		async function pinned(db: RocksDatabase, log: TransactionLog, commit: boolean) {
-			RocksDatabase.config({ transactionLogAbortMarkers: true });
-			let release!: () => void;
-			const gate = new Promise<void>((resolve) => (release = resolve));
-			let staged!: () => void;
-			const firstStaged = new Promise<void>((resolve) => (staged = resolve));
-			let competed!: () => void;
-			const competitorCommitted = new Promise<void>((resolve) => (competed = resolve));
-			let retried!: () => void;
-			const retrying = new Promise<string>((resolve) => (retried = () => resolve('retrying')));
-			const transaction = db.transaction(async (txn, attempt) => {
-				if (attempt === 1) {
-					log.addEntry(Buffer.from('pinned-1'), txn.id);
-					log.addEntry(Buffer.from('pinned-2'), txn.id);
-					await txn.put('k', 'pinned');
-					staged();
-					await competitorCommitted;
-					return;
-				}
-				expect(txn.logWritten()).toBe(true);
-				retried();
-				await gate;
-				if (!commit) throw new Error('give up');
-			});
-			const settled = transaction.then(
-				() => new Error('the transaction committed without retrying'),
-				(error) => error
-			);
-			const staging = await Promise.race([firstStaged.then(() => 'staged'), settled]);
-			if (staging !== 'staged') throw staging;
-			await db.transaction(async (txn) => {
-				log.addEntry(Buffer.from('before'), txn.id);
-				await txn.put('k', 'conflict');
-			});
-			competed();
-			const first = await Promise.race([retrying, settled]);
-			if (first !== 'retrying') throw first;
-			const uncommitted = withPositions(log.query({ start: 0, readUncommitted: true }));
-			const positionAfter = (text: string) =>
-				uncommitted.find((entry) => entry.text === text)!.position;
-			return {
-				transaction,
-				release,
-				before: positionAfter('before'),
-				inside: positionAfter('pinned-1'),
-			};
-		}
-
 		it('skips a batch marked aborted from a start before it', () =>
 			dbRunner(async ({ db }) => {
 				const log = db.useLog('foo');
-				const { transaction, release, before } = await pinned(db, log, false);
+				const { transaction, release, positionAfter } = await pinned(db, log, false);
+				const before = positionAfter('before');
 				release();
 				await expect(transaction).rejects.toThrow('give up');
 				add(db, log, 'after');
@@ -726,7 +686,8 @@ describe('Transaction log positions', () => {
 		it('waits at a start inside the batch until it commits, then reads the rest of it', () =>
 			dbRunner(async ({ db }) => {
 				const log = db.useLog('foo');
-				const { transaction, release, inside } = await pinned(db, log, true);
+				const { transaction, release, positionAfter } = await pinned(db, log, true);
+				const inside = positionAfter('pinned-1');
 				const iterator = log.query({ startPosition: inside });
 				expect(texts(log.query({ startPosition: inside, readUncommitted: true }))).toEqual([
 					'pinned-2',
@@ -745,7 +706,8 @@ describe('Transaction log positions', () => {
 		it('reads the rest of an aborted batch from an uncommitted position inside it', () =>
 			dbRunner(async ({ db }) => {
 				const log = db.useLog('foo');
-				const { transaction, release, inside } = await pinned(db, log, false);
+				const { transaction, release, positionAfter } = await pinned(db, log, false);
+				const inside = positionAfter('pinned-1');
 				release();
 				await expect(transaction).rejects.toThrow('give up');
 				add(db, log, 'after');

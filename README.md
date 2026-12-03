@@ -2745,7 +2745,8 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       header size, past the end of a segment that is no longer written to (from the first
       `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
       that was never written. A sequence more than one past the newest segment with entries is
-      rejected too; one past it is where the next segment will start, so the query waits there.
+      rejected too; one past it is where the next segment will start, so the query waits there
+      until the writer reaches it.
     - A position a `readUncommitted` query returned inside a transaction that is later aborted
       reads the rest of that transaction as committed: the abort mark is on the transaction's first
       entry, which a start inside it does not read. Positions from committed reads never fall
@@ -2754,26 +2755,8 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       synced to disk only before the database flushes, not at each commit. After an OS crash or
       power loss, the entries after the last sync may be gone, and new entries are written over
       the same offsets, so a resume from a position past that point gives undefined results. A
-      process crash that the OS survives loses nothing. To detect the case, save an id for the
-      process with each position. On resume, a position saved by an earlier process that is after
-      `getStats().openedPosition` cannot be confirmed to name entries that survived: treat it like
-      a purged position and re-anchor from your own checkpoint. A position at or before it, or
-      saved by this process, is used as is. `openedPosition` is the end of the last complete
-      transaction that this process's recovery found on disk when it opened the log, stopping at
-      the first damaged entry, or `{ sequence: 0, offset: 0 }` when it proved nothing (always when
-      a read-only or secondary open loads the log itself). It never comes from the flushed state, which can name
-      entries a power loss took. It is a conservative lower bound: a position that survived can
-      still compare after it and is then treated as lost too.
-      - It proves only the segment it names. A position in an older segment compares before it,
-        and if that segment lost its end, a position past what remains is rejected with a
-        `RangeError` (from `query()`, or the first `next()` when the segment cannot be mapped
-        then). Re-anchor on that `RangeError` as on `TransactionLogGapError`. A hole inside an
-        older segment whose length survived is not detected: the reader stops at a zeroed entry
-        or reads the damaged one.
-      - The check holds against the first process that opens the log after the one that saved
-        the position. A position left unchecked through that process can pass a later process's
-        check and land inside an entry the intervening process wrote, after one crash and one
-        later restart. Check saved positions in every process that opens the log.
+      process crash that the OS survives loses nothing. A caller that keeps positions across a
+      restart must verify the entry it reads there (for example by its timestamp).
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
       segment the next commit will be written to. A log handle

@@ -186,9 +186,10 @@ export type TransactionLogQueryOptions = {
 	 * position this log returned: the offset is not checked to be an entry boundary, and any other
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
 	 * reader stuck reporting done). A position past `getStats().lastFlushedPosition` is not
-	 * crash-durable: compare one saved by an earlier process with `getStats().openedPosition`. A
-	 * position a `readUncommitted` read returned inside a transaction that is later aborted reads
-	 * the rest of that transaction as committed.
+	 * crash-durable, so a caller that keeps positions across a restart must verify the entry it
+	 * reads there (for example by its timestamp). A position a `readUncommitted` read returned
+	 * inside a transaction that is later aborted reads the rest of that transaction as committed.
+	 * One sequence past the newest segment, offset 0, waits for the writer to reach it.
 	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError.
 	 */
 	startPosition?: TransactionLogPosition;
@@ -249,13 +250,6 @@ export type TransactionLogStats = {
 	nextLogPosition: TransactionLogPosition;
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
-	/**
-	 * The end of the last complete transaction this open's crash recovery found on disk, up to the
-	 * first damaged entry, or `{ sequence: 0, offset: 0 }` when it proved nothing (always when a
-	 * read-only or secondary open loads the log itself). Fixed until every handle on the database closes. A conservative
-	 * lower bound: this process cannot confirm a position an earlier process saved that is after it.
-	 */
-	openedPosition: TransactionLogPosition;
 	purge: {
 		oldestFileAgeMs: number;
 		purgeableFiles: number;

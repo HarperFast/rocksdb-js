@@ -572,10 +572,6 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 	if (createdDirectory) {
 		txnLogStore->initializeNewPurgeRecord();
 	}
-	if (createdDirectory) {
-		txnLogStore->openedPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE,
-			txnLogStore->currentSequenceNumber.load(std::memory_order_relaxed) };
-	}
 
 	// Use insert_or_assign to replace any closing store with the same name
 	entry->stores.insert_or_assign(txnLogStore->name, txnLogStore);

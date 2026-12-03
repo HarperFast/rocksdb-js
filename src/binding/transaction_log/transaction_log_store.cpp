@@ -907,7 +907,6 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
 	}
-	out.openedPosition = this->openedPosition;
 
 	const bool retentionEnabled = this->retentionMs.count() > 0;
 
@@ -2542,9 +2541,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	LogPosition recoveredPosition = { 0, 0 };
 	// The bytes the flushed segment holds. txn.state can name a log-only commit appended after
 	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
-	// while txn.state survives, so the watermark must not be seeded past them.
+	// while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
+	// would show that batch to committed readers before it commits.
 	uint32_t flushedSegmentEnd = UINT32_MAX;
-	LogPosition provedPosition = { 0, 0 };
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {
 		if (it->first > storeCurrentSeq) {
 			continue;
@@ -2574,13 +2573,6 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 				}
 				if (completeEnd > 0) {
 					recoveredPosition = { completeEnd, it->first };
-					// Proof for a consumer's saved position stops at the first framing break, which the
-					// replay watermark resyncs past; see "Positioned starts" in DESIGN.md.
-					if (!readOnly) {
-						provedPosition = { std::min({ completeEnd, logFile->lastValidEnd.load(std::memory_order_relaxed),
-											   logFile->size.load(std::memory_order_relaxed) }),
-							it->first };
-					}
 					break;
 				}
 			}
@@ -2628,9 +2620,6 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 		} catch (...) {
 			DEBUG_LOG("%p TransactionLogStore::load Failed to purge expired files\n", store.get());
 		}
-	}
-	if (store->sequenceFiles.count(provedPosition.logSequenceNumber) != 0) {
-		store->openedPosition = provedPosition;
 	}
 
 	return store;

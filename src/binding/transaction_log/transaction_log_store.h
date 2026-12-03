@@ -136,7 +136,6 @@ struct TransactionLogStoreStats {
 	LogPosition nextLogPosition = { 0, 0 };
 	LogPosition lastCommittedPosition = { 0, 0 };
 	bool hasLastCommittedPosition = false;
-	LogPosition openedPosition = { 0, 0 };
 	LogPosition lastFlushedPosition = { 0, 0 };
 	uint64_t replayGapBytes = 0;
 
@@ -457,12 +456,6 @@ struct TransactionLogStore final {
 	 * to JS through an external buffer with reference counting.
 	 */
 	std::shared_ptr<LogPosition> lastCommittedPosition;
-
-	/**
-	 * The highest position the load's recovery scan proved, within the segment it proved, or { 0, 0 }
-	 * when it proved none; see "Positioned starts" in DESIGN.md. Fixed for the life of this store.
-	 */
-	LogPosition openedPosition = { 0, 0 };
 
 	/**
 	 * Lifetime counters exposed via `collectStats()`. These are observability-only
