@@ -2626,7 +2626,9 @@ const complete = watermark.known && resumeKey >= watermark.purgedThrough;
 
 Returns an upper bound on every entry key that retention or `db.purgeLogs()` has deleted from this
 log, or reports that no such bound can be given. A reader that needs every entry with a key above
-some position can be served from the log only when that position is at or above `purgedThrough`.
+some position can be served from the log only when that position is at or above `purgedThrough`. A
+reader that resumes from a `startPosition` instead is told by the query: a position in a purged
+segment throws `TransactionLogGapError`.
 
 - `{ known: true, purgedThrough: number }` `purgedThrough` is at or above every key of every file
   deleted from the log, in whatever order the keys were written (0 when nothing was deleted). It is
@@ -2756,7 +2758,8 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       power loss, the entries after the last sync may be gone, and new entries are written over
       the same offsets, so a resume from a position past that point gives undefined results. A
       process crash that the OS survives loses nothing. A caller that keeps positions across a
-      restart must verify the entry it reads there (for example by its timestamp).
+      restart must verify the entry it reads there (for example by its timestamp), and re-anchor
+      when it does not match.
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
       segment the next commit will be written to. A log handle

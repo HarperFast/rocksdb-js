@@ -187,9 +187,10 @@ export type TransactionLogQueryOptions = {
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
 	 * reader stuck reporting done). A position past `getStats().lastFlushedPosition` is not
 	 * crash-durable, so a caller that keeps positions across a restart must verify the entry it
-	 * reads there (for example by its timestamp). A position a `readUncommitted` read returned
-	 * inside a transaction that is later aborted reads the rest of that transaction as committed.
-	 * One sequence past the newest segment, offset 0, waits for the writer to reach it.
+	 * reads there (for example by its timestamp), and re-anchor when it does not match. A position a
+	 * `readUncommitted` read returned inside a transaction that is later aborted reads the rest of
+	 * that transaction as committed. One sequence past the newest segment, offset 0, waits for the
+	 * writer to reach it.
 	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError.
 	 */
 	startPosition?: TransactionLogPosition;
