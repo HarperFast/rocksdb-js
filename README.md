@@ -3191,11 +3191,12 @@ position (`txn.state`) is captured before the table files are listed, so it neve
 files lack; it may lag them, and a restore then replays writes they already hold, as recovery after
 a crash does. Later log entries are copied too.
 
-Take the backup on the primary, or stop the writer (including pending flushes and close), then open
-a fresh read-only view and keep the writer stopped until the backup finishes. An existing read-only
-or secondary view may still be stale after the writer stops and must not be paired with its newer
-shared `txn.state`. See [transaction log snapshots](docs/backups.md#transaction-log-snapshots) for
-shared replay, retry, and retention guidance.
+Take the backup on the primary. For a directory backup, you can instead stop the writer (including
+pending flushes and close), then open a fresh read-only view and keep the writer stopped until the
+backup finishes. An existing read-only or secondary view may still be stale after the writer stops
+and must not be paired with its newer shared `txn.state`. See
+[transaction log snapshots](docs/backups.md#transaction-log-snapshots) for shared replay and
+retention guidance.
 
 `checkDiskSpace` (on by default) rejects with an I/O error — its message reports the available and
 required bytes — before any files are copied, so a full destination fails fast instead of partway

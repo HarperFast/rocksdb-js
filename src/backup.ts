@@ -221,9 +221,10 @@ export interface BackupOptions {
 	 * position. The log files are copied afterwards and may include later
 	 * entries, which the replay applies.
 	 *
-	 * Take the backup on the primary, or stop the writer (including its pending
-	 * flushes and close) and then open a fresh read-only view for the backup.
-	 * Keep the writer stopped until the backup finishes. An existing read-only
+	 * Take the backup on the primary. This directory overload can instead run on
+	 * a fresh read-only view opened after the writer stops (including its pending
+	 * flushes and close); keep the writer stopped until the backup finishes. A
+	 * stream backup must run on the primary. An existing read-only
 	 * or secondary view can remain stale even after the writer stops, while the
 	 * shared `txn.state` has advanced; backing up that view is unsupported.
 	 *
