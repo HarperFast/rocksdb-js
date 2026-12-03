@@ -1309,13 +1309,11 @@ export class RocksDatabase extends DBI<DBITransactional> {
 		const maxRetries = resolveMaxRetries(options?.maxRetries);
 
 		const isRetryable = (err: Error | unknown, attempt: number) => {
-			if (
-				!(
-					err instanceof TransactionRetryableError &&
-					(options?.retryOnBusy ?? (err.hasLog || err.refusedBeforeLog)) &&
-					attempt < maxRetries
-				)
-			) {
+			if (!(
+				err instanceof TransactionRetryableError &&
+				(options?.retryOnBusy ?? (err.hasLog || err.refusedBeforeLog)) &&
+				attempt < maxRetries
+			)) {
 				return false;
 			}
 			const kind = txn.lastConflictKind();
