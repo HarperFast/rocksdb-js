@@ -191,7 +191,8 @@ export type TransactionLogQueryOptions = {
 	 * `readUncommitted` read returned inside a transaction that is later aborted reads the rest of
 	 * that transaction as committed. One sequence past the newest segment, offset 0, waits for the
 	 * writer to reach it.
-	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError.
+	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError (right
+	 * after a restart, sometimes RangeError instead; see the README).
 	 */
 	startPosition?: TransactionLogPosition;
 };

@@ -2749,7 +2749,7 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       that was never written. A sequence more than one past the newest segment with entries is
       rejected too; one past it is where the next segment will start, so the query waits there
       until the writer reaches it. After a restart that found the segment of
-      `getStats().lastFlushedPosition` removed and no complete transaction in a later one, a
+      `getStats().lastFlushedPosition` removed and a later segment with no complete transaction, a
       position past the header of the removed segment, `getStats().lastCommittedPosition`
       included, is rejected with a `RangeError` instead of a gap until the next commit moves the
       watermark (a position at its header waits, then reports the gap). Re-anchor on that

@@ -527,6 +527,8 @@ const stats: TransactionLogStats = log.getStats();
   commits afterwards. On a log nothing has been written to yet, it is the start of its first file.
   It is not `null` once the log has a store; the type keeps `null` for compatibility. After an OS
   crash or damage to the log, the prefix can end inside a transaction or contain a damaged entry.
+  After a restart that found its segment removed by retention, a query from it can throw a
+  `RangeError` until the next commit; see `startPosition` in the README.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
 - `purge: object`
