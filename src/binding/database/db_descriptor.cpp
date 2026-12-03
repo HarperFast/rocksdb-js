@@ -3016,6 +3016,29 @@ std::string DBDescriptor::getLastError() {
 	return this->lastError;
 }
 
+void DBDescriptor::parkFlushForDropLatch(
+	const std::vector<std::shared_ptr<ColumnFamilyDescriptor>>& pinnedColumns,
+	int boundMs
+) {
+	flushDropLatchState().store(FlushDropLatchParked, std::memory_order_release);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
+	const auto anyPhysicallyDropped = [&]() {
+		std::lock_guard<std::mutex> lock(this->columnsMutex);
+		return std::any_of(pinnedColumns.begin(), pinnedColumns.end(), [this](const auto& column) {
+			return column->lifetime.isRetiredOrdered() &&
+				std::find(this->retiring.begin(), this->retiring.end(), column) == this->retiring.end();
+		});
+	};
+	while (!anyPhysicallyDropped()) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			flushDropLatchState().store(FlushDropLatchTimedOut, std::memory_order_release);
+			return;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	flushDropLatchState().store(FlushDropLatchDropped, std::memory_order_release);
+}
+
 rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 	if (this->readOnly) {
 		DEBUG_LOG("%p DBDescriptor::flush Skipping flush for readonly database\n", this);
@@ -3034,18 +3057,36 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 			pinnedColumns.push_back(columnDescriptor);
 		}
 	}
-	std::vector<rocksdb::ColumnFamilyHandle*> columnHandles;
-	columnHandles.reserve(pinnedColumns.size());
-	for (const auto& columnDescriptor : pinnedColumns) {
-		columnHandles.push_back(columnDescriptor->column.get());
+	if (const int latchMs = flushDropLatchMsFlag().exchange(0, std::memory_order_relaxed); latchMs > 0) {
+		this->parkFlushForDropLatch(pinnedColumns, latchMs);
 	}
-	// Perform flush
 	rocksdb::FlushOptions flushOptions;
 	flushOptions.allow_write_stall = allowWriteStall;
-	return this->db->Flush(
-		flushOptions,
-		columnHandles
-	);
+	std::vector<rocksdb::ColumnFamilyHandle*> columnHandles;
+	columnHandles.reserve(pinnedColumns.size());
+	for (;;) {
+		columnHandles.clear();
+		for (const auto& columnDescriptor : pinnedColumns) {
+			columnHandles.push_back(columnDescriptor->column.get());
+		}
+		rocksdb::Status status = this->db->Flush(flushOptions, columnHandles);
+		if (!status.IsColumnFamilyDropped()) {
+			return status;
+		}
+		// An atomic flush of explicit handles fails whole when one of them is
+		// dropped (with allow_write_stall=false, before any memtable is switched).
+		// Every physical drop runs on a generation retired first
+		// (reclaimColumnFamily), so retry without the retired ones; an error no
+		// retired generation explains is surfaced, and each retry drops at least one.
+		const size_t attempted = pinnedColumns.size();
+		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isRetiredOrdered(); });
+		if (pinnedColumns.size() == attempted) {
+			return status;
+		}
+		if (pinnedColumns.empty()) {
+			return rocksdb::Status::OK();
+		}
+	}
 }
 
 void DBDescriptor::recordFlushedLogPosition(rocksdb::SequenceNumber sequence) {

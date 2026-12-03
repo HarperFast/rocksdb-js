@@ -1321,6 +1321,14 @@ export const isTransactionCloseDelayedForTesting: () => boolean =
 export const isTransactionCloseAwaitedByShutdownForTesting: () => boolean =
 	binding.isTransactionCloseAwaitedByShutdownForTesting;
 
+/** Reports whether a flush is parked by `ROCKSDB_JS_FLUSH_DROP_LATCH_MS` after its column snapshot. */
+export const isFlushDropLatchParkedForTesting: () => boolean =
+	binding.isFlushDropLatchParkedForTesting;
+
+/** Reports whether the parked flush was released by a physical drop of a snapshotted family. */
+export const isFlushDropLatchReleasedByDropForTesting: () => boolean =
+	binding.isFlushDropLatchReleasedByDropForTesting;
+
 /** Reports whether a flush callback is delayed after its descriptor lookup. */
 export const isFlushCompletedDelayedForTesting: () => boolean =
 	binding.isFlushCompletedDelayedForTesting;

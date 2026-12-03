@@ -981,6 +981,7 @@ public:
 	 * `src/load-binding.ts` and AGENTS invariant 16.
 	 */
 	rocksdb::Status flush(bool allowWriteStall = false);
+	void parkFlushForDropLatch(const std::vector<std::shared_ptr<ColumnFamilyDescriptor>>& pinnedColumns, int boundMs);
 
 	/**
 	 * After a close-time flush covering every write up to `sequence`, syncs each transaction-log

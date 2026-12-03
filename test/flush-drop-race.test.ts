@@ -1,0 +1,45 @@
+import { runChild } from './lib/child-process.ts';
+import { generateDBPath } from './lib/util.ts';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, it } from 'vitest';
+
+// The latch seam is read once at module load, so each case runs in a child process.
+const fixture = join(__dirname, 'fixtures', 'fork-flush-drop-race.mts');
+const nodeExecutable =
+	process.env.NODE_BINARY ??
+	(process.versions.bun || process.versions.deno
+		? (process.env.npm_node_execpath ?? 'node')
+		: process.execPath);
+
+async function runFixture(mode: string): Promise<void> {
+	const dbPath = generateDBPath();
+	const { code, signal, stdout, stderr, timedOut } = await runChild(
+		nodeExecutable,
+		[fixture, dbPath, mode],
+		{
+			deadlineMs: 10_000,
+			env: { ...process.env, ROCKSDB_JS_FLUSH_DROP_LATCH_MS: '5000' },
+			closeTimeoutMs: 3_000,
+		}
+	);
+	if (timedOut) throw new Error(`${mode} fixture timed out\n${stdout}${stderr}`);
+	if (code !== 0 || signal !== null) {
+		throw new Error(`${mode} fixture failed (code=${code}, signal=${signal})\n${stdout}${stderr}`);
+	}
+	if (!process.env.KEEP_FILES) rmSync(dbPath, { force: true, recursive: true });
+}
+
+describe('Flush racing a column-family drop', () => {
+	it(
+		'flushes the live families when a snapshotted family is dropped (async flush)',
+		() => runFixture('async'),
+		15_000
+	);
+
+	it(
+		'flushes the live families when another env drops a snapshotted family (flushSync)',
+		() => runFixture('sync'),
+		15_000
+	);
+});

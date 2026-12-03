@@ -398,6 +398,12 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   `TransactionLogEventListener::OnFlushCompleted`, after its descriptor lookup, on the RocksDB flush
   thread, so a close can start while a flush's transaction-log position update is still pending.
   Snapshotted in `initializeTestSeams()`
+- `ROCKSDB_JS_FLUSH_DROP_LATCH_MS` - Test-only: upper bound (ms) that the **first**
+  `DBDescriptor::flush()` parks between its column-family snapshot and RocksDB's `Flush()`,
+  returning as soon as a snapshotted family has been physically dropped, so a fixture can land a
+  drop in that window (`test/fixtures/fork-flush-drop-race.mts`). One-shot, observed through the
+  read-only `isFlushDropLatchParkedForTesting()` / `isFlushDropLatchReleasedByDropForTesting()`
+  probes. Snapshotted in `initializeTestSeams()`
 - `ROCKSDB_JS_CLOSE_FAILURE_AFTER_CANCEL` - Test-only: a one-shot close failure (a **flag**) injected
   right after `finishClose()` cancels background work, so the `shutdown()` retry must finish without
   flushing again. Snapshotted in `initializeTestSeams()`
@@ -1403,6 +1409,12 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     cannot hold two families of one name, so it blocks `open()` of the dropped name until every
     worker's JS handle closes or is collected, breaking immediate same-name recreate and making
     correctness depend on GC.
+
+    A flush does not claim either, though RocksDB's atomic flush of explicit handles fails whole
+    with `ColumnFamilyDropped` when one of them is dropped (with `allow_write_stall=false`, before
+    it switches any memtable). A claim would let a flush waiting out a stall hold back reclamation
+    and a same-name recreate indefinitely, so `DBDescriptor::flush()` instead retries without the
+    retired generations and surfaces a `ColumnFamilyDropped` that no retired generation explains.
 
     A staging call reserves its touched-set entry before calling RocksDB so allocation can never
     leave an untracked write in the batch, but removes that new entry again when `Put`/`Delete`
