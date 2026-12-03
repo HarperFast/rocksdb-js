@@ -63,10 +63,10 @@ void TransactionHandle::resetTransaction(DBDescriptor* descriptor) {
 	// its previous, still-valid transaction rather than on a deleted one.
 	rocksdb::WriteOptions writeOptions;
 	writeOptions.disableWAL = this->disableWAL;
-	if (consumeAsyncExceptionForTesting(AsyncExceptionStage::ResetTransaction)) {
+	std::unique_ptr<rocksdb::Transaction> fresh;
+	if (this->txn && consumeAsyncExceptionForTesting(AsyncExceptionStage::ResetTransaction)) {
 		throw std::bad_alloc();
 	}
-	std::unique_ptr<rocksdb::Transaction> fresh;
 	if (descriptor->mode == DBMode::Pessimistic) {
 		auto* tdb = static_cast<rocksdb::TransactionDB*>(descriptor->db.get());
 		rocksdb::TransactionOptions txnOptions;

@@ -649,7 +649,6 @@ enum class AsyncExceptionStage : int {
 	LockComplete = 6,
 	RetryContext = 7,
 	RetryTsfn = 8,
-	// TransactionHandle::resetTransaction() before it begins the replacement transaction.
 	ResetTransaction = 9
 };
 

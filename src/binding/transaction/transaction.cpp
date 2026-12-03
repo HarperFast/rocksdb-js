@@ -821,14 +821,25 @@ static void executeCommitWork(TransactionCommitState* state) {
 			// The caller re-runs the body through this handle, so one still closed ends the commit.
 			if (txnHandle->dbHandle && !txnHandle->dbHandle->isCancelled()) {
 				// A throw must not leave this execute: on a commit thread or libuv worker it terminates the
-				// process. resetTransaction() keeps the old transaction when it throws.
+				// process.
+				bool resetFailed = true;
 				try {
 					txnHandle->resetTransaction(descriptor);
+					resetFailed = false;
 				} catch (const std::bad_alloc&) {
 					state->status = rocksdb::Status::MemoryLimit();
 					state->errorCode = OUT_OF_MEMORY_CODE;
 				} catch (...) {
 					state->status = rocksdb::Status::Aborted();
+				}
+				if (resetFailed) {
+					// The old batch survives the failed reset, but its write intents were released above,
+					// so it must never commit. abandonStagedWrites() sets the flag before anything that
+					// can throw.
+					try {
+						txnHandle->abandonStagedWrites();
+					} catch (...) {
+					}
 				}
 			} else {
 				state->status = rocksdb::Status::Aborted("Database closed during transaction commit operation");

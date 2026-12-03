@@ -180,15 +180,12 @@ describe('Coordinated retry setup exceptions', () => {
 	);
 });
 
-// A retryable commit failure replaces the RocksDB transaction; failing to allocate the replacement
-// must leave the handle on its old transaction and settle the commit, in every commit mode.
 describe('Commit retry reset exceptions', () => {
-	// `inline`: no commit thread starts, so the commit and its reset run on the JS thread.
 	const modes = ['0', '1', '2', 'inline'];
 	it
 		.skipIf(!!process.versions.deno)
 		.each(modes.flatMap((mode) => ['async', 'sync'].map((kind) => ({ mode, kind }))))(
-		'rejects and keeps the transaction usable (kind=$kind, mode=$mode)',
+		'rejects, refuses a recommit and keeps the transaction abortable (kind=$kind, mode=$mode)',
 		{ timeout: 30_000 },
 		async ({ mode, kind }) => {
 			const { code, signal, stdout, stderr, timedOut } = await runChild(
