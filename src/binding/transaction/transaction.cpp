@@ -834,8 +834,7 @@ static void executeCommitWork(TransactionCommitState* state) {
 				}
 				if (resetFailed) {
 					// The old batch survives the failed reset, but its write intents were released above,
-					// so it must never commit. abandonStagedWrites() sets the flag before anything that
-					// can throw.
+					// so it must never commit.
 					try {
 						txnHandle->abandonStagedWrites();
 					} catch (...) {
