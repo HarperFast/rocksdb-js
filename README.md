@@ -3236,7 +3236,8 @@ await db.backup(Writable.toWeb(createWriteStream('/path/to/backup.tar.gz')), { g
 
 With `transactionLogs: true`, the archive includes `transaction_logs/<store>/` after the database
 files. Both overloads follow the shared [transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots)
-for replay positions and backing up from the primary or a fresh read-only view.
+for replay positions. Take a stream backup on the primary: a read-only view cannot stream one
+([#1187](https://github.com/HarperFast/rocksdb-js/issues/1187)).
 Log retention stays pinned while the stream holds its snapshot, so a slow consumer delays log purges.
 
 Stream backups are always full snapshots (no incremental sharing), have no `backups.*` management

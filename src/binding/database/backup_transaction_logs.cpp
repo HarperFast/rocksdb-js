@@ -38,7 +38,9 @@ rocksdb::Status captureTransactionLogStores(
 			if (store) {
 				// Pin first: a purge reads the newest position and could delete entries the captured one needs.
 				auto retentionPin = TransactionLogStore::pinRetention(store);
-				const uint64_t generation = store->flushedStateGeneration.load(std::memory_order_acquire);
+				// Under dataSetsMutex, which a purge holds from its generation bump until txn.state is gone.
+				std::lock_guard<std::mutex> lock(store->dataSetsMutex);
+				const uint64_t generation = store->flushedStateGeneration.load(std::memory_order_relaxed);
 				captured.push_back({ store, std::move(retentionPin), store->captureFlushedStateForBackup(), generation });
 			}
 		}

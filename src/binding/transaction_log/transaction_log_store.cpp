@@ -731,9 +731,6 @@ std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 			writeLock.lock();
 		}
 		std::unique_lock<std::mutex> lock(this->dataSetsMutex);
-		if (capturedGeneration && *capturedGeneration != this->flushedStateGeneration.load(std::memory_order_relaxed)) {
-			stateEntry.reset();
-		}
 		current = this->currentSequenceNumber.load(std::memory_order_relaxed);
 		files.reserve(this->sequenceFiles.size());
 		for (const auto& [seq, file] : this->sequenceFiles) {
@@ -777,6 +774,10 @@ std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 			std::vector<LogPosition> unresolved = this->cancellablePositions;
 			writeLock.unlock();
 			this->waitForResolution(lock, unresolved, abandon);
+		}
+		// After any wait above, which releases dataSetsMutex.
+		if (capturedGeneration && *capturedGeneration != this->flushedStateGeneration.load(std::memory_order_relaxed)) {
+			stateEntry.reset();
 		}
 		// With the segment list, under dataSetsMutex, which every purge holds. A restore lacks an omitted
 		// segment, and its keys cannot be proven.
