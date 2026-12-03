@@ -63,18 +63,21 @@ void TransactionHandle::resetTransaction(DBDescriptor* descriptor) {
 	// its previous, still-valid transaction rather than on a deleted one.
 	rocksdb::WriteOptions writeOptions;
 	writeOptions.disableWAL = this->disableWAL;
+	auto begin = [&](auto* db, const auto& txnOptions) {
+		if (this->txn && consumeAsyncExceptionForTesting(AsyncExceptionStage::ResetTransaction)) {
+			throw std::bad_alloc();
+		}
+		return db->BeginTransaction(writeOptions, txnOptions);
+	};
 	std::unique_ptr<rocksdb::Transaction> fresh;
-	if (this->txn && consumeAsyncExceptionForTesting(AsyncExceptionStage::ResetTransaction)) {
-		throw std::bad_alloc();
-	}
 	if (descriptor->mode == DBMode::Pessimistic) {
 		auto* tdb = static_cast<rocksdb::TransactionDB*>(descriptor->db.get());
 		rocksdb::TransactionOptions txnOptions;
-		fresh.reset(tdb->BeginTransaction(writeOptions, txnOptions));
+		fresh.reset(begin(tdb, txnOptions));
 	} else if (descriptor->mode == DBMode::Optimistic) {
 		auto* odb = static_cast<rocksdb::OptimisticTransactionDB*>(descriptor->db.get());
 		rocksdb::OptimisticTransactionOptions txnOptions;
-		fresh.reset(odb->BeginTransaction(writeOptions, txnOptions));
+		fresh.reset(begin(odb, txnOptions));
 	} else {
 		throw rocksdb_js::DBException("Invalid database");
 	}
