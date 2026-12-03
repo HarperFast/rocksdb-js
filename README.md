@@ -2627,8 +2627,8 @@ const complete = watermark.known && resumeKey >= watermark.purgedThrough;
 Returns an upper bound on every entry key that retention or `db.purgeLogs()` has deleted from this
 log, or reports that no such bound can be given. A reader that needs every entry with a key above
 some position can be served from the log only when that position is at or above `purgedThrough`. A
-reader that resumes from a `startPosition` instead is told by the query: a position in a purged
-segment throws `TransactionLogGapError`.
+reader that resumes from a `startPosition` is told by the query instead: a position in a purged
+segment that this handle no longer maps throws `TransactionLogGapError`.
 
 - `{ known: true, purgedThrough: number }` `purgedThrough` is at or above every key of every file
   deleted from the log, in whatever order the keys were written (0 when nothing was deleted). It is
@@ -2748,7 +2748,11 @@ Returns an iterable/iterator that streams all log entries for the given filter.
       `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
       that was never written. A sequence more than one past the newest segment with entries is
       rejected too; one past it is where the next segment will start, so the query waits there
-      until the writer reaches it.
+      until the writer reaches it. After a restart that found the segment of
+      `getStats().lastFlushedPosition` removed while a later one survives, a position in the removed
+      segment, `getStats().lastCommittedPosition` included, is rejected with a `RangeError` instead
+      of a gap until the next commit moves the watermark. Re-anchor on that `RangeError` as on
+      `TransactionLogGapError`.
     - A position a `readUncommitted` query returned inside a transaction that is later aborted
       reads the rest of that transaction as committed: the abort mark is on the transaction's first
       entry, which a start inside it does not read. Positions from committed reads never fall

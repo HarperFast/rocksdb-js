@@ -370,41 +370,6 @@ describe('Transaction log positions', () => {
 	);
 
 	it.skipIf(process.platform === 'win32')(
-		'starts the watermark at the next segment when the flushed segment is gone',
-		() =>
-			dbRunner(async ({ db, dbPath }) => {
-				let log = db.useLog('foo');
-				for (let i = 0; i < 3; i++) add(db, log, `t${i}`);
-				const read = withPositions(log.query({ start: 0 }));
-				const end = read.at(-1)!.position;
-				db.flushSync();
-				await vi.waitFor(() => expect(log.getStats().lastFlushedPosition).toEqual(end), {
-					timeout: 5000,
-				});
-				db.close();
-				// retention removed segment 1 after a crash left segment 2 with only its header
-				const directory = join(dbPath, 'transaction_logs', 'foo');
-				writeFileSync(
-					join(directory, '2.txnlog'),
-					readFileSync(join(directory, '1.txnlog')).subarray(0, FILE_HEADER)
-				);
-				unlinkSync(join(directory, '1.txnlog'));
-				db.open();
-				log = db.useLog('foo');
-				const { lastCommittedPosition, lastFlushedPosition } = log.getStats();
-				expect(lastFlushedPosition).toEqual(end);
-				expect(lastCommittedPosition).toEqual({ sequence: 2, offset: 0 });
-				const tail = log.query({ startPosition: lastCommittedPosition! });
-				expect(tail.next().done).toBe(true);
-				const saved = log.query({ startPosition: read[0].position });
-				expect(() => saved.next()).toThrow(TransactionLogGapError);
-				add(db, log, 'after');
-				expect(texts(tail)).toEqual(['after']);
-				expect(texts(saved)).toEqual(['after']);
-			})
-	);
-
-	it.skipIf(process.platform === 'win32')(
 		'hides a transaction still committing after a restart lost bytes the flushed state covers',
 		() =>
 			dbRunner(async ({ db, dbPath }) => {

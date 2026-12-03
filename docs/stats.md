@@ -525,7 +525,8 @@ const stats: TransactionLogStats = log.getStats();
 - `lastCommittedPosition: object | null` Where the committed prefix of the log ends: every entry
   before it is committed (or aborted), so `log.query({ startPosition })` from it returns what
   commits afterwards. On a log nothing has been written to yet, it is the start of its first file.
-  It is not `null` once the log has a store; the type keeps `null` for compatibility.
+  It is not `null` once the log has a store; the type keeps `null` for compatibility. After an OS
+  crash or damage to the log, the prefix can end inside a transaction or contain a damaged entry.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
 - `purge: object`

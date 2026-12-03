@@ -2599,13 +2599,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 		}
 	}
 	LogPosition flushedBound = flushedPosition;
-	auto flushedOrLater = store->sequenceFiles.lower_bound(flushedPosition.logSequenceNumber);
-	if (flushedPosition.logSequenceNumber > 0 && flushedOrLater != store->sequenceFiles.end() &&
-		flushedOrLater->first != flushedPosition.logSequenceNumber) {
-		// Retention removed the flushed segment but a later one survives: start there, as a purge in
-		// this process moves the watermark.
-		flushedBound = { 0, flushedOrLater->first };
-	} else if (flushedBound.positionInLogFile > flushedSegmentEnd) {
+	if (flushedBound.positionInLogFile > flushedSegmentEnd) {
 		flushedBound.positionInLogFile = flushedSegmentEnd;
 	}
 	*store->lastCommittedPosition = recoveredPosition < flushedBound ? flushedBound : recoveredPosition;
