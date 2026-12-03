@@ -38,7 +38,8 @@ rocksdb::Status captureTransactionLogStores(
 			if (store) {
 				// Pin first: a purge reads the newest position and could delete entries the captured one needs.
 				auto retentionPin = TransactionLogStore::pinRetention(store);
-				captured.push_back({ store, std::move(retentionPin), store->captureFlushedStateForBackup() });
+				const uint64_t generation = store->flushedStateGeneration.load(std::memory_order_acquire);
+				captured.push_back({ store, std::move(retentionPin), store->captureFlushedStateForBackup(), generation });
 			}
 		}
 	} catch (const std::exception& e) {
@@ -73,6 +74,7 @@ rocksdb::Status collectTransactionLogBackupEntries(
 			}
 			std::shared_ptr<void> retentionPin;
 			const std::optional<TransactionLogBackupEntry>* state = nullptr;
+			std::optional<uint64_t> generation;
 			if (captured) {
 				auto capture = std::find_if(captured->begin(), captured->end(), [&store](const auto& c) {
 					return c.store == store;
@@ -80,6 +82,7 @@ rocksdb::Status collectTransactionLogBackupEntries(
 				if (capture != captured->end()) {
 					retentionPin = capture->retentionPin;
 					state = &capture->flushedState;
+					generation = capture->flushedStateGeneration;
 				} else {
 					state = &noState;
 				}
@@ -87,7 +90,7 @@ rocksdb::Status collectTransactionLogBackupEntries(
 			if (!retentionPin) {
 				retentionPin = TransactionLogStore::pinRetention(store);
 			}
-			for (auto& file : store->snapshotForBackup(closing, waitForUnresolved, state)) {
+			for (auto& file : store->snapshotForBackup(closing, waitForUnresolved, state, generation)) {
 				entries.push_back({ store->name, std::move(file), retentionPin });
 			}
 		}

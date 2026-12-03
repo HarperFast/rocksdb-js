@@ -686,12 +686,15 @@ struct TransactionLogStore final {
 	 * `capturedState`, when given, is used in place of the live `txn.state`, which
 	 * a later flush may have advanced: the entry a backup captured before listing
 	 * its table files (`captureFlushedStateForBackup()`), or an empty one to copy
-	 * the store without a position.
+	 * the store without a position. An all-segment purge since `capturedGeneration`
+	 * drops it, as the purge drops the live one: it describes segments the copy no
+	 * longer holds.
 	 */
 	std::vector<TransactionLogBackupEntry> snapshotForBackup(
 		const std::function<bool()>& abandon = nullptr,
 		bool waitForUnresolved = true,
-		const std::optional<TransactionLogBackupEntry>* capturedState = nullptr
+		const std::optional<TransactionLogBackupEntry>* capturedState = nullptr,
+		std::optional<uint64_t> capturedGeneration = std::nullopt
 	);
 
 	/**

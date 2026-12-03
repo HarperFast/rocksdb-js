@@ -1,6 +1,7 @@
 import { RocksDatabase, backups } from '../../src/index.ts';
 import { isFlushCompletedDelayedForTesting } from '../../src/load-binding.ts';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import * as tar from 'tar';
 
@@ -255,6 +256,28 @@ try {
 		} finally {
 			restored.close();
 		}
+	} else if (mode === 'purgeDuringBackup') {
+		// A bound transaction keeps the store alive through an all-segment purge, which
+		// voids the txn.state the backup captured before it.
+		await commit(db, total, (total += BATCH));
+		await db.flush();
+		let held: Promise<void> | undefined;
+		const restoredDir = await streamBackup(db, newTarget(), async () => {
+			let release!: () => void;
+			const bound = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			held = db.transaction(async (txn) => {
+				db.useLog(LOG).addEntry(Buffer.from('held'), txn.id);
+				await bound;
+			});
+			db.purgeLogs({ destroy: true, name: LOG });
+			release();
+			await held;
+		});
+		if (!held) throw new Error('The stream never reached its first chunk');
+		if (existsSync(join(restoredDir, 'transaction_logs', LOG, 'txn.state')))
+			throw new Error('The backup copied a txn.state the purge had voided');
 	} else if (mode === 'pessimistic') {
 		// TransactionDB enables two-phase commit, and RocksDB then flushes inside every file
 		// listing, so the capture flushes and records first even without flushBeforeBackup.

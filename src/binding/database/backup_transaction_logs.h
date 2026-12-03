@@ -32,6 +32,8 @@ struct CapturedTransactionLogStore final {
 	std::shared_ptr<TransactionLogStore> store;
 	std::shared_ptr<void> retentionPin;
 	std::optional<TransactionLogBackupEntry> flushedState;
+	/** `flushedStateGeneration` when `flushedState` was read; an all-segment purge since voids it. */
+	uint64_t flushedStateGeneration;
 };
 
 /**

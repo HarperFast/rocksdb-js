@@ -701,7 +701,8 @@ std::optional<TransactionLogBackupEntry> TransactionLogStore::captureFlushedStat
 std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 	const std::function<bool()>& abandon,
 	bool waitForUnresolved,
-	const std::optional<TransactionLogBackupEntry>* capturedState
+	const std::optional<TransactionLogBackupEntry>* capturedState,
+	std::optional<uint64_t> capturedGeneration
 ) {
 	// txn.state comes before the segment sizes: sizes only grow, so its position
 	// can never point past the captured extents.
@@ -730,6 +731,9 @@ std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 			writeLock.lock();
 		}
 		std::unique_lock<std::mutex> lock(this->dataSetsMutex);
+		if (capturedGeneration && *capturedGeneration != this->flushedStateGeneration.load(std::memory_order_relaxed)) {
+			stateEntry.reset();
+		}
 		current = this->currentSequenceNumber.load(std::memory_order_relaxed);
 		files.reserve(this->sequenceFiles.size());
 		for (const auto& [seq, file] : this->sequenceFiles) {

@@ -81,4 +81,9 @@ describe('Backup replay position', () => {
 		() => runFixture('lateStore'),
 		30_000
 	);
+	it(
+		'an all-segment purge during the backup voids the txn.state it captured',
+		() => runFixture('purgeDuringBackup'),
+		30_000
+	);
 });
