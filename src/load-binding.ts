@@ -179,11 +179,35 @@ export type TransactionLogQueryOptions = {
 	 * Invalid or foreign-log iterators throw TypeError at query creation.
 	 */
 	until?: TransactionLogIterator;
+	/**
+	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
+	 * an iterator's `position` or `getStats().lastCommittedPosition`. Cannot be combined with
+	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
+	 * position this log returned: the offset is not checked to be an entry boundary, and any other
+	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
+	 * reader stuck reporting done). A position past `getStats().lastFlushedPosition` is not
+	 * crash-durable, so a caller that keeps positions across a restart must verify the entry it
+	 * reads there (for example by its timestamp), and re-anchor when it does not match. A position a
+	 * `readUncommitted` read returned inside a transaction that is later aborted reads the rest of
+	 * that transaction as committed. One sequence past the newest segment, offset 0, waits for the
+	 * writer to reach it.
+	 * A position in a purged segment makes the first `next()` throw TransactionLogGapError, or
+	 * `query()` throw RangeError while the committed watermark still names that segment (see the
+	 * README); re-anchor on either.
+	 */
+	startPosition?: TransactionLogPosition;
 };
 
 export interface TransactionLogIterator extends IterableIterator<TransactionEntry> {
 	/** Inspect the next entry without consuming it. A done result is never cached. */
 	peek(): IteratorResult<TransactionEntry>;
+	/**
+	 * The position just after the last entry `next()` returned, to pass as `startPosition` to
+	 * resume at the entry after it; before the first entry, where the query started. A peeked entry
+	 * moves it only once `next()` returns it, and frames a pull skips without returning do not.
+	 * Each read returns a new object.
+	 */
+	readonly position: TransactionLogPosition;
 	/** Permanently end this iterator and release any iterators bounded by it. */
 	close(): void;
 }

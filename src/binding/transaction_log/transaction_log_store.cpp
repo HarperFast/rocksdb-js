@@ -358,30 +358,35 @@ std::weak_ptr<LogPosition> TransactionLogStore::getLastCommittedPosition() {
 		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 
 		// Double-check after acquiring lock
-		if (this->lastCommittedPosition->fullPosition == 0) {
-			LogPosition initialPosition = { 0, 0 };
-
-			// First, try to use the last flushed position from disk
-			if (flushedPosition.fullPosition > 0) {
-				initialPosition = flushedPosition;
-			}
-			// If no flushed position exists, use the beginning of the first extant log file
-			else if (!this->sequenceFiles.empty()) {
-				auto firstLogFile = this->sequenceFiles.begin()->second;
-				initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, firstLogFile->sequenceNumber };
-			}
-			// Otherwise, use current position
-			else {
-				uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
-				if (currentSeq > 0) {
-					initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, currentSeq };
-				}
-			}
-
-			*this->lastCommittedPosition = initialPosition;
-		}
+		this->seedLastCommittedPositionLocked(flushedPosition);
 	}
 	return this->lastCommittedPosition;
+}
+
+void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPosition) {
+	if (this->lastCommittedPosition->fullPosition != 0) {
+		return;
+	}
+	LogPosition initialPosition = { 0, 0 };
+
+	// First, try to use the last flushed position from disk
+	if (flushedPosition.fullPosition > 0) {
+		initialPosition = flushedPosition;
+	}
+	// If no flushed position exists, use the beginning of the first extant log file
+	else if (!this->sequenceFiles.empty()) {
+		auto firstLogFile = this->sequenceFiles.begin()->second;
+		initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, firstLogFile->sequenceNumber };
+	}
+	// Otherwise, use current position
+	else {
+		uint32_t currentSeq = this->currentSequenceNumber.load(std::memory_order_relaxed);
+		if (currentSeq > 0) {
+			initialPosition = { TRANSACTION_LOG_FILE_HEADER_SIZE, currentSeq };
+		}
+	}
+
+	*this->lastCommittedPosition = initialPosition;
 }
 
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {
@@ -897,7 +902,8 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.uncommittedTransactions = static_cast<uint32_t>(this->uncommittedTransactionPositions.size());
 	out.oldestSequenceNumber = this->sequenceFiles.empty() ? 0 : this->sequenceFiles.begin()->first;
 
-	if (this->lastCommittedPosition && this->lastCommittedPosition->fullPosition > 0) {
+	this->seedLastCommittedPositionLocked(flushedPosition);
+	if (this->lastCommittedPosition->fullPosition > 0) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
 	}
@@ -2533,6 +2539,11 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// unflagged files until a boundary is found. Once the flushed file has been
 	// scanned, older files cannot improve the floor and need not be read.
 	LogPosition recoveredPosition = { 0, 0 };
+	// The bytes the flushed segment holds. txn.state can name a log-only commit appended after
+	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
+	// while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
+	// would show that batch to committed readers before it commits.
+	uint32_t flushedSegmentEnd = UINT32_MAX;
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {
 		if (it->first > storeCurrentSeq) {
 			continue;
@@ -2548,6 +2559,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			// Non-creating: a segment that vanished before this scan must be
 			// skipped, not recreated as a header-only ghost.
 			bool vanished = openedForScan && !logFile->openExisting(store->latestTimestamp);
+			if (it->first == flushedPosition.logSequenceNumber) {
+				flushedSegmentEnd = vanished ? 0 : logFile->size.load(std::memory_order_relaxed);
+			}
 			if (!vanished) {
 				// The current file's cached boundary is a product of recoverTail's
 				// scan; a read-only load skipped recovery, so scan here instead.
@@ -2584,7 +2598,11 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 			break;
 		}
 	}
-	*store->lastCommittedPosition = recoveredPosition < flushedPosition ? flushedPosition : recoveredPosition;
+	LogPosition flushedBound = flushedPosition;
+	if (flushedBound.positionInLogFile > flushedSegmentEnd) {
+		flushedBound.positionInLogFile = flushedSegmentEnd;
+	}
+	*store->lastCommittedPosition = recoveredPosition < flushedBound ? flushedBound : recoveredPosition;
 	if (sequenceRaisedPastFlushed) {
 		// No segment at or after txn.state's survives, so nothing is committed past
 		// the new sequence's start. Seeding there, as an in-process retirement does,

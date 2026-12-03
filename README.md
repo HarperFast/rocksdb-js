@@ -2626,7 +2626,9 @@ const complete = watermark.known && resumeKey >= watermark.purgedThrough;
 
 Returns an upper bound on every entry key that retention or `db.purgeLogs()` has deleted from this
 log, or reports that no such bound can be given. A reader that needs every entry with a key above
-some position can be served from the log only when that position is at or above `purgedThrough`.
+some position can be served from the log only when that position is at or above `purgedThrough`. A
+reader that resumes from a `startPosition` is told by the query instead: a position in a purged
+segment that this handle no longer maps throws `TransactionLogGapError`.
 
 - `{ known: true, purgedThrough: number }` `purgedThrough` is at or above every key of every file
   deleted from the log, in whatever order the keys were written (0 when nothing was deleted). It is
@@ -2725,6 +2727,54 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     if included). This is useful for replaying transaction logs on startup where many entries may
     have been written to the log but are no longer considered committed if they were not flushed to
     disk.
+  - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or
+    after this position, in log order, whatever its timestamp. A transaction with an earlier
+    timestamp that commits after the position is still returned, which no `start` timestamp can
+    express. Pass an iterator's `position`, or `log.getStats().lastCommittedPosition` to read
+    everything committed after now, including on a log nothing has been written to yet. It
+    combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
+    `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
+    segment.
+    - **The position must be one this log returned**: an iterator's `position` or
+      `getStats().lastCommittedPosition`. `query()` does not check that the offset is an entry
+      boundary, and any other value gives undefined results. An entry header (13 bytes: timestamp,
+      length, flags) has no checksum or magic number, so an offset inside an entry is read as a
+      header: a zero or `NaN` timestamp there reads as the end of the log and the iterator reports
+      done at that offset on every pull; a zero or overrunning length throws `CorruptFrameError`;
+      anything else is taken as an entry made of the wrong bytes (returned, or skipped when its
+      timestamp or flags say so) and reading continues from its declared end, possibly for
+      several entries. The only offsets rejected (`RangeError`) are between 1 and the segment
+      header size, past the end of a segment that is no longer written to (from the first
+      `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
+      that was never written. A sequence more than one past the newest segment with entries is
+      rejected too; one past it is where the next segment will start, so the query waits there
+      until the writer reaches it. While the committed watermark still names a segment that was
+      removed, a position past that segment's header is rejected with a `RangeError` instead of a
+      gap (a position at its header waits, then reports the gap). That happens after a restart
+      that found the segment of `getStats().lastFlushedPosition` removed and no later segment
+      holding a complete transaction, until the next commit (`getStats().lastCommittedPosition`
+      itself is then such a position), and while a transaction logged before a purge is still
+      uncommitted. Re-anchor on a `RangeError` from a position this log returned as on
+      `TransactionLogGapError`.
+    - A position a `readUncommitted` query returned inside a transaction that is later aborted
+      reads the rest of that transaction as committed: the abort mark is on the transaction's first
+      entry, which a start inside it does not read. Positions from committed reads never fall
+      inside an aborted transaction.
+    - **A position past `getStats().lastFlushedPosition` is not crash-durable.** Log writes are
+      synced to disk only before the database flushes, not at each commit. After an OS crash or
+      power loss, the entries after the last sync may be gone, and new entries are written over
+      the same offsets, so a resume from a position past that point gives undefined results. A
+      process crash that the OS survives loses nothing. A caller that keeps positions across a
+      restart must verify the entry it reads there (for example by its timestamp), and re-anchor
+      when it does not match.
+    - A position in a segment that retention has purged makes the first `next()` throw
+      `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
+      segment the next commit will be written to. A log handle
+      that still has the purged segment mapped reads it instead, since its entries are still the
+      committed history. A position at the very end of a segment counts as being in it, so it
+      reports a gap once that segment is purged, even though nothing after it was lost.
+    - A position names a place in one log. A position from another log, or from before
+      `purgeLogs({ destroy: true })`, may be accepted and read from an unrelated place.
 
 An unbounded query whose starting segment is temporarily unmappable reports done and retries
 its original position on the next pull.
@@ -2737,6 +2787,28 @@ With `until`, `done: true` means the reader has caught up to the bound as of tha
 out of readable entries short of the bound throws instead, so an unavailable segment cannot
 silently trigger a handoff. Exact-start queries take the index's stop-to-tail jump only when
 its target does not pass the handoff position.
+
+`iterator.position` is the `{ sequence, offset }` just after the last entry `next()` returned:
+`sequence` is the log file and `offset` the byte offset in it. Passed as `startPosition`, it
+resumes at the entry after that one, so after an entry whose `endTxn` is `true` it is the position
+just after that transaction. Before the first entry it is where the query started. It does not move
+when `next()` reports done, skips entries it does not return (outside `end`, or aborted), or
+throws; and a peeked entry moves it only once `next()` returns that entry. It is correct when read
+right after each `next()`, including in a `map()` callback over the iterator. Each read returns a
+new object.
+
+```typescript
+const log = db.useLog('foo');
+const position = log.getStats().lastCommittedPosition!;
+const state = readCurrentState();
+// later: every transaction committed after `position`, including one with an older timestamp.
+// Delivery is at least once: a commit between the two calls above is in `state` and is returned too.
+const changes = log.query({ startPosition: position });
+for (const entry of changes) {
+	apply(entry);
+	if (entry.endTxn) savePosition(changes.position);
+}
+```
 
 `iterator.close()` permanently ends the iterator and releases its cached entry and mapping.
 It is idempotent; later `next()` and `peek()` calls report done. Breaking out of `for...of`

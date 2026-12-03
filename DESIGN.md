@@ -9,6 +9,7 @@
 - [Transaction-log exact-start lookups](src/binding/transaction_log/DESIGN.md#exact-start-lookups) — the skip span an exact-start lookup jumps over, and what it must never cross.
 - [Transaction-log iterator handoff](src/binding/transaction_log/DESIGN.md#iterator-handoff) — physical bounds, peeked entries, and proving catch-up before reporting done.
 - [Transaction-log aborted batches](src/binding/transaction_log/DESIGN.md#aborted-batches) — readers skip a batch whose first entry carries the abort flag (0x02).
+- [Transaction-log positioned starts](src/binding/transaction_log/DESIGN.md#positioned-starts) — a start position is trusted to be one this log issued; only O(1) checks remain, and a purged or not-yet-written start segment is classified by the watermark.
 - [Transaction-log abort markers](src/binding/transaction_log/DESIGN.md#abort-markers) — a logged transaction that ends without committing gets its batch marked, synced, before its position is released; failures fail closed.
 - [Write-intent refusal](src/binding/transaction/DESIGN.md#write-intent-refusal) — with abort markers and `transactionLogWriteIntents` on, an attempt behind an older write intent is refused before it logs.
 - [Conflict check before the log write](src/binding/transaction/DESIGN.md#conflict-check-before-the-log-write) — with abort markers on, RocksDB's own conflict check refuses a stale optimistic attempt before it logs.
