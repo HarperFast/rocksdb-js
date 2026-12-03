@@ -136,6 +136,35 @@ covered (RocksDB has no public blob-file reader). Three facts hold it together:
 The check describes the backup only at the moment it runs: `verify` takes no lock (invariant 7).
 A caller that verifies and then restores holds the shared `.backup.lock` across both calls.
 
+# Backup replay position
+
+A backup that copies transaction logs must never give a store a `txn.state` ahead of its table
+files, or a restore skips writes they lack. A position behind them only replays writes they hold,
+which replay already tolerates: the live store restarts behind after a crash between a flush and its
+`txn.state` write, and the commit ring a flush reads its position from is sampled
+(`TransactionLogStore::commitFinished`). So `captureTransactionLogStores` pins each store's
+retention and reads its `txn.state` before the listing. Every position it reads was recorded after
+its flush installed, so the listing holds those files or their compacted successors.
+
+- **A listing that flushes is preceded by a recorded flush.** `OnFlushCompleted` records a flush's
+  position on the flush thread and can run after `Flush()` returns, so a position read before the
+  listing would otherwise lag the whole flushed memtable on every backup (the harper#4507 repro). The
+  capture flushes, then calls `recordFlushedLogPosition` with the sequence read before that flush,
+  as close does. Every commit at or below it is in the flushed memtables, so the recorded position
+  is never ahead. A two-phase-commit (`TransactionDB`) listing flushes even with
+  `wal_size_for_flush` at its maximum, so it takes this path too. The listing still runs with its
+  original options, keeping RocksDB's minimum-needed WAL selection. Like the listing's own flush,
+  this one waits out a write stall (invariant 16), with `.backup.lock` held on the directory path.
+- **A store registered after the capture is copied without `txn.state`.** The listed files can
+  hold its commits, and its live position could already be past them, so it replays from its first
+  retained entry.
+
+Only the descriptor's own flushes are recorded. A read-only or secondary view can remain stale even
+after the writer stops, while the shared `txn.state` has advanced. Back up on the primary, or stop
+the writer including pending flushes and close, open a fresh read-only view, and keep the writer
+stopped throughout the backup. Backing up a stale view is documented as unsupported rather than
+enforced.
+
 # Pending-wake threadsafe functions stay ref'd
 
 A lock waiter (`withLock()`, or `tryLock(key, onUnlocked)` on a held key) and a coordinated-retry

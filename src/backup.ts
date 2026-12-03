@@ -213,10 +213,25 @@ export interface BackupOptions {
 	 * a partial snapshot: a backup id either has its complete log snapshot or
 	 * none at all.
 	 *
-	 * The log snapshot is captured just after the RocksDB engine snapshot, so it
-	 * may include entries committed between the two — the restored logs can run
-	 * slightly ahead of the restored key-value data, never behind it. That bias
-	 * is safe for redo-style logs that are replayed against the restored data.
+	 * Each log's replay position (`txn.state`) is captured before the table files
+	 * are listed, so a restore never skips a write those files lack. It may lag
+	 * them, as it does after a crash, so a restore can replay writes the files
+	 * already hold. When the listing flushes, the backup first flushes and records
+	 * that flush's position, so a database with no concurrent writes gets an exact
+	 * position. The log files are copied afterwards and may include later
+	 * entries, which the replay applies.
+	 *
+	 * Take the backup on the primary. This directory overload can instead run on
+	 * a fresh read-only view opened after the writer stops (including its pending
+	 * flushes and close); keep the writer stopped until the backup finishes. A
+	 * stream backup must run on the primary. An existing read-only
+	 * or secondary view can remain stale even after the writer stops, while the
+	 * shared `txn.state` has advanced; backing up that view is unsupported.
+	 *
+	 * Log retention is pinned from capture until the backup releases its log
+	 * snapshot. A slow stream consumer can therefore delay log purges.
+	 * See docs/backups.md#transaction-log-snapshots for guidance shared by both
+	 * backup overloads.
 	 */
 	transactionLogs?: boolean;
 }

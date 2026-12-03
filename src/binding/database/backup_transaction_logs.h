@@ -8,6 +8,7 @@
 #include <set>
 #include <string>
 #include <functional>
+#include <optional>
 #include <vector>
 
 namespace rocksdb_js {
@@ -27,6 +28,32 @@ struct NamedTransactionLogBackupEntry final {
 	std::shared_ptr<void> retentionPin;
 };
 
+struct CapturedTransactionLogStore final {
+	std::shared_ptr<TransactionLogStore> store;
+	std::shared_ptr<void> retentionPin;
+	std::optional<TransactionLogBackupEntry> flushedState;
+	/** `flushedStateGeneration` when `flushedState` was read; an all-segment purge since voids it. */
+	uint64_t flushedStateGeneration;
+};
+
+/**
+ * Pins retention and reads `txn.state` for every store of the database at
+ * `descriptor`, for a backup about to list its files. Read before the listing,
+ * each position covers only flushes the listing holds, so a restore can replay
+ * writes the files already hold but never skips one they lack (see "Backup
+ * replay position" in database/DESIGN.md).
+ *
+ * When the listing will flush (`listingFlushes`, or a two-phase-commit database,
+ * whose listing always flushes), the database is flushed and that flush's
+ * position recorded first, so a quiet database's position matches its files.
+ */
+rocksdb::Status captureTransactionLogStores(
+	DBDescriptor* descriptor,
+	bool listingFlushes,
+	const std::function<bool()>& abandon,
+	std::vector<CapturedTransactionLogStore>& captured
+);
+
 /**
  * Collects the backup entries for every transaction log store owned by the
  * database at `descriptor` (via the process-global store registry). Each
@@ -35,12 +62,18 @@ struct NamedTransactionLogBackupEntry final {
  * Malformed headers are warned about and omitted because they have no readable
  * entries; every other open/read failure rejects the incomplete snapshot.
  * Each store's retention purges are held off until its entries are released.
+ *
+ * With `captured`, each captured store still registered uses its captured
+ * `txn.state`. A store registered since the capture is copied without one, so
+ * a restore replays it from its first retained entry: the listed files may hold
+ * its commits.
  */
 rocksdb::Status collectTransactionLogBackupEntries(
 	DBDescriptor* descriptor,
 	std::vector<NamedTransactionLogBackupEntry>& entries,
 	const std::function<bool()>& abandon = nullptr,
-	bool waitForUnresolved = true
+	bool waitForUnresolved = true,
+	const std::vector<CapturedTransactionLogStore>* captured = nullptr
 );
 
 /**
@@ -97,7 +130,8 @@ rocksdb::Status backupTransactionLogsToDir(
 	DBDescriptor* descriptor,
 	const std::filesystem::path& destBaseDir,
 	bool sync,
-	const std::function<bool()>& abandon = nullptr
+	const std::function<bool()>& abandon = nullptr,
+	const std::vector<CapturedTransactionLogStore>* captured = nullptr
 );
 
 } // namespace rocksdb_js

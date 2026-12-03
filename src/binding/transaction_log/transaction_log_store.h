@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <atomic>
 #include <functional>
+#include <optional>
 #include "rocksdb/db.h"
 #include "transaction_log_entry.h"
 #include "transaction_log_file.h"
@@ -681,10 +682,28 @@ struct TransactionLogStore final {
 	 * entries. Environmental open/read failures propagate so callers cannot publish
 	 * a silently incomplete backup; `collectTransactionLogBackupEntries()` converts
 	 * them to a `rocksdb::Status` before control returns to a backup worker.
+	 *
+	 * `capturedState`, when given, is used in place of the live `txn.state`, which
+	 * a later flush may have advanced: the entry a backup captured before listing
+	 * its table files (`captureFlushedStateForBackup()`), or an empty one to copy
+	 * the store without a position. An all-segment purge since `capturedGeneration`
+	 * drops it, as the purge drops the live one: it describes segments the copy no
+	 * longer holds.
 	 */
 	std::vector<TransactionLogBackupEntry> snapshotForBackup(
-		const std::function<bool()>& abandon = nullptr, bool waitForUnresolved = true
+		const std::function<bool()>& abandon = nullptr,
+		bool waitForUnresolved = true,
+		const std::optional<TransactionLogBackupEntry>* capturedState = nullptr,
+		std::optional<uint64_t> capturedGeneration = std::nullopt
 	);
+
+	/**
+	 * Reads `txn.state` inline for a backup, or nothing when the store has none or
+	 * it is empty, so the store replays in full. Throws when the file holds a
+	 * partial or oversized record, which could decode as a position ahead of the
+	 * table files.
+	 */
+	std::optional<TransactionLogBackupEntry> captureFlushedStateForBackup();
 
 	/**
 	 * Holds off ordinary (non-destroy) retention purges of `store` until the

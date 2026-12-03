@@ -54,10 +54,14 @@ await db.backup('/path/to/backups', {
 	shareTableFiles: true, // default: true — enables incremental backups
 	shareFilesWithChecksum: true, // default: true — dedup shared files by checksum
 	backupLogFiles: true, // default: true — include the WAL
+	transactionLogs: false, // opt in to transaction log snapshots (separate from the WAL)
 	sync: true, // default: true — fsync backup files
 	maxBackgroundOperations: 1, // default: 1 — copy threads
 });
 ```
+
+Both overloads support `transactionLogs: true`; see [transaction log snapshots](#transaction-log-snapshots)
+for replay positions, supported source handles, and retention.
 
 ### Managing backups
 
@@ -183,8 +187,12 @@ memory — peak memory stays flat regardless of database size.
 await db.backup(stream, {
 	flushBeforeBackup: true, // default: true iff opened with disableWAL
 	gzip: false, // default: false — set true for a .tar.gz stream
+	transactionLogs: false, // opt in to transaction_logs/<store>/ entries in the archive
 });
 ```
+
+For `transactionLogs: true`, see the shared [transaction log snapshot guidance](#transaction-log-snapshots),
+including the retention pin held while a stream is in flight.
 
 Set `gzip: true` to compress the archive on the fly (via the runtime's `CompressionStream`),
 producing a `.tar.gz` stream. Compression sits downstream of the tar encoder, so backpressure is
@@ -234,6 +242,36 @@ The archive contains the standard RocksDB files for the snapshot (`CURRENT`, a `
   removes the database; it never tears the native database down underneath the copy.
 - **A consumer error aborts the backup.** If `stream.write()` rejects (or the stream is aborted), the
   backup promise rejects and the native producer stops.
+
+---
+
+## Transaction log snapshots
+
+Both `db.backup(dir, { transactionLogs: true })` and
+`db.backup(stream, { transactionLogs: true })` opt in to copying transaction log stores. This is
+separate from RocksDB's write-ahead log. Directory backups store the snapshot under
+`transaction_logs/<backupId>/`; `backups.restore()` restores it into the database directory. Stream
+backups include `transaction_logs/<store>/` in the archive, ready for extraction with the data.
+
+Each store's replay position (`txn.state`) is captured before the backup lists its table files, so
+a restore never skips a write the files lack. The position is conservative: it may lag the files, as
+it does during normal recovery, so replay must remain idempotent. When the listing flushes
+(`flushBeforeBackup`, or any pessimistic database), the backup flushes and records that flush's
+position first, so a database with no concurrent writes gets a position that matches its files. Log
+files are copied afterwards and can include later entries for replay. A log store first used after
+the capture is copied without a replay position, so a restore replays all of its retained entries.
+
+Take the backup on the primary. For a directory backup, you can instead stop the writer, let its
+pending flushes and close finish, then open a **fresh read-only view** and keep the writer stopped
+until the backup finishes.
+An existing read-only or secondary view can still be stale after the primary stops, while the shared
+`txn.state` has advanced past writes missing from that view. Backing up that pairing is unsupported
+and can skip writes on restore.
+
+The capture pins log retention until the backup releases its snapshot, preventing purges of entries
+needed by its captured replay position. A slow or stalled stream consumer therefore delays log
+purges and can increase disk usage until the stream completes or aborts. Treat a stream as a valid
+backup only after it finishes successfully.
 
 ---
 

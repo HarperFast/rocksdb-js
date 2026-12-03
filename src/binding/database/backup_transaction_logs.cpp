@@ -9,27 +9,91 @@
 
 namespace rocksdb_js {
 
+rocksdb::Status captureTransactionLogStores(
+	DBDescriptor* descriptor,
+	bool listingFlushes,
+	const std::function<bool()>& abandon,
+	std::vector<CapturedTransactionLogStore>& captured
+) {
+	captured.clear();
+	auto stopped = [descriptor, &abandon]() { return descriptor->isClosing() || (abandon && abandon()); };
+	if (stopped()) {
+		return rocksdb::Status::Aborted("Database closed during backup");
+	}
+	try {
+		if (!descriptor->readOnly && (listingFlushes || descriptor->db->GetDBOptions().allow_2pc)) {
+			// The listing's own flush would record its position only from OnFlushCompleted,
+			// which can run after the listing, leaving the capture behind every write it holds.
+			const rocksdb::SequenceNumber flushedSequence = descriptor->db->GetLatestSequenceNumber();
+			rocksdb::Status s = descriptor->flush(/*allowWriteStall=*/false);
+			if (!s.ok()) {
+				return s;
+			}
+			descriptor->recordFlushedLogPosition(flushedSequence);
+			if (stopped()) {
+				return rocksdb::Status::Aborted("Database closed during backup");
+			}
+		}
+		for (const auto& store : TransactionLogStoreRegistry::GetStores(descriptor->identityPath)) {
+			if (store) {
+				// Pin first: a purge reads the newest position and could delete entries the captured one needs.
+				auto retentionPin = TransactionLogStore::pinRetention(store);
+				// Under dataSetsMutex, which a purge holds from its generation bump until txn.state is gone.
+				std::lock_guard<std::mutex> lock(store->dataSetsMutex);
+				const uint64_t generation = store->flushedStateGeneration.load(std::memory_order_relaxed);
+				captured.push_back({ store, std::move(retentionPin), store->captureFlushedStateForBackup(), generation });
+			}
+		}
+	} catch (const std::exception& e) {
+		captured.clear();
+		return rocksdb::Status::IOError("Failed to capture transaction log state", e.what());
+	} catch (...) {
+		captured.clear();
+		return rocksdb::Status::IOError("Failed to capture transaction log state", "unknown error");
+	}
+	return rocksdb::Status::OK();
+}
+
 rocksdb::Status collectTransactionLogBackupEntries(
 	DBDescriptor* descriptor,
 	std::vector<NamedTransactionLogBackupEntry>& entries,
 	const std::function<bool()>& abandon,
-	bool waitForUnresolved
+	bool waitForUnresolved,
+	const std::vector<CapturedTransactionLogStore>* captured
 ) {
 	if (descriptor == nullptr) {
 		return rocksdb::Status::OK();
 	}
 
 	try {
-		auto stores = TransactionLogStoreRegistry::GetStores(descriptor->identityPath);
-		for (const auto& store : stores) {
+		auto closing = [descriptor, &abandon]() { return descriptor->isClosing() || (abandon && abandon()); };
+		const std::optional<TransactionLogBackupEntry> noState;
+		// A store destroyed since the capture is left out, as it would have been had
+		// the backup started after the destroy.
+		for (const auto& store : TransactionLogStoreRegistry::GetStores(descriptor->identityPath)) {
 			if (!store) {
 				continue;
 			}
-			const std::string& storeName = store->name;
-			auto retentionPin = TransactionLogStore::pinRetention(store);
-			auto closing = [descriptor, &abandon]() { return descriptor->isClosing() || (abandon && abandon()); };
-			for (auto& file : store->snapshotForBackup(closing, waitForUnresolved)) {
-				entries.push_back({ storeName, std::move(file), retentionPin });
+			std::shared_ptr<void> retentionPin;
+			const std::optional<TransactionLogBackupEntry>* state = nullptr;
+			std::optional<uint64_t> generation;
+			if (captured) {
+				auto capture = std::find_if(captured->begin(), captured->end(), [&store](const auto& c) {
+					return c.store == store;
+				});
+				if (capture != captured->end()) {
+					retentionPin = capture->retentionPin;
+					state = &capture->flushedState;
+					generation = capture->flushedStateGeneration;
+				} else {
+					state = &noState;
+				}
+			}
+			if (!retentionPin) {
+				retentionPin = TransactionLogStore::pinRetention(store);
+			}
+			for (auto& file : store->snapshotForBackup(closing, waitForUnresolved, state, generation)) {
+				entries.push_back({ store->name, std::move(file), retentionPin });
 			}
 		}
 	} catch (const std::exception& e) {
@@ -287,10 +351,11 @@ rocksdb::Status backupTransactionLogsToDir(
 	DBDescriptor* descriptor,
 	const std::filesystem::path& destBaseDir,
 	bool sync,
-	const std::function<bool()>& abandon
+	const std::function<bool()>& abandon,
+	const std::vector<CapturedTransactionLogStore>* captured
 ) {
 	std::vector<NamedTransactionLogBackupEntry> entries;
-	rocksdb::Status status = collectTransactionLogBackupEntries(descriptor, entries, abandon);
+	rocksdb::Status status = collectTransactionLogBackupEntries(descriptor, entries, abandon, true, captured);
 	if (!status.ok()) {
 		return status;
 	}
