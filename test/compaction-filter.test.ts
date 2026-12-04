@@ -4,7 +4,7 @@ import { normalizeCompactionFilter } from '../src/store.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
 import { rmSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 const { RECORD_EXPIRATION_FLAG, RECORD_TOMBSTONE_FLAG } = constants;
 const HEADER_TAG = 0x0e;
@@ -20,7 +20,6 @@ type RecordFields = {
 	bodyByte?: number;
 };
 
-/** A value with the header the filter reads: version, metadata word, then an optional expiry. */
 function record({
 	version = Date.now(),
 	flags = 0,
@@ -196,6 +195,30 @@ describe('Compaction filter', () => {
 		}
 	});
 
+	it('stops the verification table answering for a record it removed', () =>
+		dbRunner(
+			{ dbOptions: [{ ...raw, verificationTable: true, compactionFilter: bothRules }] },
+			async ({ db }) => {
+				const version = Date.now() - 2 * DAY;
+				const liveVersion = version + 1;
+				await putAll(db, {
+					expired: expired({ version }),
+					live: live({ version: liveVersion }),
+				});
+				db.populateVersion('expired', version);
+				expect(db.verifyVersion('expired', version)).toBe(true);
+
+				await db.compact();
+				expect(present(db, ['expired', 'live'])).toEqual(['live']);
+				await vi.waitFor(() => expect(db.verifyVersion('expired', version)).toBe(false));
+
+				// Nothing removed: a later compaction leaves the table alone.
+				db.populateVersion('live', liveVersion);
+				await db.compact();
+				expect(db.verifyVersion('live', liveVersion)).toBe(true);
+			}
+		));
+
 	describe('snapshots', () => {
 		for (const pessimistic of [false, true]) {
 			it(`keeps a record that was live when a ${pessimistic ? 'pessimistic' : 'optimistic'} transaction's snapshot was taken`, () =>
@@ -213,6 +236,7 @@ describe('Compaction filter', () => {
 						let afterFirstCompaction: string[] = [];
 						await db.transaction(async (txn) => {
 							expect(txn.getSync('expiresDuringSnapshot')).toBeDefined();
+							expect(Date.now(), 'setup outran the expiry').toBeLessThan(expiresAt);
 							await delay(expiresAt - Date.now() + 1100);
 
 							await db.compact();
@@ -274,7 +298,7 @@ describe('Compaction filter', () => {
 				}
 			}));
 
-		it('lets a column family with no rules yet take them from a later open', () =>
+		it('lets an open column family with no rules, or empty ones, take them from a later open', () =>
 			dbRunner(
 				{
 					dbOptions: [
@@ -282,18 +306,20 @@ describe('Compaction filter', () => {
 						{ ...raw, name: 'table' },
 					],
 				},
-				async (_root, { db: table, dbPath }) => {
-					const withRules = RocksDatabase.open(dbPath, {
-						...raw,
-						name: 'table',
-						compactionFilter: bothRules,
-					});
+				async ({ db: root, dbPath }, { db: table }) => {
+					const opened = [undefined, 'table'].map((name) =>
+						RocksDatabase.open(dbPath, { ...raw, name, compactionFilter: bothRules })
+					);
 					try {
-						await putAll(table, { expired: expired(), live: live() });
-						await table.compact();
-						expect(present(table, ['expired', 'live'])).toEqual(['live']);
+						for (const db of [root, table]) {
+							await putAll(db, { expired: expired(), live: live() });
+							await db.compact();
+							expect(present(db, ['expired', 'live'])).toEqual(['live']);
+						}
 					} finally {
-						withRules.close();
+						for (const db of opened) {
+							db.close();
+						}
 					}
 				}
 			));
@@ -339,7 +365,7 @@ describe('Compaction filter', () => {
 				}
 			}));
 
-		it('rejects a mask the native layer would otherwise wrap', () => {
+		it('rejects rules the native layer would otherwise wrap or default', () => {
 			const path = generateDBPath();
 			const rules = {
 				expiration: true,
@@ -351,12 +377,16 @@ describe('Compaction filter', () => {
 				readBlobValues: false,
 			};
 			try {
-				for (const mask of [2 ** 32 + 1, 1.5, -1, NaN]) {
+				const bad: Record<string, unknown>[] = [
+					...[2 ** 32 + 1, 1.5, -1, NaN].map((mask) => ({ expirationExcludeFlags: mask })),
+					{ tombstone: true, tombstoneRetentionMs: undefined },
+					{ tombstone: true, tombstoneRetentionMs: null },
+				];
+				for (const fields of bad) {
 					const native = new NativeDatabase();
 					expect(
-						() =>
-							native.open(path, { compactionFilter: { ...rules, expirationExcludeFlags: mask } }),
-						String(mask)
+						() => native.open(path, { compactionFilter: { ...rules, ...fields } as never }),
+						JSON.stringify(fields)
 					).toThrow(RangeError);
 				}
 			} finally {

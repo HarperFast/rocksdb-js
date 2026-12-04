@@ -105,7 +105,17 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 	if (valueType != ValueType::kValue || existingValue == nullptr) {
 		return Decision::kKeep;
 	}
-	return recordIsRemovable(this->rules, *existingValue, this->cutoffMs) ? Decision::kRemove : Decision::kKeep;
+	if (!recordIsRemovable(this->rules, *existingValue, this->cutoffMs)) {
+		return Decision::kKeep;
+	}
+	this->removedAny = true;
+	return Decision::kRemove;
+}
+
+RecordCompactionFilter::~RecordCompactionFilter() {
+	if (this->removedAny) {
+		this->factory->recordRemoval(this->columnFamilyId);
+	}
 }
 
 rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterBlobByKey(
@@ -149,6 +159,39 @@ std::optional<RecordCompactionRules> RecordCompactionFilterFactory::getRules(uin
 	return it->second;
 }
 
+void RecordCompactionFilterFactory::compactionBegan(uint32_t columnFamilyId) {
+	std::lock_guard<std::mutex> lock(this->activityMutex);
+	++this->activity[columnFamilyId].running;
+}
+
+void RecordCompactionFilterFactory::recordRemoval(uint32_t columnFamilyId) noexcept {
+	std::lock_guard<std::mutex> lock(this->activityMutex);
+	auto it = this->activity.find(columnFamilyId);
+	if (it == this->activity.end()) {
+		this->removedUntracked = true;
+	} else {
+		it->second.removed = true;
+	}
+}
+
+bool RecordCompactionFilterFactory::compactionEnded(uint32_t columnFamilyId) noexcept {
+	std::lock_guard<std::mutex> lock(this->activityMutex);
+	bool removed = std::exchange(this->removedUntracked, false);
+	auto it = this->activity.find(columnFamilyId);
+	if (it != this->activity.end()) {
+		removed = removed || it->second.removed;
+		if (it->second.running > 0) {
+			--it->second.running;
+		}
+		// The mark outlives this job while another is running: that one may have
+		// set it, and its output is not visible until its own end.
+		if (it->second.running == 0) {
+			this->activity.erase(it);
+		}
+	}
+	return removed;
+}
+
 std::unique_ptr<rocksdb::CompactionFilter> RecordCompactionFilterFactory::CreateCompactionFilter(
 	const rocksdb::CompactionFilter::Context& context
 ) {
@@ -182,7 +225,9 @@ std::unique_ptr<rocksdb::CompactionFilter> RecordCompactionFilterFactory::Create
 	if (!cutoffMs) {
 		return nullptr;
 	}
-	return std::unique_ptr<rocksdb::CompactionFilter>(new (std::nothrow) RecordCompactionFilter(*rules, *cutoffMs));
+	return std::unique_ptr<rocksdb::CompactionFilter>(
+		new (std::nothrow) RecordCompactionFilter(*rules, *cutoffMs, this, context.column_family_id)
+	);
 }
 
 } // namespace rocksdb_js

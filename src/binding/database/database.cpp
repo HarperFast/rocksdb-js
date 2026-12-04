@@ -2698,7 +2698,12 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			double tombstoneExcludeFlags = 0;
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationExcludeFlags", expirationExcludeFlags));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneRetentionMs", rules.tombstoneRetentionMs));
+			// Has no default: a missing retention must not read as "remove at once".
+			double tombstoneRetentionMs = std::numeric_limits<double>::quiet_NaN();
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneRetentionMs", tombstoneRetentionMs));
+			if (rules.tombstone) {
+				rules.tombstoneRetentionMs = tombstoneRetentionMs;
+			}
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneExcludeFlags", tombstoneExcludeFlags));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
 			// Narrowing first would wrap an out-of-range or fractional mask into
@@ -2712,7 +2717,7 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 				rules.tombstoneExcludeFlags = static_cast<uint32_t>(tombstoneExcludeFlags);
 			}
 			if (!masksValid || !recordCompactionRulesAreValid(rules)) {
-				::napi_throw_range_error(env, nullptr, "compactionFilter has a negative or non-finite duration, or an exclude mask outside the 24 flag bits");
+				::napi_throw_range_error(env, nullptr, "compactionFilter has a missing, negative or non-finite duration, or an exclude mask outside the 24 flag bits");
 				return nullptr;
 			}
 			dbHandleOptions.compactionFilter = rules;

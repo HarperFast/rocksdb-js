@@ -1230,20 +1230,29 @@ void DBRegistry::OpenDB(
 	const std::shared_ptr<RecordCompactionFilterFactory>& compactionFilterFactory = entry.descriptor->compactionFilterFactory;
 	bool publishCompactionRules = false;
 	if (options.compactionFilter && compactionFilterFactory) {
-		const auto liveRules = compactionFilterFactory->getRules(columnDescriptor->column->GetID());
-		const bool rulesDiffer = liveRules && *liveRules != *options.compactionFilter;
+		const RecordCompactionRules liveRules =
+			compactionFilterFactory->getRules(columnDescriptor->column->GetID()).value_or(RecordCompactionRules());
+		const bool rulesDiffer = liveRules != *options.compactionFilter;
 		const bool columnInUse =
 			columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
-		if (rulesDiffer && columnInUse) {
+		// Rules that remove nothing are the same as none, so a handle that set
+		// them does not stop a later one from turning removal on.
+		if (rulesDiffer && columnInUse && !liveRules.empty()) {
 			throw rocksdb_js::DBException(
 				"ERR_COMPACTION_FILTER_CONFLICT",
 				"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
 					"open it with the same rules or leave the option unset"
 			);
 		}
-		publishCompactionRules = !liveRules || rulesDiffer;
-		if (publishCompactionRules) {
-			compactionFilterFactory->reserveRules(columnDescriptor->column->GetID());
+		if (rulesDiffer) {
+			// retireColumnFamily() forgets a dropped family's rules under this
+			// mutex, so a reservation made here is for a family still registered.
+			std::lock_guard<std::mutex> columnsLock(entry.descriptor->columnsMutex);
+			auto registered = entry.descriptor->columns.find(columnDescriptor->name);
+			if (registered != entry.descriptor->columns.end() && registered->second == columnDescriptor) {
+				compactionFilterFactory->reserveRules(columnDescriptor->column->GetID());
+				publishCompactionRules = true;
+			}
 		}
 	}
 

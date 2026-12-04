@@ -176,6 +176,30 @@ TEST(RecordCompactionFilter, CutoffFailsClosed) {
 	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, 0, 1).has_value());
 }
 
+TEST(RecordCompactionFilter, RemovalIsReportedUntilEveryOverlappingJobEnds) {
+	RecordCompactionFilterFactory factory;
+	factory.compactionBegan(1);
+	EXPECT_FALSE(factory.compactionEnded(1));
+
+	// The second job may be the one that removed, so both ends report it.
+	factory.compactionBegan(1);
+	factory.compactionBegan(1);
+	factory.recordRemoval(1);
+	EXPECT_TRUE(factory.compactionEnded(1));
+	EXPECT_TRUE(factory.compactionEnded(1));
+
+	factory.compactionBegan(1);
+	factory.compactionBegan(2);
+	factory.recordRemoval(2);
+	EXPECT_FALSE(factory.compactionEnded(1));
+	EXPECT_TRUE(factory.compactionEnded(2));
+
+	// A removal with no begin recorded is reported by the next end.
+	factory.recordRemoval(3);
+	EXPECT_TRUE(factory.compactionEnded(3));
+	EXPECT_FALSE(factory.compactionEnded(3));
+}
+
 TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	const std::filesystem::path dir = std::filesystem::temp_directory_path() / "rocksdb-js-record-compaction-filter";
 	std::filesystem::remove_all(dir);
@@ -210,7 +234,6 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	ASSERT_TRUE(db->CompactRange(rocksdb::CompactRangeOptions(), nullptr, nullptr).ok());
 	EXPECT_TRUE(exists("a"));
 
-	// Attached with empty rules.
 	factory->attach(db->GetRootDB());
 	factory->setRules(columnFamilyId, RecordCompactionRules());
 	write("b", expiring(nowMs - DAY));
