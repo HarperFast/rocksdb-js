@@ -7,6 +7,7 @@
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <unordered_set>
 #include "rocksdb/compaction_filter.h"
 #include "rocksdb/db.h"
 #include "rocksdb/slice.h"
@@ -52,18 +53,9 @@ std::optional<double> resolveCompactionCutoffMs(
 	std::optional<uint64_t> snapshotCount
 );
 
-class RecordCompactionFilterFactory;
-
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
 public:
-	RecordCompactionFilter(
-		const RecordCompactionRules& rules,
-		double cutoffMs,
-		RecordCompactionFilterFactory* factory,
-		uint32_t columnFamilyId
-	) : rules(rules), cutoffMs(cutoffMs), factory(factory), columnFamilyId(columnFamilyId) {}
-
-	~RecordCompactionFilter() override;
+	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) : rules(rules), cutoffMs(cutoffMs) {}
 
 	Decision FilterV3(
 		int level,
@@ -91,11 +83,6 @@ public:
 private:
 	const RecordCompactionRules rules;
 	const double cutoffMs;
-	// Outlives the filter: the column family's options own it.
-	RecordCompactionFilterFactory* const factory;
-	const uint32_t columnFamilyId;
-	// RocksDB calls one filter from one thread.
-	mutable bool removedAny = false;
 };
 
 /**
@@ -134,29 +121,25 @@ public:
 
 	/**
 	 * A removal is a write that no writer announced, so whoever caches by
-	 * version has to be told once it is visible. Call `compactionBegan()` and
-	 * `compactionEnded()` from the listener callbacks that bracket a compaction
-	 * job; `compactionEnded()` returns true when a job of that column family
-	 * that may not have been visible before now removed a record.
+	 * version has to be told once it is visible. A filter has no job id, so the
+	 * removal is attributed through the thread: RocksDB runs a subcompaction,
+	 * its filter calls and both subcompaction callbacks on one thread. Call
+	 * these from the listener callbacks of the same name; `compactionEnded()`
+	 * returns true once for a job in which a subcompaction removed a record.
 	 */
-	void compactionBegan(uint32_t columnFamilyId);
-	bool compactionEnded(uint32_t columnFamilyId) noexcept;
-
-	void recordRemoval(uint32_t columnFamilyId) noexcept;
+	static void subcompactionBegan() noexcept;
+	void subcompactionEnded(int jobId) noexcept;
+	bool compactionEnded(int jobId) noexcept;
 
 private:
-	struct Activity {
-		uint32_t running = 0;
-		bool removed = false;
-	};
-
 	std::atomic<rocksdb::DB*> db{ nullptr };
 	mutable std::mutex rulesMutex;
 	std::unordered_map<uint32_t, std::optional<RecordCompactionRules>> rules;
-	std::mutex activityMutex;
-	std::unordered_map<uint32_t, Activity> activity;
-	// A removal by a job whose begin callback RocksDB skipped.
-	bool removedUntracked = false;
+	std::mutex removingJobsMutex;
+	std::unordered_set<int> removingJobs;
+	// Set when a job could not be recorded; every later job then reports a
+	// removal, which costs sweeps and loses none.
+	bool attributionLost = false;
 };
 
 } // namespace rocksdb_js

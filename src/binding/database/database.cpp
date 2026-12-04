@@ -2674,8 +2674,7 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
-	// The TypeScript layer validates the public option. This repeats the checks
-	// that decide what a compaction deletes, for a caller of the binding itself.
+	// Repeats the TypeScript layer's checks for a caller of the binding itself.
 	{
 		napi_value filter;
 		napi_valuetype filterType;
@@ -2683,31 +2682,44 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		NAPI_STATUS_THROWS(::napi_typeof(env, filter, &filterType));
 		if (filterType == napi_object) {
 			RecordCompactionRules rules;
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationGraceMs", rules.expirationGraceMs));
+			// Absent keeps `out`; anything but a number, null included, is refused
+			// rather than read as the default.
+			bool numbersValid = true;
+			const auto readNumber = [&](const char* name, double& out) {
+				napi_value value;
+				napi_valuetype type;
+				if (::napi_get_named_property(env, filter, name, &value) != napi_ok ||
+					::napi_typeof(env, value, &type) != napi_ok) {
+					numbersValid = false;
+				} else if (type != napi_undefined) {
+					numbersValid = numbersValid && type == napi_number && ::napi_get_value_double(env, value, &out) == napi_ok;
+				}
+			};
 			double expirationExcludeFlags = 0;
 			double tombstoneExcludeFlags = 0;
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationExcludeFlags", expirationExcludeFlags));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
 			// Has no default: a missing retention must not read as "remove at once".
 			double tombstoneRetentionMs = std::numeric_limits<double>::quiet_NaN();
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneRetentionMs", tombstoneRetentionMs));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
+			readNumber("expirationGraceMs", rules.expirationGraceMs);
+			readNumber("expirationExcludeFlags", expirationExcludeFlags);
+			readNumber("tombstoneRetentionMs", tombstoneRetentionMs);
+			readNumber("tombstoneExcludeFlags", tombstoneExcludeFlags);
 			if (rules.tombstone) {
 				rules.tombstoneRetentionMs = tombstoneRetentionMs;
 			}
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneExcludeFlags", tombstoneExcludeFlags));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
 			// Narrowing first would wrap an out-of-range or fractional mask into
 			// one that looks valid.
 			const auto isFlagMask = [](double mask) {
 				return mask >= 0 && mask <= RECORD_FLAGS_MASK && mask == std::floor(mask);
 			};
-			const bool masksValid = isFlagMask(expirationExcludeFlags) && isFlagMask(tombstoneExcludeFlags);
-			if (masksValid) {
+			numbersValid = numbersValid && isFlagMask(expirationExcludeFlags) && isFlagMask(tombstoneExcludeFlags);
+			if (numbersValid) {
 				rules.expirationExcludeFlags = static_cast<uint32_t>(expirationExcludeFlags);
 				rules.tombstoneExcludeFlags = static_cast<uint32_t>(tombstoneExcludeFlags);
 			}
-			if (!masksValid || !recordCompactionRulesAreValid(rules)) {
+			if (!numbersValid || !recordCompactionRulesAreValid(rules)) {
 				::napi_throw_range_error(env, nullptr, "compactionFilter has a missing, negative or non-finite duration, or an exclude mask outside the 24 flag bits");
 				return nullptr;
 			}
