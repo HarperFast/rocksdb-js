@@ -1033,7 +1033,6 @@ private:
 			uncommittedTransactionPositions.insert(it, UncommittedPosition{ pos, {}, {} });
 		}
 	}
-	/** `readable` is false for a batch a committed read does not return. */
 	void positionErase(LogPosition pos, bool readable = true) {
 		auto it = std::lower_bound(uncommittedTransactionPositions.begin(), uncommittedTransactionPositions.end(), pos,
 			[](const UncommittedPosition& entry, const LogPosition& value) { return entry.position < value; });

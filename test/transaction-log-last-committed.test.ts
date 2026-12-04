@@ -190,8 +190,9 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 					await competitorCommitted;
 					return;
 				}
-				expect(txn.logWritten()).toBe(true);
+				const logWritten = txn.logWritten();
 				retried();
+				expect(logWritten).toBe(true);
 				await gate;
 			});
 			await firstStaged;

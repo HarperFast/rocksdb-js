@@ -456,6 +456,48 @@ TEST_F(AppendBoundary, AnAppendThatLandsNothingGivesUpItsWatermarkKey) {
 	std::filesystem::remove_all(storePath);
 }
 
+TEST_F(AppendBoundary, AnAppendThatLandsNothingLeavesTheHeadBelowAKeptUnclosedPrefix) {
+	auto storePath = uniqueLogPath("failed-append-prefix");
+	std::filesystem::remove(storePath);
+	std::filesystem::create_directories(storePath);
+	{
+		rocksdb_js::TransactionLogStore store(
+			"failed-append-prefix", storePath, 0, std::chrono::milliseconds(0), 0
+		);
+		rocksdb_js::LogPosition position;
+		auto batch = makeBatch(1001.0, { "unclosed-entry" });
+		store.writeBatch(batch, position);
+		store.commitFinished(position, []() -> rocksdb::SequenceNumber { return 1; });
+		store.close();
+	}
+	{
+		// Without the flag the entry is an unclosed prefix recovery cannot prove, so it is kept.
+		std::fstream file(storePath / "1.txnlog", std::ios::binary | std::ios::in | std::ios::out);
+		file.seekp(TRANSACTION_LOG_FILE_HEADER_SIZE + 12);
+		file.put(0);
+	}
+	{
+		auto store = rocksdb_js::TransactionLogStore::load(storePath, 0, std::chrono::milliseconds(0), 0);
+		rocksdb_js::TransactionLogStoreStats before;
+		store->collectStats(before);
+		ASSERT_TRUE(before.hasLastCommittedPosition);
+		ASSERT_LT(before.lastCommittedPosition, before.nextLogPosition);
+
+		g_writev_budget_bytes = 0;
+		rocksdb_js::LogPosition failedPosition;
+		auto failed = makeBatch(1002.0, { "failed-entry" });
+		EXPECT_THROW(store->writeBatch(failed, failedPosition), rocksdb_js::DBException);
+		g_writev_budget_bytes = kUnlimitedWritevBudget;
+
+		rocksdb_js::TransactionLogStoreStats after;
+		store->collectStats(after);
+		EXPECT_EQ(after.lastCommittedPosition.logSequenceNumber, before.lastCommittedPosition.logSequenceNumber);
+		EXPECT_EQ(after.lastCommittedPosition.positionInLogFile, before.lastCommittedPosition.positionInLogFile);
+		store->close();
+	}
+	std::filesystem::remove_all(storePath);
+}
+
 TEST_F(AppendBoundary, FailedPartialAppendImmediatelyRotatesTheStore) {
 	auto storePath = uniqueLogPath("store-rotation");
 	std::filesystem::remove(storePath);

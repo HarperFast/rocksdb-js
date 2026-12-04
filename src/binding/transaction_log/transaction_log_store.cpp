@@ -903,13 +903,14 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.oldestSequenceNumber = this->sequenceFiles.empty() ? 0 : this->sequenceFiles.begin()->first;
 
 	this->seedLastCommittedPositionLocked(flushedPosition);
-	if (this->lastCommittedPosition->fullPosition > 0) {
+	// A purge can remove the segment the transaction starts in while the head stays past it, so
+	// the loop below reports it only when it finds that segment.
+	uint32_t lastCommittedBatchSequence = 0;
+	if (this->lastCommittedPosition->logSequenceNumber != 0) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
-		// A purge can remove the segment the transaction starts in while the head stays past it.
-		if (this->lastCommittedBatch && this->lastCommittedBatch.start < *this->lastCommittedPosition &&
-			this->sequenceFiles.count(this->lastCommittedBatch.start.logSequenceNumber) > 0) {
-			out.lastCommittedTransaction = this->lastCommittedBatch;
+		if (this->lastCommittedBatch && this->lastCommittedBatch.start < *this->lastCommittedPosition) {
+			lastCommittedBatchSequence = this->lastCommittedBatch.start.logSequenceNumber;
 		}
 	}
 
@@ -921,6 +922,9 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		// under-reports totalSizeBytes for those until something opens them.
 		uint32_t fileSize = logFile->size.load(std::memory_order_relaxed);
 		out.totalSizeBytes += fileSize;
+		if (seq == lastCommittedBatchSequence) {
+			out.lastCommittedTransaction = this->lastCommittedBatch;
+		}
 		if (seq == this->currentSequenceNumber) {
 			out.currentFileSize = fileSize;
 		}
@@ -1908,11 +1912,11 @@ void TransactionLogStore::writeBatch(
 		if (batchStart.logSequenceNumber == 0) {
 			// Nothing of this batch is in the log, and the next append can be handed the same tail
 			// position as its key: give the key up, or this transaction's close would release that
-			// append's batch.
+			// append's batch. The head stays where it is: nothing was added for it to pass, and after
+			// a reopen it can be below a kept unclosed prefix that only a commit may pass.
 			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 			this->positionErase(logPosition, /*readable=*/false);
 			this->positionInsert(this->nextLogPosition);
-			*this->lastCommittedPosition = this->fullyCommittedPosition();
 			if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
 				this->positionReleased.notify_all();
 			}
@@ -1926,7 +1930,6 @@ void TransactionLogStore::writeBatch(
 		if (cancellable) {
 			this->cancellablePositions.push_back(logPosition);
 		}
-		// Appends are serialized, so nothing was inserted after this batch's key.
 		if (!this->uncommittedTransactionPositions.empty()) {
 			auto& last = this->uncommittedTransactionPositions.back();
 			if (!(last.position < logPosition) && !(logPosition < last.position)) {

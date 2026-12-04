@@ -535,9 +535,9 @@ const stats: TransactionLogStats = log.getStats();
   - `offset: number` The byte offset within that file.
 - `lastCommittedTransaction: object | undefined` The last transaction a query returns before
   `lastCommittedPosition`, from the same snapshot: `log.query({ startPosition })` from it returns
-  that transaction's entries first. `undefined` until a logged transaction ends in this process (an
-  empty log, and again after a restart) and once retention removes the segment it
-  starts in. A transaction marked aborted is never reported. See `log.getStats()` in the README.
+  that transaction's entries first. `undefined` until `lastCommittedPosition` passes one logged since the
+  log was opened (an empty log, and again after a restart or a close and reopen) and once retention
+  removes the segment it starts in. A transaction marked aborted is never reported. See `log.getStats()` in the README.
   - `sequence: number` The log file the transaction's first entry is in.
   - `offset: number` The byte offset of that entry.
   - `timestamp: number` The transaction's timestamp, carried by each of its entries.
