@@ -648,7 +648,8 @@ enum class AsyncExceptionStage : int {
 	// completeLockCallback() after onLockCallbackComplete() and its delay seam, with the pin held.
 	LockComplete = 6,
 	RetryContext = 7,
-	RetryTsfn = 8
+	RetryTsfn = 8,
+	ResetTransaction = 9
 };
 
 inline std::atomic<int>& asyncExceptionStage() {

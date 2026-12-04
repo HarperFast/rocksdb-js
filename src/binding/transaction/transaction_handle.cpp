@@ -59,13 +59,36 @@ TransactionHandle::TransactionHandle(napi_env env, std::shared_ptr<DBHandle> dbH
 }
 
 void TransactionHandle::resetTransaction(DBDescriptor* descriptor) {
-	// clear/delete the previous transaction and create a new transaction so that it can be retried
+	// Begin the replacement before touching any state, so a throw (bad_alloc) leaves the handle on
+	// its previous, still-valid transaction rather than on a deleted one.
+	rocksdb::WriteOptions writeOptions;
+	writeOptions.disableWAL = this->disableWAL;
+	auto begin = [&](auto* db, const auto& txnOptions) {
+		if (this->txn && consumeAsyncExceptionForTesting(AsyncExceptionStage::ResetTransaction)) {
+			throw std::bad_alloc();
+		}
+		return db->BeginTransaction(writeOptions, txnOptions);
+	};
+	std::unique_ptr<rocksdb::Transaction> fresh;
+	if (descriptor->mode == DBMode::Pessimistic) {
+		auto* tdb = static_cast<rocksdb::TransactionDB*>(descriptor->db.get());
+		rocksdb::TransactionOptions txnOptions;
+		fresh.reset(begin(tdb, txnOptions));
+	} else if (descriptor->mode == DBMode::Optimistic) {
+		auto* odb = static_cast<rocksdb::OptimisticTransactionDB*>(descriptor->db.get());
+		rocksdb::OptimisticTransactionOptions txnOptions;
+		fresh.reset(begin(odb, txnOptions));
+	} else {
+		throw rocksdb_js::DBException("Invalid database");
+	}
+
 	this->closeIterators();
 	if (this->txn) {
 		this->txn->ClearSnapshot();
 		delete this->txn;
 		this->retries++;
 	}
+	this->txn = fresh.release();
 
 	this->logEntryBatch.reset();
 	this->touchedColumnFamilies.clear();
@@ -76,21 +99,6 @@ void TransactionHandle::resetTransaction(DBDescriptor* descriptor) {
 		const DBSettings& settings = DBSettings::getInstance();
 		this->abortMarkers = settings.getTransactionLogAbortMarkers();
 		this->agedIntents = this->abortMarkers && settings.getTransactionLogWriteIntents();
-	}
-
-	rocksdb::WriteOptions writeOptions;
-	writeOptions.disableWAL = this->disableWAL;
-
-	if (descriptor->mode == DBMode::Pessimistic) {
-		auto* tdb = static_cast<rocksdb::TransactionDB*>(descriptor->db.get());
-		rocksdb::TransactionOptions txnOptions;
-		this->txn = tdb->BeginTransaction(writeOptions, txnOptions);
-	} else if (descriptor->mode == DBMode::Optimistic) {
-		auto* odb = static_cast<rocksdb::OptimisticTransactionDB*>(descriptor->db.get());
-		rocksdb::OptimisticTransactionOptions txnOptions;
-		this->txn = odb->BeginTransaction(writeOptions, txnOptions);
-	} else {
-		throw rocksdb_js::DBException("Invalid database");
 	}
 }
 

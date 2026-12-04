@@ -179,3 +179,34 @@ describe('Coordinated retry setup exceptions', () => {
 		}
 	);
 });
+
+describe('Commit retry reset exceptions', () => {
+	const modes = ['0', '1', '2', 'inline'];
+	it
+		.skipIf(!!process.versions.deno)
+		.each(modes.flatMap((mode) => ['async', 'sync'].map((kind) => ({ mode, kind }))))(
+		'rejects, refuses a recommit and keeps the transaction abortable (kind=$kind, mode=$mode)',
+		{ timeout: 30_000 },
+		async ({ mode, kind }) => {
+			const { code, signal, stdout, stderr, timedOut } = await runChild(
+				process.execPath,
+				[join(__dirname, 'fixtures', 'fork-commit-reset-exception.mts'), generateDBPath(), kind],
+				{
+					deadlineMs: 20_000,
+					env: {
+						...process.env,
+						ROCKSDB_JS_COMMIT_THREAD: mode === 'inline' ? '1' : mode,
+						...(mode === 'inline' ? { ROCKSDB_JS_COMMIT_THREAD_START_FAILURE: '1' } : {}),
+					},
+				}
+			);
+			expect({ code, signal, stderr, timedOut }).toEqual({
+				code: 0,
+				signal: null,
+				stderr: '',
+				timedOut: false,
+			});
+			expect(stdout).toContain('"ok":true');
+		}
+	);
+});
