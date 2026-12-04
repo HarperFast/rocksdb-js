@@ -381,6 +381,10 @@ describe('Compaction filter', () => {
 					...[2 ** 32 + 1, 1.5, -1, NaN].map((mask) => ({ expirationExcludeFlags: mask })),
 					{ tombstone: true, tombstoneRetentionMs: undefined },
 					{ tombstone: true, tombstoneRetentionMs: null },
+					{ expirationGraceMs: null },
+					{ expirationGraceMs: '5' },
+					{ expirationExcludeFlags: null },
+					{ tombstoneExcludeFlags: null },
 				];
 				for (const fields of bad) {
 					const native = new NativeDatabase();

@@ -158,10 +158,12 @@ code cannot state.
 - **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
   slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
   `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed
-  something. Filters report removals per family, not per job, so `compactionEnded()` keeps reporting
-  one until no job of the family is running: the job that removed may end after the one that
-  observes the mark. RocksDB skips both callbacks during shutdown, when the database's slots stop
-  matching anyway (a reopen has a new `vtEpoch`).
+  something. A filter is given no job id, so the removal is attributed through the thread: RocksDB
+  runs a subcompaction's filter calls between `OnSubcompactionBegin` and `OnSubcompactionCompleted`
+  on one thread (`CompactionJob::ProcessLocalKeyValueCompaction`), and the completed callback
+  carries the job id that `OnCompactionCompleted` later reports. Re-check that on a RocksDB upgrade.
+  RocksDB skips the callbacks during shutdown, when the database's slots stop matching anyway (a
+  reopen has a new `vtEpoch`).
 
 `test/native/record_compaction_filter_test.cc` covers the decision and the cutoff;
 `test/compaction-filter.test.ts` covers the open rules and real compactions under a snapshot.
