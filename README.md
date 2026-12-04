@@ -681,8 +681,9 @@ follower.catchUpWithPrimarySync();
 
 ### `db.clear(): Promise<void>`
 
-Asynchronously removes all data in the current database (column family) and frees the space it
-used.
+Asynchronously removes all data in the current database (column family). The space it used is
+normally freed before the promise resolves; files an open reader still holds, or a clear cancelled by
+a close, are freed by a later compaction.
 
 Every write that finished before `clear()` was called is removed, and a write made after it resolves
 is kept. A write that races the clear may or may not survive. Transactions are not aborted, and a

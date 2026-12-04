@@ -64,10 +64,10 @@ rocksdb::Status deleteRemainingKeys(
 			end = std::move(last);
 		}
 		return status;
-	} catch (const std::exception& e) {
-		return rocksdb::Status::Aborted("Clear failed to delete the remaining keys", e.what());
 	} catch (...) {
-		return rocksdb::Status::Aborted("Clear failed to delete the remaining keys");
+		// clearSync() has no exception boundary; a status without a message
+		// cannot itself fail to allocate
+		return rocksdb::Status::Aborted();
 	}
 }
 
@@ -198,9 +198,7 @@ rocksdb::Status DBHandle::clear(std::atomic<bool>* compactCanceled) {
 			}
 		}
 	} epilogue{ clearEpoch, this->enableVerificationTable };
-	// Frees the space at once, but skips files a compaction holds; the range
-	// deletion after it removes what they still contain. It runs even if this
-	// fails part-way, so the family still ends empty and the error is reported.
+	// skips files a compaction holds; the post-pass runs even if this fails
 	rocksdb::Status clearStatus = rocksdb::DeleteFilesInRange(
 		this->descriptor->db.get(), this->columnDescriptor->column.get(), nullptr, nullptr
 	);
@@ -211,8 +209,7 @@ rocksdb::Status DBHandle::clear(std::atomic<bool>* compactCanceled) {
 		clearStatus = remainingStatus;
 	}
 	if (!end.empty()) {
-		// best effort: the keys are already deleted, so a cancelled or failed
-		// compaction only leaves the space to a later one
+		// frees the skipped files; best effort, as the keys are already deleted
 		const rocksdb::Slice startSlice(start);
 		const rocksdb::Slice endSlice(end);
 		rocksdb::Status reclaimStatus = this->descriptor->compactRange(

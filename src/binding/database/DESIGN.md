@@ -401,7 +401,8 @@ the compaction that held them.
   or the page cache would let a crash bring every cleared key back, where `DeleteFilesInRange` was
   durable through the MANIFEST. The sync is paid only when keys remained.
 - **The post-pass runs even when `DeleteFilesInRange` fails.** That call can fail after deleting some
-  files; the clear still reports its error, but leaves the family empty rather than half-cleared.
+  files; the clear still reports its error (the first error wins), but leaves the family empty
+  rather than half-cleared.
 - **Reclaiming is best effort.** Once the tombstone is written the keys are gone, so a failed or
   cancelled reclaim compaction still returns success and a later compaction frees the space. It takes
   the same cancel token as the clear's first compaction, so a close does not wait it out.
@@ -414,12 +415,13 @@ the compaction that held them.
   free space still needs the last key, because bytewise order has no largest key, and it writes a
   tombstone on every clear. It also breaks the cancellation contract: a close that cancels the
   compaction reports "Database closed during clear operation", which today means nothing was deleted.
-- **Not by stopping the compaction.** `PauseBackgroundWork()` or aborting compactions around
-  `DeleteFilesInRange` is database-wide: it waits for every running compaction on every family and
-  makes a concurrent `compact()` or `clear()` on the same descriptor fail as paused. Per-family
-  `disable_auto_compactions` persists to the OPTIONS file and cannot stop a compaction that already
-  started, which is the failing case. Each would still leave the memtable and L0 files, so the
-  post-pass would remain.
+- **Not by stopping the compaction.** `PauseBackgroundWork()` around `DeleteFilesInRange` is
+  database-wide: it waits for every running compaction and pauses flushes on every family.
+  `AbortCompactions(cf)` is per family, but until `ResumeCompactions(cf)` it rejects every
+  `CompactRange()` on that family, so a concurrent `compact()` or `clear()` there would fail as
+  paused. Per-family `disable_auto_compactions` persists to the OPTIONS file and cannot stop a
+  compaction that already started, which is the failing case. The tombstone needs none of these and
+  does not depend on how a RocksDB release schedules compactions.
 - **Drop is not affected.** `drop()` of a named family uses `DropColumnFamily`; only `drop()` of the
   default family runs `clear()`, and gets this fix with it. `clear()` is the binding's only
   `DeleteFilesInRange` caller.
