@@ -1,3 +1,4 @@
+import { childEnv } from './config.ts';
 import { writeFileAtomic } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
@@ -42,7 +43,7 @@ const LINUX_FS_TYPES: Record<number, string> = {
 };
 
 function run(command: string, args: string[]): string {
-	const result = spawnSync(command, args, { encoding: 'utf8', timeout: 5000 });
+	const result = spawnSync(command, args, { encoding: 'utf8', env: childEnv(), timeout: 5000 });
 	return result.status === 0 ? result.stdout : '';
 }
 
@@ -170,11 +171,13 @@ export function computeProfileHash(machine: Omit<Machine, 'profileHash' | 'machi
 }
 
 /** A random id kept in the config directory, so runs from one machine can be told apart from runs on identical hardware. */
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
 export function loadMachineId(configDir: string): string {
 	const file = join(configDir, 'machine-id');
 	try {
 		const id = readFileSync(file, 'utf8').trim();
-		if (/^[0-9a-f-]{36}$/.test(id)) {
+		if (UUID.test(id)) {
 			return id;
 		}
 	} catch {
@@ -197,7 +200,7 @@ export function loadMachineId(configDir: string): string {
 		rmSync(temp, { force: true });
 	}
 	const existing = readFileSync(file, 'utf8').trim();
-	if (/^[0-9a-f-]{36}$/.test(existing)) {
+	if (UUID.test(existing)) {
 		return existing;
 	}
 	// Repairing an unusable file: another run may repair it too, so return whichever id landed.

@@ -38,6 +38,14 @@ jobs:
           node-version: 24
           registry-url: 'https://registry.npmjs.org'
 
+      # A published version cannot be replaced, and its manifest becomes the permanent record of
+      # its workload hashes, so only main publishes.
+      - name: Require main
+        if: ${{ !inputs.dry-run && github.ref != 'refs/heads/main' }}
+        run: |
+          echo "::error::Publish from main; this run is on $GITHUB_REF"
+          exit 1
+
       - name: Install dependencies
         run: pnpm install --ignore-scripts --frozen-lockfile
 

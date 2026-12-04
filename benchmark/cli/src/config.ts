@@ -17,6 +17,7 @@ export interface Paths {
 	dataDir: string;
 }
 
+/** An empty variable counts as unset, as XDG specifies; otherwise files would land in the current directory. */
 export function resolvePaths(
 	env: NodeJS.ProcessEnv = process.env,
 	platform: NodeJS.Platform = process.platform,
@@ -24,12 +25,12 @@ export function resolvePaths(
 ): Paths {
 	const configBase =
 		platform === 'win32'
-			? (env.APPDATA ?? join(home, 'AppData', 'Roaming'))
-			: (env.XDG_CONFIG_HOME ?? join(home, '.config'));
+			? env.APPDATA || join(home, 'AppData', 'Roaming')
+			: env.XDG_CONFIG_HOME || join(home, '.config');
 	const cacheBase =
 		platform === 'win32'
-			? (env.LOCALAPPDATA ?? join(home, 'AppData', 'Local'))
-			: (env.XDG_CACHE_HOME ?? join(home, '.cache'));
+			? env.LOCALAPPDATA || join(home, 'AppData', 'Local')
+			: env.XDG_CACHE_HOME || join(home, '.cache');
 	const configDir = join(configBase, 'rocksdb-js-bench');
 	const cacheDir = join(cacheBase, 'rocksdb-js-bench');
 	return {
@@ -37,7 +38,7 @@ export function resolvePaths(
 		configFile: join(configDir, '.env'),
 		cacheDir,
 		versionsDir: join(cacheDir, 'versions'),
-		dataDir: env.ROCKSDB_JS_BENCH_DATA_DIR ?? join(cacheDir, 'data'),
+		dataDir: env.ROCKSDB_JS_BENCH_DATA_DIR || join(cacheDir, 'data'),
 	};
 }
 

@@ -16,26 +16,31 @@ const { id, path, suiteFile, workerId } = workerData[WORKER_DATA_KEY] as {
 };
 const port = parentPort!;
 
-function reply(error?: unknown): void {
-	port.postMessage(
-		error === undefined
-			? { done: true }
-			: { error: error instanceof Error ? (error.stack ?? error.message) : String(error) }
-	);
+function done(): void {
+	port.postMessage({ done: true });
 }
+
+function fail(error: unknown): void {
+	port.postMessage({
+		error: error instanceof Error ? (error.stack ?? error.message) : String(error),
+	});
+}
+
+/** A failure that remembers it happened even when the thrown value is `undefined`. */
+type Failure = { error: unknown } | undefined;
 
 let entry: RegisteredBenchmark | undefined;
 let ctx: BenchmarkContext | undefined;
 
 /** Closes this worker's handle even when setup or teardown failed; siblings share the path. */
-async function close(): Promise<unknown> {
+async function close(): Promise<Failure> {
 	if (!entry || !ctx) {
 		return undefined;
 	}
 	try {
 		await entry.store.close(ctx.db);
 	} catch (error) {
-		return error;
+		return { error };
 	}
 }
 
@@ -49,7 +54,7 @@ try {
 	await entry.definition.setup?.(ctx);
 } catch (error) {
 	await close();
-	reply(error);
+	fail(error);
 	process.exit(1);
 }
 
@@ -58,25 +63,25 @@ port.on('message', async (message: 'bench' | 'teardown') => {
 	if (message === 'bench') {
 		try {
 			await definition.bench(ctx!);
-			reply();
+			done();
 		} catch (error) {
-			reply(error);
+			fail(error);
 		}
 		return;
 	}
-	let failure: unknown;
+	let failure: Failure;
 	try {
 		await definition.teardown?.(ctx!);
 	} catch (error) {
-		failure = error;
+		failure = { error };
 	}
-	const closeError = await close();
-	failure ??= closeError;
-	if (failure !== undefined) {
-		reply(failure);
+	const closeFailure = await close();
+	failure ??= closeFailure;
+	if (failure) {
+		fail(failure.error);
 		process.exit(1);
 	}
-	reply();
+	done();
 	port.close();
 });
-reply();
+done();

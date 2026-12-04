@@ -2,12 +2,14 @@ import { seedRandom } from './data.ts';
 import { type BenchmarkContext, type RegisteredBenchmark, WORKER_DATA_KEY } from './registry.ts';
 import { createDbPath, loadTarget, removeDbPath } from './target.ts';
 import { extname } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
 /** A benchmark's own deadline; its Vitest test gets a little longer so this one reports first. */
 export const DEFAULT_TIMEOUT_MS: number = 10 * 60_000;
 const SINGLE_TIME_MS = 5000;
+const FAILURE_TEARDOWN_MS = 10_000;
 const WORKER_TIME_MS = 2000;
 
 interface VitestBenchContext {
@@ -69,6 +71,7 @@ class BenchmarkWorker {
 	readonly #worker: Worker;
 	#pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
 	#failure: Error | undefined;
+	#current: Promise<void> = Promise.resolve();
 	readonly exited: Promise<number>;
 
 	constructor(entry: RegisteredBenchmark, suiteFile: string, path: string, workerId: number) {
@@ -113,10 +116,31 @@ class BenchmarkWorker {
 		const reply = new Promise<void>((resolve, reject) => {
 			this.#pending = { resolve, reject };
 		});
+		this.#current = reply.then(
+			() => {},
+			() => {}
+		);
 		if (message) {
 			this.#worker.postMessage(message);
 		}
 		return reply;
+	}
+
+	/**
+	 * Lets the phase in flight finish, then tears down so the worker closes its database and exits.
+	 * Never throws; a worker that already failed is left to `terminate()`.
+	 */
+	async shutdownQuietly(): Promise<void> {
+		await this.#current;
+		if (this.#failure) {
+			return;
+		}
+		try {
+			await this.request('teardown');
+			await this.exited;
+		} catch {
+			// It failed during teardown; terminate() handles it.
+		}
 	}
 
 	terminate(): Promise<number> {
@@ -177,6 +201,12 @@ export async function runWorkers(
 		if (clean) {
 			removeDbPath(path);
 		} else {
+			// The healthy workers still hold the database open, some with work in flight: let them
+			// close it before anything is terminated, within a bound in case one is stalled.
+			await Promise.race([
+				Promise.allSettled(workers.map((worker) => worker.shutdownQuietly())),
+				delay(FAILURE_TEARDOWN_MS, undefined, { ref: false }),
+			]);
 			await Promise.all(workers.map((worker) => worker.terminate()));
 			console.warn(`Benchmark "${entry.id}" did not tear down cleanly; keeping ${path}`);
 		}

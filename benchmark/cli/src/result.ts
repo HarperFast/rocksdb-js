@@ -84,7 +84,6 @@ export interface RawResult {
 export interface RawRun {
 	runtime: { name: 'node' | 'bun'; version: string };
 	versions: { rocksdbJs: string | undefined; rocksdb: string | undefined };
-	/** The Vitest and Tinybench versions the run actually resolved. */
 	measurement: { vitest: string; tinybench: string };
 	results: RawResult[];
 }

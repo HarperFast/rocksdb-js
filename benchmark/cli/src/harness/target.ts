@@ -30,7 +30,7 @@ export function availableFeatures(): Set<string> | undefined {
 }
 
 export function dataDir(): string {
-	const dir = process.env.ROCKSDB_JS_BENCH_DATA_DIR ?? join('benchmark', 'data');
+	const dir = process.env.ROCKSDB_JS_BENCH_DATA_DIR || join('benchmark', 'data');
 	const absolute = isAbsolute(dir) ? dir : resolve(dir);
 	mkdirSync(absolute, { recursive: true });
 	if (process.platform === 'linux' && statfsSync(absolute).type === TMPFS_MAGIC) {

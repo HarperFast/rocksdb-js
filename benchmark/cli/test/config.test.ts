@@ -53,6 +53,16 @@ describe('validateServerUrl', () => {
 });
 
 describe('resolvePaths', () => {
+	it('treats an empty variable as unset rather than the current directory', () => {
+		const paths = resolvePaths(
+			{ XDG_CONFIG_HOME: '', XDG_CACHE_HOME: '', ROCKSDB_JS_BENCH_DATA_DIR: '' },
+			'linux',
+			'/home/u'
+		);
+		expect(paths.configFile).toBe('/home/u/.config/rocksdb-js-bench/.env');
+		expect(paths.dataDir).toBe('/home/u/.cache/rocksdb-js-bench/data');
+	});
+
 	it('follows XDG on POSIX and APPDATA on Windows', () => {
 		const posix = resolvePaths(
 			{ XDG_CONFIG_HOME: '/cfg', XDG_CACHE_HOME: '/cache' },

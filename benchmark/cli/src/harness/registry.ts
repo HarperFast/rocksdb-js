@@ -81,6 +81,10 @@ export function register(
 	kind: RegisteredBenchmark['kind'],
 	path: readonly string[] = describePath
 ): RegisteredBenchmark {
+	const { numWorkers } = definition;
+	if (numWorkers !== undefined && (!Number.isInteger(numWorkers) || numWorkers < 1)) {
+		throw new Error(`numWorkers must be a positive integer; received ${numWorkers}`);
+	}
 	const name = definition.name ?? store.name;
 	const id = benchmarkId(path, name);
 	if (registry.has(id)) {

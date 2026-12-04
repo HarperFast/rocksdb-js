@@ -32,6 +32,19 @@ describe('registry', () => {
 		expect(registeredBenchmarks()).toContain(entry);
 		expect(() => register({ bench() {} }, rocksdbStore, 'single', path)).toThrow(/Duplicate/);
 	});
+
+	it('refuses a worker count that is not a positive integer', () => {
+		for (const numWorkers of [0, -1, 1.5, Number.NaN]) {
+			expect(() =>
+				register(
+					{ name: `workers ${numWorkers}`, numWorkers, bench() {} },
+					rocksdbStore,
+					'worker',
+					['registry']
+				)
+			).toThrow(/positive integer/);
+		}
+	});
 });
 
 describe('concurrent', () => {

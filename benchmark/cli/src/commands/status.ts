@@ -1,5 +1,5 @@
 import { listRuns, whoami } from '../api.ts';
-import { type Credentials, type Paths, resolveCredentials } from '../config.ts';
+import { childEnv, type Credentials, type Paths, resolveCredentials } from '../config.ts';
 import type { RunSummary } from '../contract.ts';
 import type { BenchmarkMode } from '../harness/registry.ts';
 import {
@@ -39,7 +39,11 @@ export function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
 	if (name === (process.versions.bun ? 'bun' : 'node')) {
 		return { name, major: semver.major(process.versions.bun ?? process.versions.node) };
 	}
-	const result = spawnSync(name, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+	const result = spawnSync(name, ['--version'], {
+		encoding: 'utf8',
+		env: childEnv(),
+		timeout: 10_000,
+	});
 	const major = result.status === 0 ? semver.coerce(result.stdout)?.major : undefined;
 	return major === undefined ? { name } : { name, major };
 }
