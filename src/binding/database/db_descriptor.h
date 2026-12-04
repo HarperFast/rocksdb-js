@@ -1038,7 +1038,10 @@ public:
 		// running as admitted async work. See DBHandle::compactCancelRequested.
 		// Close-initiated compaction passes nullptr and opts out: nothing
 		// external is waiting on it.
-		std::atomic<bool>* canceled = nullptr
+		std::atomic<bool>* canceled = nullptr,
+		// Whether a family with compaction-filter rules also has its bottommost
+		// level rewritten, which is what removes records already settled there.
+		bool sweepFiltered = false
 	);
 };
 

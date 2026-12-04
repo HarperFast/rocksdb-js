@@ -1830,6 +1830,10 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	if (options.compactionFilter && !options.readOnly && options.secondaryPath.empty()) {
 		compactionFilterFactory = std::make_shared<RecordCompactionFilterFactory>();
 		cfOptions.compaction_filter_factory = compactionFilterFactory;
+		// With a filter installed RocksDB changes this option's default from off
+		// to 30 days, which would rewrite every file of every family, including
+		// the ones with no rules.
+		cfOptions.periodic_compaction_seconds = 0;
 	}
 
 	// Shared listener state, created BEFORE DB::Open so a background error fired
@@ -2336,6 +2340,9 @@ rocksdb::Status DBDescriptor::retireColumnFamily(
 				return rocksdb::Status::OK();
 			}
 			retiredNow = true;
+			if (this->compactionFilterFactory && column->column) {
+				this->compactionFilterFactory->forgetRules(column->column->GetID());
+			}
 			if (trackForInventory) {
 				this->droppedColumns.push_back({ column, column->maxWriteBufferSizeToMaintain });
 			}
@@ -3203,7 +3210,8 @@ rocksdb::Status DBDescriptor::compactRange(
 	const rocksdb::Slice* start,
 	const rocksdb::Slice* end,
 	bool bottommost,
-	std::atomic<bool>* canceled
+	std::atomic<bool>* canceled,
+	bool sweepFiltered
 ) {
 	std::lock_guard<std::mutex> lock(this->compactMutex);
 	DEBUG_LOG("%p DBDescriptor::compactRange Compacting range (bottommost=%d)\n", this, bottommost);
@@ -3229,9 +3237,11 @@ rocksdb::Status DBDescriptor::compactRange(
 	}
 	if (!bottommost && this->compactionFilterFactory) {
 		// The installed factory makes RocksDB's default (kIfHaveCompactionFilter)
-		// rewrite the bottommost level. That is wanted where rules can remove
-		// something, and is a cost with no effect on a family that has none.
-		const auto rules = this->compactionFilterFactory->getRules(column->GetID());
+		// rewrite the bottommost level. That is wanted only for a caller's own
+		// compaction of a family whose rules can remove something.
+		const auto rules = sweepFiltered
+			? this->compactionFilterFactory->getRules(column->GetID())
+			: std::nullopt;
 		if (!rules || rules->empty()) {
 			options.bottommost_level_compaction = rocksdb::BottommostLevelCompaction::kSkip;
 		}

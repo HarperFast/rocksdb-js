@@ -402,7 +402,8 @@ napi_value Database::Compact(napi_env env, napi_callback_info info) {
 						// awaited by DBHandle::close()'s async-work drain; the
 						// descriptor token is not armed until beginClose(), which a
 						// self-close does not reach until after that drain returns
-						&state->handle->compactCancelRequested
+						&state->handle->compactCancelRequested,
+						true
 					);
 				}
 			});
@@ -505,7 +506,8 @@ napi_value Database::CompactSync(napi_env env, napi_callback_info info) {
 			bottommost,
 			// synchronous: drained by finishClose(), which beginClose() arms
 			// the descriptor token ahead of
-			&(*dbHandle)->descriptor->compactCancelRequested
+			&(*dbHandle)->descriptor->compactCancelRequested,
+			true
 		),
 		"Compact failed"
 	);
@@ -2681,9 +2683,8 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
-	// compactionFilter: the TypeScript layer flattens and validates the public
-	// option; the validity check here is the backstop, since a bad rule decides
-	// what a compaction deletes.
+	// The TypeScript layer validates the public option. This repeats the checks
+	// that decide what a compaction deletes, for a caller of the binding itself.
 	{
 		napi_value filter;
 		napi_valuetype filterType;
@@ -2693,12 +2694,24 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			RecordCompactionRules rules;
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationGraceMs", rules.expirationGraceMs));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationExcludeFlags", rules.expirationExcludeFlags));
+			double expirationExcludeFlags = 0;
+			double tombstoneExcludeFlags = 0;
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationExcludeFlags", expirationExcludeFlags));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneRetentionMs", rules.tombstoneRetentionMs));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneExcludeFlags", rules.tombstoneExcludeFlags));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneExcludeFlags", tombstoneExcludeFlags));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
-			if (!recordCompactionRulesAreValid(rules)) {
+			// Narrowing first would wrap an out-of-range or fractional mask into
+			// one that looks valid.
+			const auto isFlagMask = [](double mask) {
+				return mask >= 0 && mask <= RECORD_FLAGS_MASK && mask == std::floor(mask);
+			};
+			const bool masksValid = isFlagMask(expirationExcludeFlags) && isFlagMask(tombstoneExcludeFlags);
+			if (masksValid) {
+				rules.expirationExcludeFlags = static_cast<uint32_t>(expirationExcludeFlags);
+				rules.tombstoneExcludeFlags = static_cast<uint32_t>(tombstoneExcludeFlags);
+			}
+			if (!masksValid || !recordCompactionRulesAreValid(rules)) {
 				::napi_throw_range_error(env, nullptr, "compactionFilter has a negative or non-finite duration, or an exclude mask outside the 24 flag bits");
 				return nullptr;
 			}

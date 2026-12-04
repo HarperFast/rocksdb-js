@@ -1242,6 +1242,9 @@ void DBRegistry::OpenDB(
 			);
 		}
 		publishCompactionRules = !liveRules || rulesDiffer;
+		if (publishCompactionRules) {
+			compactionFilterFactory->reserveRules(columnDescriptor->column->GetID());
+		}
 	}
 
 	const uint64_t verificationTableDbId = entry.descriptor->vtEpoch;
@@ -1253,9 +1256,6 @@ void DBRegistry::OpenDB(
 	handle->resetCancelled();
 	handle->compactCancelRequested.store(false);
 	entry.descriptor->attach(handle);
-	if (publishCompactionRules) {
-		compactionFilterFactory->setRules(columnDescriptor->column->GetID(), *options.compactionFilter);
-	}
 
 	// No throw from here until columnDescriptor is set: close() decrements the
 	// count only for a handle holding both.
@@ -1274,6 +1274,9 @@ void DBRegistry::OpenDB(
 	handle->verificationTableDbId = verificationTableDbId;
 	handle->verificationTableColumnFamilyId = verificationTableColumnFamilyId;
 	handle->disableWAL = options.disableWAL;
+	if (publishCompactionRules) {
+		compactionFilterFactory->setRules(verificationTableColumnFamilyId, *options.compactionFilter);
+	}
 
 	DEBUG_LOG("%p DBRegistry::OpenDB Attached DBHandle %p for \"%s\" (ref count = %ld)\n",
 		instance, handle.get(), path.c_str(), entry.descriptor.use_count());

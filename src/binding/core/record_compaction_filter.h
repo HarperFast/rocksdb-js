@@ -16,11 +16,12 @@ namespace rocksdb_js {
 // Flags in the value header's metadata word (see verification_table.h for the
 // header itself). RECORD_EXPIRATION_FLAG says an 8-byte big-endian float64
 // expiry in epoch milliseconds follows the word, at offset 12.
-// RECORD_TOMBSTONE_FLAG says the value records a deletion. Exported to JS as
-// `constants.RECORD_EXPIRATION_FLAG` / `constants.RECORD_TOMBSTONE_FLAG`.
+// RECORD_TOMBSTONE_FLAG says the value records a deletion, and such a value
+// ends with RECORD_TOMBSTONE_BODY (a msgpack nil).
 constexpr uint32_t RECORD_EXPIRATION_FLAG = 0x10;
 constexpr uint32_t RECORD_TOMBSTONE_FLAG = 0x80000;
 constexpr uint32_t RECORD_FLAGS_MASK = 0xFFFFFF;
+constexpr uint8_t RECORD_TOMBSTONE_BODY = 0xC0;
 
 struct RecordCompactionRules final {
 	bool expiration = false;
@@ -35,30 +36,20 @@ struct RecordCompactionRules final {
 	bool empty() const { return !this->expiration && !this->tombstone; }
 };
 
-/**
- * Whether `rules` has a field outside what the filter can apply safely: a
- * negative or non-finite duration, or an exclude mask outside the flag bits.
- */
 bool recordCompactionRulesAreValid(const RecordCompactionRules& rules);
 
-/**
- * The whole removal decision. True only for a value whose header marks it as
- * a deletion record past retention or a record past its expiry; every value
- * the header does not positively classify is kept.
- */
 bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice& value, double cutoffMs);
 
 /**
- * The time a compaction may treat as "now", or nullopt when the compaction
- * must not filter. `oldestSnapshotSec` is `rocksdb.oldest-snapshot-time`
- * (0 = none recorded) and `snapshotCount` is `rocksdb.num-snapshots`.
+ * The time a compaction may treat as "now", or nullopt when it must not
+ * filter. `oldestSnapshotSec` is `rocksdb.oldest-snapshot-time`, where 0 means
+ * none recorded; `snapshotCount` (`rocksdb.num-snapshots`) is consulted only
+ * then, and nullopt for it means the count could not be read.
  */
 std::optional<double> resolveCompactionCutoffMs(
 	double nowMs,
-	bool oldestSnapshotKnown,
 	uint64_t oldestSnapshotSec,
-	bool snapshotCountKnown,
-	uint64_t snapshotCount
+	std::optional<uint64_t> snapshotCount
 );
 
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
@@ -82,6 +73,9 @@ public:
 		std::string* newValue,
 		std::string* skipUntil
 	) const override;
+
+	// RocksDB fails a compaction whose filter returns false here.
+	bool IgnoreSnapshots() const override { return true; }
 
 	const char* Name() const override { return "rocksdb-js.RecordCompactionFilter"; }
 
@@ -110,14 +104,24 @@ public:
 	 */
 	void attach(rocksdb::DB* db);
 
-	void setRules(uint32_t columnFamilyId, const RecordCompactionRules& rules);
+	/**
+	 * Allocates the column family's slot so a later `setRules()` cannot throw.
+	 */
+	void reserveRules(uint32_t columnFamilyId);
+
+	/**
+	 * Requires `reserveRules()` for the same column family.
+	 */
+	void setRules(uint32_t columnFamilyId, const RecordCompactionRules& rules) noexcept;
+
+	void forgetRules(uint32_t columnFamilyId) noexcept;
 
 	std::optional<RecordCompactionRules> getRules(uint32_t columnFamilyId) const;
 
 private:
 	std::atomic<rocksdb::DB*> db{ nullptr };
 	mutable std::mutex rulesMutex;
-	std::unordered_map<uint32_t, RecordCompactionRules> rules;
+	std::unordered_map<uint32_t, std::optional<RecordCompactionRules>> rules;
 };
 
 } // namespace rocksdb_js

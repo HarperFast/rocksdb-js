@@ -132,9 +132,9 @@ code cannot state.
   `resolveCompactionCutoffMs()` uses `min(now, oldest snapshot time)`, with the clock read before
   the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was created after `now`.
   A removed value had therefore already expired when every snapshot that can read the output was
-  taken. `rocksdb.oldest-snapshot-time` is 0 both for "no snapshot" and for a snapshot whose clock
-  read failed, so 0 is trusted only with `rocksdb.num-snapshots` at 0; otherwise the compaction runs
-  unfiltered.
+  taken, provided the wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is
+  0 both for "no snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
+  `rocksdb.num-snapshots` at 0; otherwise the compaction runs unfiltered.
 - **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
   compaction threads that `finishClose()` waits for, so a `DBDescriptor` reference there would skip
   a last-handle purge (AGENTS invariant 6, the listener case). The root DB outlives its own
@@ -144,12 +144,15 @@ code cannot state.
   and RocksDB opens every existing family in the first open, so the factory goes into the base
   column-family options when that open carries `compactionFilter`, and rules are kept in it per
   column-family id. A non-null factory makes `Compaction::IsTrivialMove` refuse trivial moves in
-  manual compactions, which is why it is not installed unconditionally, and makes
-  `kIfHaveCompactionFilter` rewrite the bottommost level, which `DBDescriptor::compactRange` turns
-  back off (`kSkip`) for a family with no rules.
-- **Rules are published after the handle attaches** in `DBRegistry::OpenDB`, past its last throw, so
-  a failed open never changes what a compaction removes. They can change only while no handle has
-  the column family open; a compaction copies its rules when it starts.
+  manual compactions, which is why it is not installed unconditionally. It also changes two
+  defaults that `DBDescriptor` turns back off: `periodic_compaction_seconds` becomes 30 days for
+  every family (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level
+  (`compactRange` passes `kSkip` unless it is a caller's own compaction of a family with rules).
+- **Rules are published as `DBRegistry::OpenDB`'s last step**, past its last throw, so a failed
+  open never changes what a compaction removes. `reserveRules()` allocates before the handle
+  attaches so that step cannot throw. They can change only while no handle has the column family
+  open; a compaction copies its rules when it starts. `retireColumnFamily` forgets a dropped
+  family's rules.
 
 `test/native/record_compaction_filter_test.cc` covers the decision and the cutoff;
 `test/compaction-filter.test.ts` covers the open rules and real compactions under a snapshot.
