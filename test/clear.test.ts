@@ -4,21 +4,12 @@ import { rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 /**
- * Clears column families whose files a background compaction may hold.
- *
- * Each round fills three column families of every database, writes once more to
- * the default family, and takes and releases a snapshot, so the oldest snapshot
- * moves past the filled families' sequence numbers. From RocksDB 11.14 every
- * version install then reconciles the oldest snapshot, so the trivial move that
- * ends `clear()`'s manual compaction can schedule a bottommost-files compaction
- * of the file it moved. `DeleteFilesInRange()` skips a file a compaction holds,
- * so a clear relying on it alone kept every entry (HarperFast/harper#5223).
- *
- * The default background-job limit leaves RocksDB one compaction thread for the
- * whole process, so clearing several databases at once queues the
- * background compaction behind the others; the manual compaction then wins the
- * file, which is the losing order. Returns each round whose clear kept entries
- * or left SST files.
+ * Clears column families while a bottommost-files compaction may hold their
+ * files, which `DeleteFilesInRange()` then skips (HarperFast/harper#5223).
+ * Releasing a snapshot after a later write makes the files eligible for that
+ * compaction; clearing several databases at once queues it on the process's one
+ * default compaction thread, so the manual compaction moves the file first and
+ * the race is likely. Returns each round whose clear kept entries or SST files.
  */
 async function clearWhileCompactionsQueue(
 	clear: (stores: RocksDatabase[]) => Promise<void>,
@@ -52,9 +43,9 @@ async function clearWhileCompactionsQueue(
 					}
 					await clear(stores);
 					const kept = stores.map((store) => Array.from(store.getRange({})).length);
-					// the space too: a clear that only hid the keys would leave the files
 					const sstBytes = stores.map(
-						(store) => store.getDBIntProperty('rocksdb.live-sst-files-size') ?? 0
+						(store) =>
+							store.getDBIntProperty('rocksdb.live-sst-files-size') ?? Number.POSITIVE_INFINITY
 					);
 					if ([...kept, ...sstBytes].some((value) => value > 0)) {
 						failures.push({ round, kept, sstBytes });

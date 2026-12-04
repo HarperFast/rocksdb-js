@@ -396,9 +396,12 @@ the compaction that held them.
   transaction conflict checks cannot see range tombstones. A clear never took part in those checks:
   the files it deletes carry no new sequence number either. A transaction that read a cleared key can
   still commit, as before.
-- **The tombstone is always logged.** A `disableWAL` handle still writes it to the WAL: the files it
-  covers are durable, so a tombstone held only in the memtable would let a crash bring every cleared
-  key back, where `DeleteFilesInRange` was durable through the MANIFEST.
+- **The tombstone is always logged and synced.** A `disableWAL` handle still writes it to the WAL,
+  and the write syncs it: the files it covers are durable, so a tombstone held only in the memtable
+  or the page cache would let a crash bring every cleared key back, where `DeleteFilesInRange` was
+  durable through the MANIFEST. The sync is paid only when keys remained.
+- **The post-pass runs even when `DeleteFilesInRange` fails.** That call can fail after deleting some
+  files; the clear still reports its error, but leaves the family empty rather than half-cleared.
 - **Reclaiming is best effort.** Once the tombstone is written the keys are gone, so a failed or
   cancelled reclaim compaction still returns success and a later compaction frees the space. It takes
   the same cancel token as the clear's first compaction, so a close does not wait it out.
@@ -411,6 +414,12 @@ the compaction that held them.
   free space still needs the last key, because bytewise order has no largest key, and it writes a
   tombstone on every clear. It also breaks the cancellation contract: a close that cancels the
   compaction reports "Database closed during clear operation", which today means nothing was deleted.
+- **Not by stopping the compaction.** `PauseBackgroundWork()` or aborting compactions around
+  `DeleteFilesInRange` is database-wide: it waits for every running compaction on every family and
+  makes a concurrent `compact()` or `clear()` on the same descriptor fail as paused. Per-family
+  `disable_auto_compactions` persists to the OPTIONS file and cannot stop a compaction that already
+  started, which is the failing case. Each would still leave the memtable and L0 files, so the
+  post-pass would remain.
 - **Drop is not affected.** `drop()` of a named family uses `DropColumnFamily`; only `drop()` of the
   default family runs `clear()`, and gets this fix with it. `clear()` is the binding's only
   `DeleteFilesInRange` caller.
