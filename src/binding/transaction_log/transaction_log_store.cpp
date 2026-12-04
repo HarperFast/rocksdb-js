@@ -184,7 +184,7 @@ bool TransactionLogStore::tryClose() {
 		std::lock_guard<std::mutex> writeLock(this->writeMutex);
 		std::lock_guard<std::mutex> dataLock(this->dataSetsMutex);
 		if (this->isClosing.load(std::memory_order_relaxed)) return true;
-		for (const auto& pos : this->uncommittedTransactionPositions) {
+		for (const auto& [pos, batch, lastReleased] : this->uncommittedTransactionPositions) {
 			if (pos.positionInLogFile == this->nextLogPosition.positionInLogFile &&
 				pos.logSequenceNumber == this->nextLogPosition.logSequenceNumber) {
 				continue; // sentinel entry, not a real transaction
@@ -906,6 +906,10 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	if (this->lastCommittedPosition->fullPosition > 0) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
+		// A purge can remove the segment the transaction starts in while the head stays past it.
+		if (this->lastCommittedBatch && this->sequenceFiles.count(this->lastCommittedBatch.start.logSequenceNumber) > 0) {
+			out.lastCommittedTransaction = this->lastCommittedBatch;
+		}
 	}
 
 	const bool retentionEnabled = this->retentionMs.count() > 0;
@@ -1327,10 +1331,7 @@ void TransactionLogStore::retireCurrentSequenceLocked() {
 	this->advanceSequence();
 	this->nextLogPosition = { 0, this->currentSequenceNumber.load(std::memory_order_relaxed) };
 	this->positionInsert(this->nextLogPosition);
-	LogPosition fullyCommittedPosition = this->uncommittedTransactionPositions.empty()
-		? this->nextLogPosition
-		: this->uncommittedTransactionPositions.front();
-	*this->lastCommittedPosition = fullyCommittedPosition;
+	*this->lastCommittedPosition = this->fullyCommittedPosition();
 }
 
 bool TransactionLogStore::syncFlushedStateForPurge() {
@@ -1791,7 +1792,7 @@ void TransactionLogStore::writeBatch(
 	}
 
 	bool rotatedAfterOpenFailure = false;
-	bool firstEntryRecorded = false;
+	LogPosition batchStart = { 0, 0 };
 	// write entries across multiple log files until all are written
 	while (!batch.isComplete()) {
 		std::shared_ptr<TransactionLogFile> logFile = nullptr;
@@ -1844,9 +1845,11 @@ void TransactionLogStore::writeBatch(
 		// write as much as possible to this file
 		try {
 			uint32_t appendedAt = logFile->writeEntries(batch, this->maxFileSize, this->latestTimestamp);
-			if (firstEntry && appendedAt > 0 && !firstEntryRecorded) {
-				*firstEntry = LogPosition(appendedAt, logFile->sequenceNumber);
-				firstEntryRecorded = true;
+			if (appendedAt > 0 && batchStart.logSequenceNumber == 0) {
+				batchStart = LogPosition(appendedAt, logFile->sequenceNumber);
+				if (firstEntry) {
+					*firstEntry = batchStart;
+				}
 			}
 		} catch (const TransactionLogOpenException& e) {
 			DEBUG_LOG("%p TransactionLogStore::writeBatch Failed to open transaction log file: %s\n", this, e.what());
@@ -1902,6 +1905,9 @@ void TransactionLogStore::writeBatch(
 		if (cancellable) {
 			this->cancellablePositions.push_back(logPosition);
 		}
+		if (auto written = this->positionFind(logPosition); written != this->uncommittedTransactionPositions.end()) {
+			written->batch = { batchStart, batch.timestamp };
+		}
 		this->positionInsert(this->nextLogPosition);
 	}
 
@@ -1934,9 +1940,7 @@ void TransactionLogStore::commitFinished(const LogPosition position, const std::
 	}
 	// we now find the beginning of the earliest uncommitted transaction to mark the end of continuously fully committed transactions
 	// If there are no uncommitted transactions, everything up to nextLogPosition is fully committed
-	LogPosition fullyCommittedPosition = this->uncommittedTransactionPositions.empty()
-		? this->nextLogPosition
-		: this->uncommittedTransactionPositions.front();
+	LogPosition fullyCommittedPosition = this->fullyCommittedPosition();
 	// update the current position handle with latest fully committed position
 	*this->lastCommittedPosition = fullyCommittedPosition;
 	// now setup a sequence position that matches a rocksdb sequence number to our log position
@@ -1956,19 +1960,16 @@ void TransactionLogStore::commitFinished(const LogPosition position, const std::
 	this->recentlyCommittedSequencePositions[index] = sequencePosition;
 }
 
-void TransactionLogStore::commitAborted(const LogPosition position) {
+void TransactionLogStore::commitAborted(const LogPosition position, bool marked) {
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-	this->positionErase(position);
+	this->positionErase(position, !marked);
 	if (!this->cancellablePositions.empty()) {
 		this->eraseCancellable(position);
 	}
 	if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
 		this->positionReleased.notify_all();
 	}
-	LogPosition fullyCommittedPosition = this->uncommittedTransactionPositions.empty()
-		? this->nextLogPosition
-		: this->uncommittedTransactionPositions.front();
-	*this->lastCommittedPosition = fullyCommittedPosition;
+	*this->lastCommittedPosition = this->fullyCommittedPosition();
 }
 
 void TransactionLogStore::markAndSync(LogPosition firstEntry, double timestamp) {
@@ -2000,7 +2001,7 @@ bool TransactionLogStore::cancelBatch(LogPosition firstEntry, double timestamp, 
 	try {
 		this->markAndSync(firstEntry, timestamp);
 		this->abortsMarked.fetch_add(1, std::memory_order_relaxed);
-		this->commitAborted(position);
+		this->commitAborted(position, /*marked=*/true);
 		return true;
 	} catch (const std::exception& e) {
 		try {
@@ -2065,7 +2066,7 @@ bool TransactionLogStore::retryFailedCancellations() noexcept {
 		}
 		if (claimed) {
 			this->abortsMarked.fetch_add(1, std::memory_order_relaxed);
-			this->commitAborted(cancellation.position);
+			this->commitAborted(cancellation.position, /*marked=*/true);
 		}
 	}
 	std::lock_guard<std::mutex> lock(this->dataSetsMutex);

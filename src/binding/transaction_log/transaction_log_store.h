@@ -83,6 +83,25 @@ union LogPosition {
 	}
 };
 
+/** Where a logged batch's first entry starts, and the batch's timestamp. Empty when `start` is zero. */
+struct LoggedBatch final {
+	LogPosition start = { 0, 0 };
+	double timestamp = 0;
+
+	explicit operator bool() const {
+		return start.logSequenceNumber != 0;
+	}
+};
+
+/** A watermark key in the uncommitted set, with what the committed head will have passed once it is released. */
+struct UncommittedPosition final {
+	LogPosition position;
+	/** The batch appended under this key, set once its append completed. */
+	LoggedBatch batch;
+	/** The last readable batch released after this key and before the next one. */
+	LoggedBatch lastReleased;
+};
+
 /**
  * A span of the log that holds no entry with a timestamp at or below an exact-start target, so the
  * lookup can jump from `stop` to `tail`. Both are zero when nothing can be skipped.
@@ -136,6 +155,7 @@ struct TransactionLogStoreStats {
 	LogPosition nextLogPosition = { 0, 0 };
 	LogPosition lastCommittedPosition = { 0, 0 };
 	bool hasLastCommittedPosition = false;
+	LoggedBatch lastCommittedTransaction;
 	LogPosition lastFlushedPosition = { 0, 0 };
 	uint64_t replayGapBytes = 0;
 
@@ -343,7 +363,13 @@ struct TransactionLogStore final {
 	 * is faster than std::set for the small sizes seen here (typically 1–16 entries)
 	 * because it avoids per-node heap allocation and is cache-friendly.
 	 */
-	std::vector<LogPosition> uncommittedTransactionPositions;
+	std::vector<UncommittedPosition> uncommittedTransactionPositions;
+
+	/**
+	 * The last batch a committed read returns before `lastCommittedPosition`, among batches released
+	 * in this process. Guarded by dataSetsMutex. See DESIGN.md, "Last committed transaction".
+	 */
+	LoggedBatch lastCommittedBatch;
 
 	/**
 	 * An array of recent sequence positions to correlate a database sequence number with a transaction log position,
@@ -540,7 +566,7 @@ struct TransactionLogStore final {
 	 * having successfully committed (e.g. commit failed with IsBusy and was
 	 * abandoned without retrying), removing its position from the uncommitted set.
 	 */
-	void commitAborted(LogPosition position);
+	void commitAborted(LogPosition position, bool marked = false);
 
 	/**
 	 * Terminal failure of a logged batch: marks it aborted in place (TRANSACTION_LOG_ENTRY_ABORTED_FLAG
@@ -1001,20 +1027,44 @@ private:
 
 	// Sorted-vector helpers for uncommittedTransactionPositions.
 	// All callers must hold dataSetsMutex.
+	std::vector<UncommittedPosition>::iterator positionFind(LogPosition pos) {
+		auto it = std::lower_bound(uncommittedTransactionPositions.begin(), uncommittedTransactionPositions.end(), pos,
+			[](const UncommittedPosition& entry, const LogPosition& value) { return entry.position < value; });
+		return it != uncommittedTransactionPositions.end() && !(pos < it->position) ? it : uncommittedTransactionPositions.end();
+	}
 	void positionInsert(LogPosition pos) {
-		auto it = std::lower_bound(uncommittedTransactionPositions.begin(),
-			uncommittedTransactionPositions.end(), pos);
+		auto it = std::lower_bound(uncommittedTransactionPositions.begin(), uncommittedTransactionPositions.end(), pos,
+			[](const UncommittedPosition& entry, const LogPosition& value) { return entry.position < value; });
 		// Mimic std::set::insert: skip if the element already exists.
-		if (it == uncommittedTransactionPositions.end() || pos < *it) {
-			uncommittedTransactionPositions.insert(it, pos);
+		if (it == uncommittedTransactionPositions.end() || pos < it->position) {
+			uncommittedTransactionPositions.insert(it, UncommittedPosition{ pos, {}, {} });
 		}
 	}
-	void positionErase(LogPosition pos) {
-		auto it = std::lower_bound(uncommittedTransactionPositions.begin(),
-			uncommittedTransactionPositions.end(), pos);
-		if (it != uncommittedTransactionPositions.end() && !(*it < pos) && !(pos < *it)) {
-			uncommittedTransactionPositions.erase(it);
+	/**
+	 * Releases `pos`. The last readable batch at or after it and before the next key moves to the
+	 * preceding key, or is published when `pos` was the head. `readable` is false for a batch marked
+	 * aborted, which a committed read skips.
+	 */
+	void positionErase(LogPosition pos, bool readable = true) {
+		auto it = this->positionFind(pos);
+		if (it == uncommittedTransactionPositions.end()) {
+			return;
 		}
+		LoggedBatch passed = it->lastReleased;
+		if (!passed && readable) {
+			passed = it->batch;
+		}
+		if (passed) {
+			if (it == uncommittedTransactionPositions.begin()) {
+				this->lastCommittedBatch = passed;
+			} else {
+				std::prev(it)->lastReleased = passed;
+			}
+		}
+		uncommittedTransactionPositions.erase(it);
+	}
+	LogPosition fullyCommittedPosition() const {
+		return uncommittedTransactionPositions.empty() ? nextLogPosition : uncommittedTransactionPositions.front().position;
 	}
 
 	/**

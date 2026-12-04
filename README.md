@@ -2893,6 +2893,32 @@ stats.totals.transactionsWritten; // lifetime count of transactions written
 > `memory.overlayBytes` (POSIX only) is the file-backed portion and is the closer proxy for real
 > consumption.
 
+`lastCommittedTransaction` is `{ sequence, offset, timestamp }`: where the last committed
+transaction before `lastCommittedPosition` starts, and its timestamp. It names that transaction
+without reading the log forwards to find it:
+
+```typescript
+const { lastCommittedTransaction: last, lastCommittedPosition: head } = log.getStats();
+if (last) {
+	for (const entry of log.query({ startPosition: last })) {
+		// entry.timestamp === last.timestamp
+		if (entry.endTxn) break; // a transaction that commits after the snapshot follows it
+	}
+}
+```
+
+- It is `undefined` until a transaction commits in this process (an empty log, and after a
+  restart until the next commit), and once retention removes the segment it starts in. A caller
+  that needs it then reads the log forwards.
+- It and `lastCommittedPosition` are from one snapshot. After its last entry (`endTxn`), the
+  iterator's `position` is `lastCommittedPosition`, with two exceptions: after a rotation the
+  head is the start of the next segment while the iterator is at the end of the transaction's
+  segment, and transactions marked aborted (`transactionLogAbortMarkers`) can lie between, which
+  a query does not return.
+- It is shared by every handle and thread of the process that uses the log. It does not keep
+  the segment from being purged, and is subject to the same crash-durability limits as any
+  position (see `startPosition`).
+
 The `purge.retainedUnflushedFiles` gauge is useful for diagnosing why logs are not being cleaned
 up: a file can be older than the retention period but still retained because its transactions have
 not yet been flushed to RocksDB (purging it would be unsafe for crash recovery). An old, fully

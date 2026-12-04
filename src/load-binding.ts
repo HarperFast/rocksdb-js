@@ -253,6 +253,11 @@ export type TransactionLogStats = {
 	nextLogPosition: TransactionLogPosition;
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
+	/**
+	 * Where the last committed transaction before `lastCommittedPosition` starts, and its timestamp.
+	 * Absent until a transaction commits in this process, and once retention removes its segment.
+	 */
+	lastCommittedTransaction?: TransactionLogPosition & { timestamp: number };
 	purge: {
 		oldestFileAgeMs: number;
 		purgeableFiles: number;

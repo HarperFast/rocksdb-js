@@ -699,6 +699,11 @@ napi_value TransactionLog::GetStats(napi_env env, napi_callback_info info) {
 		NAPI_STATUS_THROWS(::napi_get_null(env, &nullValue));
 		NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastCommittedPosition", nullValue));
 	}
+	if (s.lastCommittedTransaction) {
+		napi_value transaction = buildPositionObject(env, s.lastCommittedTransaction.start);
+		SET_STAT(transaction, "timestamp", s.lastCommittedTransaction.timestamp);
+		NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastCommittedTransaction", transaction));
+	}
 
 	// purge / retention gauges
 	napi_value purge;
