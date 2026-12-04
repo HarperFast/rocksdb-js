@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 #include <new>
+#include <utility>
 #include "core/verification_table.h"
 
 namespace rocksdb_js {
@@ -14,6 +15,9 @@ constexpr size_t METADATA_OFFSET = 8;
 constexpr size_t EXPIRATION_OFFSET = 12;
 constexpr size_t HEADER_SIZE = EXPIRATION_OFFSET;
 constexpr size_t EXPIRATION_HEADER_SIZE = EXPIRATION_OFFSET + 8;
+
+// A subcompaction's filter calls and its listener callbacks share a thread.
+thread_local bool removedOnThisThread = false;
 
 double loadBigEndianDouble(const uint8_t* bytes) {
 	uint64_t bits = 0;
@@ -108,14 +112,8 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 	if (!recordIsRemovable(this->rules, *existingValue, this->cutoffMs)) {
 		return Decision::kKeep;
 	}
-	this->removedAny = true;
+	removedOnThisThread = true;
 	return Decision::kRemove;
-}
-
-RecordCompactionFilter::~RecordCompactionFilter() {
-	if (this->removedAny) {
-		this->factory->recordRemoval(this->columnFamilyId);
-	}
 }
 
 rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterBlobByKey(
@@ -159,37 +157,25 @@ std::optional<RecordCompactionRules> RecordCompactionFilterFactory::getRules(uin
 	return it->second;
 }
 
-void RecordCompactionFilterFactory::compactionBegan(uint32_t columnFamilyId) {
-	std::lock_guard<std::mutex> lock(this->activityMutex);
-	++this->activity[columnFamilyId].running;
+void RecordCompactionFilterFactory::subcompactionBegan() noexcept {
+	removedOnThisThread = false;
 }
 
-void RecordCompactionFilterFactory::recordRemoval(uint32_t columnFamilyId) noexcept {
-	std::lock_guard<std::mutex> lock(this->activityMutex);
-	auto it = this->activity.find(columnFamilyId);
-	if (it == this->activity.end()) {
-		this->removedUntracked = true;
-	} else {
-		it->second.removed = true;
+void RecordCompactionFilterFactory::subcompactionEnded(int jobId) noexcept {
+	if (!std::exchange(removedOnThisThread, false)) {
+		return;
+	}
+	std::lock_guard<std::mutex> lock(this->removingJobsMutex);
+	try {
+		this->removingJobs.insert(jobId);
+	} catch (...) {
+		this->attributionLost = true;
 	}
 }
 
-bool RecordCompactionFilterFactory::compactionEnded(uint32_t columnFamilyId) noexcept {
-	std::lock_guard<std::mutex> lock(this->activityMutex);
-	bool removed = std::exchange(this->removedUntracked, false);
-	auto it = this->activity.find(columnFamilyId);
-	if (it != this->activity.end()) {
-		removed = removed || it->second.removed;
-		if (it->second.running > 0) {
-			--it->second.running;
-		}
-		// The mark outlives this job while another is running: that one may have
-		// set it, and its output is not visible until its own end.
-		if (it->second.running == 0) {
-			this->activity.erase(it);
-		}
-	}
-	return removed;
+bool RecordCompactionFilterFactory::compactionEnded(int jobId) noexcept {
+	std::lock_guard<std::mutex> lock(this->removingJobsMutex);
+	return this->removingJobs.erase(jobId) > 0 || this->attributionLost;
 }
 
 std::unique_ptr<rocksdb::CompactionFilter> RecordCompactionFilterFactory::CreateCompactionFilter(
@@ -226,7 +212,7 @@ std::unique_ptr<rocksdb::CompactionFilter> RecordCompactionFilterFactory::Create
 		return nullptr;
 	}
 	return std::unique_ptr<rocksdb::CompactionFilter>(
-		new (std::nothrow) RecordCompactionFilter(*rules, *cutoffMs, this, context.column_family_id)
+		new (std::nothrow) RecordCompactionFilter(*rules, *cutoffMs)
 	);
 }
 
