@@ -378,6 +378,20 @@ export type NativeIteratorAdvancedOptions = {
 };
 
 /**
+ * The compaction filter rules as the native binding reads them. Built by
+ * `normalizeCompactionFilter()`.
+ */
+export interface NativeCompactionFilterOptions {
+	expiration: boolean;
+	expirationGraceMs: number;
+	expirationExcludeFlags: number;
+	tombstone: boolean;
+	tombstoneRetentionMs: number;
+	tombstoneExcludeFlags: number;
+	readBlobValues: boolean;
+}
+
+/**
  * The result of a single native iterator step. A number value matches one of
  * the `ITERATOR_RESULT_*` constants. The slow-path object is returned when
  * the data does not fit in the shared key/value buffers, or when the decoder
@@ -420,6 +434,10 @@ export type NativeDatabaseOptions = {
 	 * 1 to 100, fractions allowed.
 	 */
 	bloomFilterBitsPerKey?: number;
+	/**
+	 * The flattened form of `StoreOptions.compactionFilter`.
+	 */
+	compactionFilter?: NativeCompactionFilterOptions;
 	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
@@ -1119,6 +1137,18 @@ export const constants: {
 	 * cannot enforce this flag.
 	 */
 	VERSION_NOT_UNIQUE_FLAG: number;
+	/**
+	 * Bit in the value header's metadata word (see `VERSION_NOT_UNIQUE_FLAG`) saying an expiry
+	 * follows the word: a big-endian float64 of epoch milliseconds at value offset 12. The
+	 * `compactionFilter` expiration rule reads it.
+	 */
+	RECORD_EXPIRATION_FLAG: number;
+	/**
+	 * Bit in the value header's metadata word marking a deletion record. The `compactionFilter`
+	 * tombstone rule removes such a value once its version (the float64 at offset 0) is older
+	 * than the retention time.
+	 */
+	RECORD_TOMBSTONE_FLAG: number;
 	/**
 	 * Sentinel value resolved (not rejected) by `commit()` when
 	 * `coordinatedRetry: true` and the transaction encountered an IsBusy
