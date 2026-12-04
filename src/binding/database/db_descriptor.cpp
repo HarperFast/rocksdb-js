@@ -388,7 +388,9 @@ public:
 	) : state(std::move(state)), compactionFilterFactory(std::move(compactionFilterFactory)) {}
 
 	void OnSubcompactionBegin(const rocksdb::SubcompactionJobInfo&) override {
-		RecordCompactionFilterFactory::subcompactionBegan();
+		if (this->compactionFilterFactory) {
+			RecordCompactionFilterFactory::subcompactionBegan();
+		}
 	}
 
 	void OnSubcompactionCompleted(const rocksdb::SubcompactionJobInfo& info) override {
@@ -400,8 +402,10 @@ public:
 	// Runs after the job's output is visible to readers. A record the filter
 	// removed was deleted with no write intent, so its verification-table slot
 	// still answers for its version; sweep the table as clear() and drop do.
+	// A failed job installed nothing.
 	void OnCompactionCompleted(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
-		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.job_id)) {
+		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.job_id) &&
+			info.status.ok()) {
 			VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw();
 			if (vt) {
 				vt->settleAllSlots();
