@@ -20,6 +20,8 @@ interface VitestBenchContext {
 	) => { run(options?: object): Promise<unknown> };
 	skip: (note?: string) => never;
 	task: { file: { filepath: string } };
+	/** Vitest aborts it when the test is cancelled (bail, timeout, Ctrl-C). */
+	signal?: AbortSignal;
 }
 
 export async function skipReason(entry: RegisteredBenchmark): Promise<string | undefined> {
@@ -36,9 +38,11 @@ export async function runSingle(
 	const { definition, store } = entry;
 	seedRandom(entry.id);
 	const path = createDbPath();
+	ctx.signal?.throwIfAborted();
 	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
 	try {
 		await definition.setup?.(benchCtx);
+		ctx.signal?.throwIfAborted();
 		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
 		// which would leave that call running into the warmup. Run the probe here and await it.
 		const probe = definition.bench(benchCtx);
@@ -46,9 +50,10 @@ export async function runSingle(
 		if (isAsync) {
 			await probe;
 		}
+		ctx.signal?.throwIfAborted();
 		await ctx
 			.bench(entry.name, { async: isAsync }, () => definition.bench(benchCtx))
-			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true });
+			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true, signal: ctx.signal });
 	} finally {
 		try {
 			await definition.teardown?.(benchCtx);
@@ -75,6 +80,7 @@ class BenchmarkWorker {
 	#gone = false;
 	/** Shutting down: Tinybench may still be iterating after a failure, and gets no more `bench`. */
 	#stopping = false;
+	#teardownSent = false;
 	#current: Promise<void> = Promise.resolve();
 	readonly exited: Promise<number>;
 
@@ -129,6 +135,7 @@ class BenchmarkWorker {
 			() => {}
 		);
 		if (message) {
+			this.#teardownSent ||= message === 'teardown';
 			this.#worker.postMessage(message);
 		}
 		return reply;
@@ -145,7 +152,9 @@ class BenchmarkWorker {
 			return;
 		}
 		try {
-			await this.request('teardown');
+			if (!this.#teardownSent) {
+				await this.request('teardown');
+			}
 			await this.exited;
 		} catch {
 			// terminate() handles it.
@@ -179,7 +188,15 @@ export async function runWorkers(
 		);
 	});
 	deadline.catch(() => {});
-	const within = <T>(phase: Promise<T>): Promise<T> => Promise.race([phase, deadline]);
+	const aborted = new Promise<never>((_, reject) => {
+		const { signal } = ctx;
+		if (signal?.aborted) {
+			reject(signal.reason);
+		}
+		signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+	});
+	aborted.catch(() => {});
+	const within = <T>(phase: Promise<T>): Promise<T> => Promise.race([phase, deadline, aborted]);
 	let clean = false;
 	try {
 		const ready: Promise<void>[] = [];
@@ -197,7 +214,7 @@ export async function runWorkers(
 				.bench(entry.name, { async: true }, () =>
 					Promise.all(workers.map((worker) => worker.request('bench')))
 				)
-				.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true })
+				.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true, signal: ctx.signal })
 		);
 		await within(Promise.all(workers.map((worker) => worker.request('teardown'))));
 		const codes = await within(Promise.all(workers.map((worker) => worker.exited)));

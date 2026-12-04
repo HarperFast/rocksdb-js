@@ -42,7 +42,12 @@ export function acquireRunLock(dir: string): () => void {
 	const pid = String(process.pid);
 	for (let attempt = 0; attempt < 3; attempt++) {
 		if (publish(path, pid)) {
+			let released = false;
 			return () => {
+				if (released) {
+					return;
+				}
+				released = true;
 				try {
 					if (readFileSync(path, 'utf8') === pid) {
 						rmSync(path, { force: true });

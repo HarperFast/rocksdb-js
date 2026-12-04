@@ -63,6 +63,7 @@ function runChild(
 			child.kill('SIGKILL');
 		}, timeoutMs);
 		child.on('error', (error) => {
+			activeChild = undefined;
 			clearTimeout(timer);
 			reject(error);
 		});
@@ -108,6 +109,7 @@ async function benchmarkRelease(
 	const [command, args] = runtimeCommand(options.runtime, runner);
 	const { env } = runnerEnv();
 	const startedAt = new Date();
+	const startedMs = performance.now();
 	let succeeded = false;
 	try {
 		const outcome = await runChild(
@@ -163,7 +165,7 @@ async function benchmarkRelease(
 			machine,
 			results,
 			startedAt: startedAt.toISOString(),
-			durationMs: Date.now() - startedAt.getTime(),
+			durationMs: Math.round(performance.now() - startedMs),
 		};
 	} finally {
 		rmSync(rawOut, { force: true });

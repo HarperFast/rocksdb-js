@@ -73,4 +73,25 @@ describe('runSingle', () => {
 		await runSingle(recorder.ctx, entry);
 		expect(recorder.calls).toEqual([{ async: false, inFlightAtStart: 0 }]);
 	});
+
+	it('does not measure once the test is aborted', async () => {
+		const recorder = recordingContext();
+		const controller = new AbortController();
+		const entry = register(
+			{
+				name: 'aborted during setup',
+				setup() {
+					controller.abort(new Error('test cancelled'));
+				},
+				bench() {},
+			},
+			store,
+			'single',
+			['runSingle']
+		);
+		await expect(runSingle({ ...recorder.ctx, signal: controller.signal }, entry)).rejects.toThrow(
+			'test cancelled'
+		);
+		expect(recorder.calls).toEqual([]);
+	});
 });

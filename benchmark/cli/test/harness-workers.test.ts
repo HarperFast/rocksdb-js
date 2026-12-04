@@ -15,8 +15,9 @@ function entry(name: string, numWorkers: number = 2, timeout?: number) {
 	return register({ name, numWorkers, timeout, bench() {} }, store, 'worker', ['worker fixture']);
 }
 
-function fakeContext(iterations: number = 3) {
+function fakeContext(iterations: number = 3, signal?: AbortSignal) {
 	return {
+		signal,
 		bench: (_name: string, _options: { async: boolean }, fn: () => unknown) => ({
 			async run() {
 				for (let i = 0; i < iterations; i++) {
@@ -106,5 +107,15 @@ describe('runWorkers', () => {
 		await expect(
 			runWorkers(fakeContext(), entry('bench rejects with undefined'))
 		).rejects.toThrow();
+	});
+
+	it('stops when Vitest aborts the test', async () => {
+		const controller = new AbortController();
+		const run = runWorkers(
+			fakeContext(3, controller.signal),
+			entry('bench never settles (aborted)', 2)
+		);
+		setTimeout(() => controller.abort(new Error('test cancelled')), 200);
+		await expect(run).rejects.toThrow('test cancelled');
 	});
 });

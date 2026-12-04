@@ -32,4 +32,13 @@ describe('acquireRunLock', () => {
 		rmSync(join(dir, 'run.lock'));
 		acquireRunLock(dir)();
 	});
+
+	it('ignores a second release once a later run holds the lock', () => {
+		const releaseFirst = acquireRunLock(dir);
+		releaseFirst();
+		const releaseSecond = acquireRunLock(dir);
+		releaseFirst();
+		expect(existsSync(join(dir, 'run.lock'))).toBe(true);
+		releaseSecond();
+	});
 });

@@ -54,8 +54,7 @@ function detectLibc(): Machine['libc'] {
 	if (header?.glibcVersionRuntime) {
 		return 'glibc';
 	}
-	// Bun's report has no glibc field. The runtime binary's ELF interpreter names its libc; the
-	// musl loader's presence in /lib is the last resort, since glibc hosts can install musl too.
+	// Bun's report has no glibc field; the runtime binary's ELF interpreter names its libc.
 	try {
 		const fd = openSync(process.execPath, 'r');
 		try {
@@ -71,13 +70,10 @@ function detectLibc(): Machine['libc'] {
 			closeSync(fd);
 		}
 	} catch {
-		// An unreadable executable: fall through to /lib.
+		// An unreadable executable: fall through to the default.
 	}
-	try {
-		return readdirSync('/lib').some((name) => name.startsWith('ld-musl-')) ? 'musl' : 'glibc';
-	} catch {
-		return 'glibc';
-	}
+	// glibc is the common case; a musl loader alone is no proof, since glibc hosts can install one.
+	return 'glibc';
 }
 
 function detectStorage(dataDir: string): Machine['storage'] {
