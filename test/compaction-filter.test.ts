@@ -385,14 +385,18 @@ describe('Compaction filter', () => {
 					{ expirationGraceMs: '5' },
 					{ expirationExcludeFlags: null },
 					{ tombstoneExcludeFlags: null },
+					{ expirationExcludeFlag: 1 },
 				];
 				for (const fields of bad) {
 					const native = new NativeDatabase();
 					expect(
 						() => native.open(path, { compactionFilter: { ...rules, ...fields } as never }),
 						JSON.stringify(fields)
-					).toThrow(RangeError);
+					).toThrow(/compactionFilter/);
 				}
+				expect(() => new NativeDatabase().open(path, { compactionFilter: [] as never })).toThrow(
+					TypeError
+				);
 			} finally {
 				rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
 			}

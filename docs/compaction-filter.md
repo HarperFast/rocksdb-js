@@ -109,7 +109,9 @@ of a database in a process opens all of its column families. So:
   A compaction that is already running keeps the rules it started with and can still remove records
   under them after the replacement.
 - A column family opened with `db.use(name)` does not inherit the parent's rules. Pass them in the
-  `use()` options.
+  `use()` options. Those options apply only when `use()` creates the view: a second `use()` of the
+  same name returns the view that is already open and ignores them, so use `RocksDatabase.open()`
+  to set rules on a column family a view already has open.
 - Read-only and secondary opens never compact and ignore the option.
 
 On a database opened with the option, a manual `compact()` can no longer move a file to the next

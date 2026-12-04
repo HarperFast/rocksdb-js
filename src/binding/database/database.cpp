@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <string_view>
 #include <sstream>
 #include "database/database.h"
 #include "database/db_handle.h"
@@ -2682,18 +2683,45 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		NAPI_STATUS_THROWS(::napi_typeof(env, filter, &filterType));
 		if (filterType == napi_object) {
 			RecordCompactionRules rules;
-			// Absent keeps `out`; anything but a number, null included, is refused
-			// rather than read as the default.
+			// A misspelled key would otherwise leave its rule at the default, which
+			// for an exclude mask means "exclude nothing".
+			static constexpr std::string_view knownKeys[] = {
+				"expiration", "expirationGraceMs", "expirationExcludeFlags",
+				"tombstone", "tombstoneRetentionMs", "tombstoneExcludeFlags", "readBlobValues"
+			};
+			bool isArray = false;
+			napi_value keys;
+			uint32_t keyCount = 0;
+			NAPI_STATUS_THROWS(::napi_is_array(env, filter, &isArray));
+			NAPI_STATUS_THROWS(::napi_get_property_names(env, filter, &keys));
+			NAPI_STATUS_THROWS(::napi_get_array_length(env, keys, &keyCount));
+			for (uint32_t i = 0; i < keyCount && !isArray; ++i) {
+				napi_value key;
+				std::string name;
+				NAPI_STATUS_THROWS(::napi_get_element(env, keys, i, &key));
+				NAPI_STATUS_THROWS(rocksdb_js::getString(env, key, name));
+				if (std::find(std::begin(knownKeys), std::end(knownKeys), name) == std::end(knownKeys)) {
+					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
+					return nullptr;
+				}
+			}
+			if (isArray) {
+				::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
+				return nullptr;
+			}
+
+			// Null is not read as the default.
 			bool numbersValid = true;
-			const auto readNumber = [&](const char* name, double& out) {
+			const auto readNumber = [&](const char* name, double& out) -> napi_status {
 				napi_value value;
 				napi_valuetype type;
-				if (::napi_get_named_property(env, filter, name, &value) != napi_ok ||
-					::napi_typeof(env, value, &type) != napi_ok) {
-					numbersValid = false;
-				} else if (type != napi_undefined) {
-					numbersValid = numbersValid && type == napi_number && ::napi_get_value_double(env, value, &out) == napi_ok;
+				NAPI_STATUS_RETURN(::napi_get_named_property(env, filter, name, &value));
+				NAPI_STATUS_RETURN(::napi_typeof(env, value, &type));
+				if (type == napi_number) {
+					return ::napi_get_value_double(env, value, &out);
 				}
+				numbersValid = numbersValid && type == napi_undefined;
+				return napi_ok;
 			};
 			double expirationExcludeFlags = 0;
 			double tombstoneExcludeFlags = 0;
@@ -2702,10 +2730,10 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
 			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
-			readNumber("expirationGraceMs", rules.expirationGraceMs);
-			readNumber("expirationExcludeFlags", expirationExcludeFlags);
-			readNumber("tombstoneRetentionMs", tombstoneRetentionMs);
-			readNumber("tombstoneExcludeFlags", tombstoneExcludeFlags);
+			NAPI_STATUS_THROWS(readNumber("expirationGraceMs", rules.expirationGraceMs));
+			NAPI_STATUS_THROWS(readNumber("expirationExcludeFlags", expirationExcludeFlags));
+			NAPI_STATUS_THROWS(readNumber("tombstoneRetentionMs", tombstoneRetentionMs));
+			NAPI_STATUS_THROWS(readNumber("tombstoneExcludeFlags", tombstoneExcludeFlags));
 			if (rules.tombstone) {
 				rules.tombstoneRetentionMs = tombstoneRetentionMs;
 			}

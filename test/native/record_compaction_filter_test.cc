@@ -136,6 +136,9 @@ TEST(RecordCompactionFilter, KeepsWhatTheHeaderDoesNotClassify) {
 	EXPECT_FALSE(recordIsRemovable(rules, expiring(0, 0, 0), NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, expiring(0, 0, nan), NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, tombstone(-1), NOW));
+	EXPECT_TRUE(recordIsRemovable(rules, expiring(NOW, RECORD_TOMBSTONE_FLAG, 1) + "\xc0", NOW));
+	EXPECT_FALSE(recordIsRemovable(rules, expiring(nan, RECORD_TOMBSTONE_FLAG, 1) + "\xc0", NOW));
+	EXPECT_FALSE(recordIsRemovable(rules, expiring(-1, RECORD_TOMBSTONE_FLAG, 1) + "\xc0", NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, header(1, RECORD_TOMBSTONE_FLAG) + "body", NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, header(1, RECORD_TOMBSTONE_FLAG | 0xC0), NOW));
 	std::string tombstoneEndingInExpiry = header(1, RECORD_TOMBSTONE_FLAG | RECORD_EXPIRATION_FLAG);
@@ -229,7 +232,6 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	};
 	const uint32_t columnFamilyId = db->DefaultColumnFamily()->GetID();
 
-	// Not attached: rules alone must not filter.
 	factory->setRules(columnFamilyId, bothRules());
 	EXPECT_FALSE(factory->getRules(columnFamilyId).has_value());
 	factory->reserveRules(columnFamilyId);
