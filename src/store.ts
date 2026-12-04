@@ -415,8 +415,9 @@ export interface StoreOptions extends Omit<
 	 *
 	 * The rules are not stored in the database: pass them on every open. They stay in effect
 	 * for the column family until the database closes, and an open that omits the option
-	 * inherits them. An open that passes different ones throws `ERR_COMPACTION_FILTER_CONFLICT`
-	 * while another handle has the column family open, and replaces them otherwise.
+	 * inherits them. While another handle has the column family open with rules that remove
+	 * something, an open that passes different ones throws `ERR_COMPACTION_FILTER_CONFLICT`;
+	 * otherwise it replaces them.
 	 * Ignored by read-only and secondary opens, which never compact.
 	 *
 	 * A record that was live when the oldest open snapshot was taken is not removed while that

@@ -176,28 +176,32 @@ TEST(RecordCompactionFilter, CutoffFailsClosed) {
 	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, 0, 1).has_value());
 }
 
-TEST(RecordCompactionFilter, RemovalIsReportedUntilEveryOverlappingJobEnds) {
+TEST(RecordCompactionFilter, RemovalIsReportedOnceForTheJobThatMadeIt) {
 	RecordCompactionFilterFactory factory;
-	factory.compactionBegan(1);
+	const rocksdb_js::RecordCompactionFilter filter(bothRules(), NOW);
+	const auto filterValue = [&](const std::string& value) {
+		const rocksdb::Slice slice(value);
+		return filter.FilterV3(0, "key", rocksdb::CompactionFilter::ValueType::kValue, &slice, nullptr, nullptr, nullptr, nullptr);
+	};
+
+	RecordCompactionFilterFactory::subcompactionBegan();
+	EXPECT_EQ(filterValue(expiring(NOW + DAY)), rocksdb::CompactionFilter::Decision::kKeep);
+	factory.subcompactionEnded(1);
 	EXPECT_FALSE(factory.compactionEnded(1));
 
-	// The second job may be the one that removed, so both ends report it.
-	factory.compactionBegan(1);
-	factory.compactionBegan(1);
-	factory.recordRemoval(1);
-	EXPECT_TRUE(factory.compactionEnded(1));
-	EXPECT_TRUE(factory.compactionEnded(1));
-
-	factory.compactionBegan(1);
-	factory.compactionBegan(2);
-	factory.recordRemoval(2);
-	EXPECT_FALSE(factory.compactionEnded(1));
-	EXPECT_TRUE(factory.compactionEnded(2));
-
-	// A removal with no begin recorded is reported by the next end.
-	factory.recordRemoval(3);
-	EXPECT_TRUE(factory.compactionEnded(3));
+	RecordCompactionFilterFactory::subcompactionBegan();
+	EXPECT_EQ(filterValue(expiring(0)), rocksdb::CompactionFilter::Decision::kRemove);
+	factory.subcompactionEnded(2);
+	// A job that ends while the removing one is still running sees nothing.
 	EXPECT_FALSE(factory.compactionEnded(3));
+	EXPECT_TRUE(factory.compactionEnded(2));
+	EXPECT_FALSE(factory.compactionEnded(2));
+
+	// A removal whose subcompaction never reported is not carried to the next one.
+	EXPECT_EQ(filterValue(expiring(0)), rocksdb::CompactionFilter::Decision::kRemove);
+	RecordCompactionFilterFactory::subcompactionBegan();
+	factory.subcompactionEnded(4);
+	EXPECT_FALSE(factory.compactionEnded(4));
 }
 
 TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {

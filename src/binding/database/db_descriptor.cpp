@@ -387,12 +387,13 @@ public:
 		std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory
 	) : state(std::move(state)), compactionFilterFactory(std::move(compactionFilterFactory)) {}
 
-	void OnCompactionBegin(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
+	void OnSubcompactionBegin(const rocksdb::SubcompactionJobInfo&) override {
+		RecordCompactionFilterFactory::subcompactionBegan();
+	}
+
+	void OnSubcompactionCompleted(const rocksdb::SubcompactionJobInfo& info) override {
 		if (this->compactionFilterFactory) {
-			try {
-				this->compactionFilterFactory->compactionBegan(info.cf_id);
-			} catch (...) {
-			}
+			this->compactionFilterFactory->subcompactionEnded(info.job_id);
 		}
 	}
 
@@ -400,7 +401,7 @@ public:
 	// removed was deleted with no write intent, so its verification-table slot
 	// still answers for its version; sweep the table as clear() and drop do.
 	void OnCompactionCompleted(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
-		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.cf_id)) {
+		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.job_id)) {
 			VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw();
 			if (vt) {
 				vt->settleAllSlots();
