@@ -14,6 +14,66 @@ namespace rocksdb_js {
 
 namespace {
 
+/**
+ * Deletes, with one range tombstone, every key a column family still holds
+ * after `clear()` deleted its files.
+ *
+ * `DeleteFilesInRange()` keeps any file a compaction is reading, every L0 file
+ * and the memtable. From RocksDB 11.14 every version install reconciles the
+ * oldest snapshot, so the trivial move that ends `clear()`'s manual compaction
+ * can schedule a bottommost-files compaction of the very file it moved; when
+ * that compaction starts first, the clear keeps every entry
+ * (HarperFast/harper#5223). Normally the family is empty by now and this costs
+ * one seek on an empty iterator and writes nothing.
+ *
+ * The range runs from the first key to the bytewise successor of the last, so
+ * it covers every key visible to the iterator. Keys a concurrent writer adds
+ * inside that range before the tombstone lands are deleted with the rest; a
+ * write that lands after the tombstone, or beyond the last key, survives.
+ */
+rocksdb::Status deleteRemainingKeys(
+	DBDescriptor& descriptor,
+	ColumnFamilyDescriptor& columnDescriptor,
+	bool disableWAL
+) {
+	rocksdb::ColumnFamilyHandle* column = columnDescriptor.column.get();
+	std::string start;
+	std::string end;
+	{
+		rocksdb::ReadOptions readOptions;
+		readOptions.fill_cache = false;
+		std::unique_ptr<rocksdb::Iterator> iterator(descriptor.db->NewIterator(readOptions, column));
+		iterator->SeekToFirst();
+		if (!iterator->Valid()) {
+			return iterator->status();
+		}
+		start = iterator->key().ToString();
+		iterator->SeekToLast();
+		if (!iterator->Valid()) {
+			return iterator->status();
+		}
+		// DeleteRange's end is exclusive, and appending a zero byte gives the
+		// smallest key after the last one under the bytewise comparator
+		end = iterator->key().ToString();
+		end.push_back('\0');
+	}
+	// a drop that retired the family meanwhile owns its contents now
+	if (columnDescriptor.lifetime.isRetired()) {
+		return rocksdb::Status::OK();
+	}
+	rocksdb::WriteOptions writeOptions;
+	writeOptions.disableWAL = disableWAL;
+	// a physical drop racing this write discards it, as for putSync()
+	writeOptions.ignore_missing_column_families = true;
+	// Both transaction wrappers refuse range deletions because transaction
+	// conflict checks cannot see them (OptimisticTransactionDB returns
+	// NotSupported; TransactionDB allows them only without concurrency control).
+	// clear() never took part in conflict checks: the files it deletes carry no
+	// new sequence number either. So it writes to the base database, and a
+	// transaction that read a cleared key can still commit.
+	return descriptor.db->GetRootDB()->DeleteRange(writeOptions, column, start, end);
+}
+
 // Commit-pipeline queue-depth gauges (see docs/stats.md).
 constexpr const char* COMMIT_PIPELINE_LOG_QUEUE_DEPTH_KEY = "commitPipeline.logQueueDepth";
 constexpr const char* COMMIT_PIPELINE_COMMIT_QUEUE_DEPTH_KEY = "commitPipeline.commitQueueDepth";
@@ -141,10 +201,15 @@ rocksdb::Status DBHandle::clear(std::atomic<bool>* compactCanceled) {
 			}
 		}
 	} epilogue{ clearEpoch, this->enableVerificationTable };
-	// it appears we do not need to call WaitForCompact for this to work
+	// Deleting whole files reclaims the space at once, but it skips files a
+	// background compaction holds; the range deletion after it removes whatever
+	// they still contain.
 	rocksdb::Status clearStatus = rocksdb::DeleteFilesInRange(
 		this->descriptor->db.get(), this->columnDescriptor->column.get(), nullptr, nullptr
 	);
+	if (clearStatus.ok()) {
+		clearStatus = deleteRemainingKeys(*this->descriptor, *this->columnDescriptor, this->disableWAL);
+	}
 	if (int delayMs = clearDeleteDelayMsFlag().load(std::memory_order_relaxed); delayMs > 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
 	}

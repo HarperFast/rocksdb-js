@@ -375,3 +375,34 @@ reclamation still use the descriptor's `operationsInFlight` (`OperationGuard`), 
 on the transaction itself.
 `test/fixtures/fork-sync-operation-destroy.mts` holds calls on two handles open in getters while a
 third worker destroys the database, and covers the refusals and the callback case.
+
+# Clear deletes files, then range-deletes what they kept
+
+`DBHandle::clear()` compacts the column family to its last level and calls `DeleteFilesInRange`,
+which frees the space at once without writing anything. That call skips every L0 file, the
+memtable, and any file a compaction is reading, so it cannot promise an empty family on its own.
+From RocksDB 11.14 every version install reconciles the oldest snapshot, so the trivial move that
+ends the manual compaction can schedule a bottommost-files compaction of the file it just moved;
+when that compaction starts first, the clear kept every entry (HarperFast/harper#5223).
+
+So the clear ends with `deleteRemainingKeys()`: one iterator seeks the first and last key and, if
+any remain, a single `DeleteRange` from the first key to the last key's bytewise successor covers
+them. A family that `DeleteFilesInRange` emptied pays one seek and writes nothing.
+
+- **The tombstone goes to the root database.** `OptimisticTransactionDB` returns `NotSupported` for
+  any range deletion, and `TransactionDB` allows one only without concurrency control, because
+  transaction conflict checks cannot see range tombstones. A clear never took part in those checks:
+  the files it deletes carry no new sequence number either. A transaction that read a cleared key can
+  still commit, as before.
+- **Concurrent writes.** A write that finished before `clear()` started is always removed: the
+  compaction flushed it, and if its file survived, the iterator sees it. A write that lands after the
+  clear resolves always survives. A write racing the clear may go either way, as it did with
+  `DeleteFilesInRange` alone: inside the first-to-last range and before the tombstone it is deleted;
+  after the tombstone or beyond the last key it survives.
+- **Not the other way round.** Writing the tombstone first and keeping `DeleteFilesInRange` only to
+  free space still needs the last key, because bytewise order has no largest key, and it writes a
+  tombstone on every clear. It also breaks the cancellation contract: a close that cancels the
+  compaction reports "Database closed during clear operation", which today means nothing was deleted.
+- **Drop is not affected.** `drop()` of a named family uses `DropColumnFamily`; only `drop()` of the
+  default family runs `clear()`, and gets this fix with it. `clear()` is the binding's only
+  `DeleteFilesInRange` caller.
