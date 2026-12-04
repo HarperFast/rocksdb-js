@@ -52,9 +52,18 @@ std::optional<double> resolveCompactionCutoffMs(
 	std::optional<uint64_t> snapshotCount
 );
 
+class RecordCompactionFilterFactory;
+
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
 public:
-	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) : rules(rules), cutoffMs(cutoffMs) {}
+	RecordCompactionFilter(
+		const RecordCompactionRules& rules,
+		double cutoffMs,
+		RecordCompactionFilterFactory* factory,
+		uint32_t columnFamilyId
+	) : rules(rules), cutoffMs(cutoffMs), factory(factory), columnFamilyId(columnFamilyId) {}
+
+	~RecordCompactionFilter() override;
 
 	Decision FilterV3(
 		int level,
@@ -82,6 +91,11 @@ public:
 private:
 	const RecordCompactionRules rules;
 	const double cutoffMs;
+	// Outlives the filter: the column family's options own it.
+	RecordCompactionFilterFactory* const factory;
+	const uint32_t columnFamilyId;
+	// RocksDB calls one filter from one thread.
+	mutable bool removedAny = false;
 };
 
 /**
@@ -118,10 +132,31 @@ public:
 
 	std::optional<RecordCompactionRules> getRules(uint32_t columnFamilyId) const;
 
+	/**
+	 * A removal is a write that no writer announced, so whoever caches by
+	 * version has to be told once it is visible. Call `compactionBegan()` and
+	 * `compactionEnded()` from the listener callbacks that bracket a compaction
+	 * job; `compactionEnded()` returns true when a job of that column family
+	 * that may not have been visible before now removed a record.
+	 */
+	void compactionBegan(uint32_t columnFamilyId);
+	bool compactionEnded(uint32_t columnFamilyId) noexcept;
+
+	void recordRemoval(uint32_t columnFamilyId) noexcept;
+
 private:
+	struct Activity {
+		uint32_t running = 0;
+		bool removed = false;
+	};
+
 	std::atomic<rocksdb::DB*> db{ nullptr };
 	mutable std::mutex rulesMutex;
 	std::unordered_map<uint32_t, std::optional<RecordCompactionRules>> rules;
+	std::mutex activityMutex;
+	std::unordered_map<uint32_t, Activity> activity;
+	// A removal by a job whose begin callback RocksDB skipped.
+	bool removedUntracked = false;
 };
 
 } // namespace rocksdb_js

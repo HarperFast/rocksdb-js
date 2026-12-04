@@ -103,7 +103,9 @@ of a database in a process opens all of its column families. So:
 - Rules stay in effect for a column family until the database is closed by every handle. An open
   that omits the option inherits them. While any handle has the column family open, an open that
   passes different rules throws `ERR_COMPACTION_FILTER_CONFLICT`, including `{}` against a column
-  family that has rules. Once no handle has it open, the next open that passes rules replaces them.
+  family that has rules. Rules that remove nothing (`{}`, or none yet) are not a conflict: a later
+  open can turn removal on. Once no handle has it open, the next open that passes rules replaces
+  them.
   A compaction that is already running keeps the rules it started with and can still remove records
   under them after the replacement.
 - A column family opened with `db.use(name)` does not inherit the parent's rules. Pass them in the
@@ -143,6 +145,9 @@ and uses `cutoff` in place of "now" for every record in that compaction.
 - A record is removed only if it had already expired (or, for a tombstone, passed retention) when
   the oldest open snapshot was taken. One that was still live at that time is not removed while the
   snapshot is open, however long that is.
+- "Taken" is the moment RocksDB registers the snapshot. A snapshot that is being created while a
+  compaction starts is not yet visible to it, and that compaction uses the current time; anything it
+  removes had expired before the snapshot existed.
 - A record that had already expired before the snapshot was taken can be removed while it is open.
   A read through the snapshot then returns nothing where it used to return the expired record.
 - A transaction takes its snapshot at its first read, not when it is created.
@@ -159,9 +164,11 @@ affected. The transaction log and the write-ahead log are never rewritten by com
 replayed from either goes through the normal write path and meets the same rules at a later
 compaction.
 
-The [verification table](../README.md#verification-table) is not updated when a record is removed: a
-slot can still confirm the version of a removed record. A cached copy confirmed that way carries the
-same expiry or deletion flag, which the application already checks.
+A removed record's [verification table](../README.md#verification-table) slot is invalidated once
+the compaction's output is visible: the whole table is swept, as `clear()` and `drop()` do, after
+any compaction that removed a record. Between the two, `verifyVersion()` can still confirm the
+removed record's version, as it did just before the removal. The sweep empties the table for every
+database in the process, so a workload that removes records in most compactions gets less from it.
 
 ## Counting removals
 

@@ -400,10 +400,6 @@ export type NativeTransactionLogPolicy = {
 	maxAgeThreshold?: number;
 };
 
-/**
- * The compaction filter rules as the native binding reads them. Built by
- * `normalizeCompactionFilter()`.
- */
 export interface NativeCompactionFilterOptions {
 	expiration: boolean;
 	expirationGraceMs: number;
