@@ -30,7 +30,6 @@ export interface RuntimeFilter {
 	major?: number;
 }
 
-/** The runtime filter for a run: the current major version when it is the runtime in use. */
 /**
  * The runtime filter for a run: `name` at the major version `run --runtime <name>` would use. When
  * that is not the runtime running the CLI, it is asked for its version; if it cannot be, every major

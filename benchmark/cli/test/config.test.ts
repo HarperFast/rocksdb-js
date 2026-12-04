@@ -143,4 +143,13 @@ describe('runnerEnv', () => {
 		expect(env).toEqual({ PATH: '/bin', HOME: '/home/u', LC_ALL: 'C' });
 		expect(dropped).toEqual(['NODE_OPTIONS', 'ROCKSDB_JS_COMMIT_THREAD']);
 	});
+
+	it('matches Windows variable names case-insensitively', () => {
+		const { env, dropped } = runnerEnv(
+			{ Path: 'C:\\bin', SystemRoot: 'C:\\Windows', rocksdb_js_commit_thread: '0' },
+			'win32'
+		);
+		expect(env).toEqual({ Path: 'C:\\bin', SystemRoot: 'C:\\Windows' });
+		expect(dropped).toEqual(['rocksdb_js_commit_thread']);
+	});
 });

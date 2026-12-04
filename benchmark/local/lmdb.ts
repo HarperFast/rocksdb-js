@@ -9,7 +9,7 @@ const lmdbStore: Store<LMDBDatabase, lmdb.RootDatabaseOptions> = {
 	close: (db) => db.close(),
 };
 
-// Worker benchmarks have always opened LMDB without compression.
+// Matches how the LMDB worker comparisons have always been measured.
 const lmdbWorkerStore: Store<LMDBDatabase, lmdb.RootDatabaseOptions> = {
 	name: 'lmdb',
 	open: (path, options) => lmdb.open({ path, ...options }) as LMDBDatabase,

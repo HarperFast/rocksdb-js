@@ -50,19 +50,24 @@ describe('concurrent', () => {
 				await new Promise((resolve) => setTimeout(resolve, 5));
 				running--;
 				settled++;
-				if (mine === 0) {
-					throw new Error('first call failed');
+				if (mine === 3) {
+					throw new Error('last call failed');
 				}
 			},
 		});
 		const ctx = { db: {} };
-		for (let i = 0; i < 4; i++) {
+		for (let i = 0; i < 3; i++) {
 			await definition.bench(ctx);
 		}
-		await expect(definition.teardown!(ctx)).rejects.toThrow('first call failed');
-		expect(settled).toBe(4);
-		if (process.platform !== 'win32') {
+		if (process.platform === 'win32') {
+			// Windows runs one invocation at a time, so the failure surfaces from the call itself.
+			await expect(definition.bench(ctx)).rejects.toThrow('last call failed');
+			await expect(definition.teardown!(ctx)).rejects.toThrow('last call failed');
+		} else {
+			await definition.bench(ctx);
+			await expect(definition.teardown!(ctx)).rejects.toThrow('last call failed');
 			expect(peak).toBeGreaterThan(1);
 		}
+		expect(settled).toBe(4);
 	});
 });

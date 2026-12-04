@@ -167,39 +167,44 @@ export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEn
 
 const RUNNER_ENV_KEYS = new Set([
 	'CI',
-	'ComSpec',
+	'COMSPEC',
 	'FORCE_COLOR',
 	'HOME',
 	'LANG',
 	'NO_COLOR',
 	'PATH',
 	'PATHEXT',
-	'SystemRoot',
+	'SYSTEMROOT',
 	'TEMP',
 	'TERM',
 	'TMP',
 	'TMPDIR',
 	'USERPROFILE',
-	'windir',
+	'WINDIR',
 ]);
 
 /**
  * The environment for the benchmark process, built from an allowlist. rocksdb-js reads tuning and
  * test switches from `ROCKSDB_JS_*` variables and Node.js reads `NODE_OPTIONS`; inherited, they would
  * change what is measured without changing the result's identity. Returns the dropped names too.
+ * Windows variable names are case-insensitive (`Path`), so they are matched that way there.
  */
-export function runnerEnv(env: NodeJS.ProcessEnv = process.env): {
+export function runnerEnv(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform
+): {
 	env: NodeJS.ProcessEnv;
 	dropped: string[];
 } {
 	const kept: NodeJS.ProcessEnv = {};
 	const dropped: string[] = [];
 	for (const [key, value] of Object.entries(env)) {
-		if (RUNNER_ENV_KEYS.has(key) || key.startsWith('LC_')) {
+		const name = platform === 'win32' ? key.toUpperCase() : key;
+		if (RUNNER_ENV_KEYS.has(name) || name.startsWith('LC_')) {
 			kept[key] = value;
 		} else if (
-			key === 'NODE_OPTIONS' ||
-			(key.startsWith('ROCKSDB_JS_') && !key.startsWith('ROCKSDB_JS_BENCH_'))
+			name === 'NODE_OPTIONS' ||
+			(name.startsWith('ROCKSDB_JS_') && !name.startsWith('ROCKSDB_JS_BENCH_'))
 		) {
 			dropped.push(key);
 		}

@@ -182,7 +182,8 @@ export function selectVersions(
 		return [options.version];
 	}
 	const range = options.versions!;
-	if (!semver.validRange(range)) {
+	// semver reads an empty range as "*", which would select every release.
+	if (!range.trim() || !semver.validRange(range)) {
 		throw new Error(`Not a valid semver range: ${JSON.stringify(range)}`);
 	}
 	return releaseVersions(packument).filter((version) => semver.satisfies(version, range));
@@ -264,6 +265,12 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 			console.log(`\n=== ${PACKAGE_NAME}@${version} (${options.mode}, ${options.runtime}) ===`);
 			const installed = await installRelease(version, paths, machine, { packument });
 			const document = await benchmarkRelease(installed, manifest, machine, paths, options);
+			// Unplugging during the install or the run must reach the file too, so a later
+			// `submit` refuses it as well.
+			const after = detectMachine(paths.dataDir, paths.configDir).power;
+			if (powerRefusal({ power: after })) {
+				document.machine = { ...document.machine, power: after };
+			}
 			const file = join(
 				outDir,
 				`rocksdb-js-bench-${version}-${document.runtime.name}-${document.startedAt.replace(/[:.]/g, '-')}.json`
@@ -271,6 +278,12 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 			writeFileAtomic(file, `${JSON.stringify(document, null, '\t')}\n`);
 			console.log(`${version}: results written to ${file}`);
 			if (options.submit) {
+				const changed = powerRefusal(document.machine);
+				if (changed && !options.force) {
+					console.error(`${version}: not submitted; measured ${changed} (pass --force).`);
+					failures++;
+					continue;
+				}
 				const response = await submitResult(credentials!, document);
 				console.log(
 					`${version}: ${response.duplicate ? 'already submitted' : 'submitted'} (run ${response.runId})`

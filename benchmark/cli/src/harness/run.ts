@@ -139,7 +139,10 @@ export async function runWorkers(
 		for (let i = 1; i <= numWorkers; i++) {
 			const worker = new BenchmarkWorker(entry, ctx.task.file.filepath, path, i);
 			workers.push(worker);
-			ready.push(worker.request());
+			const started = worker.request();
+			// Handled here in case a later worker's constructor throws before Promise.all subscribes.
+			started.catch(() => {});
+			ready.push(started);
 		}
 		await Promise.all(ready);
 		await ctx

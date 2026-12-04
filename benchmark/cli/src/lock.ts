@@ -1,13 +1,42 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
+import { linkSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 function isAlive(pid: number): boolean {
+	if (!Number.isInteger(pid) || pid <= 0) {
+		return false;
+	}
 	try {
 		process.kill(pid, 0);
 		return true;
 	} catch (error) {
 		return (error as NodeJS.ErrnoException).code === 'EPERM';
 	}
+}
+
+function errorCode(error: unknown): string | undefined {
+	return (error as NodeJS.ErrnoException).code;
+}
+
+/** Creates `path` holding `pid`; the link publishes it complete, so no reader sees it empty. */
+function publish(path: string, pid: string): boolean {
+	const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
+	writeFileSync(temp, pid);
+	try {
+		linkSync(temp, path);
+		return true;
+	} catch (error) {
+		if (errorCode(error) === 'EEXIST') {
+			return false;
+		}
+		throw error;
+	} finally {
+		rmSync(temp, { force: true });
+	}
+}
+
+function heldError(pid: string): Error {
+	return new Error(`Another rocksdb-js-bench run (pid ${pid}) is using this machine`);
 }
 
 /**
@@ -18,33 +47,52 @@ export function acquireRunLock(dir: string): () => void {
 	mkdirSync(dir, { recursive: true });
 	const path = join(dir, 'run.lock');
 	const pid = String(process.pid);
-	for (let attempt = 0; attempt < 3; attempt++) {
-		try {
-			writeFileSync(path, pid, { flag: 'wx' });
+	for (let attempt = 0; attempt < 5; attempt++) {
+		if (publish(path, pid)) {
 			return () => {
 				try {
 					if (readFileSync(path, 'utf8') === pid) {
 						rmSync(path, { force: true });
 					}
 				} catch {
-					// Already gone.
+					// Taken over or removed already; nothing of ours to release.
 				}
 			};
-		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
-				throw error;
-			}
 		}
-		let holder = Number.NaN;
+		let holder: string;
 		try {
-			holder = Number(readFileSync(path, 'utf8'));
-		} catch {
-			// Released between our create and read; try again.
+			holder = readFileSync(path, 'utf8');
+		} catch (error) {
+			if (errorCode(error) === 'ENOENT') {
+				continue;
+			}
+			throw error;
 		}
-		if (Number.isInteger(holder) && holder > 0 && isAlive(holder)) {
-			throw new Error(`Another rocksdb-js-bench run (pid ${holder}) is using this machine`);
+		if (isAlive(Number(holder))) {
+			throw heldError(holder);
 		}
-		rmSync(path, { force: true });
+		// Move the dead holder's lock aside. If another run replaced it in the meantime, what was
+		// moved is that run's live lock: put it back and step aside.
+		const tombstone = `${path}.${randomBytes(6).toString('hex')}.dead`;
+		try {
+			renameSync(path, tombstone);
+		} catch (error) {
+			if (errorCode(error) === 'ENOENT') {
+				continue;
+			}
+			throw error;
+		}
+		const moved = readFileSync(tombstone, 'utf8');
+		if (moved !== holder) {
+			try {
+				linkSync(tombstone, path);
+			} catch {
+				// A third run already holds the lock.
+			}
+			rmSync(tombstone, { force: true });
+			throw heldError(moved);
+		}
+		rmSync(tombstone, { force: true });
 	}
 	throw new Error(`Could not acquire ${path}`);
 }

@@ -1,6 +1,7 @@
 import { childEnv, type Paths } from './config.ts';
 import type { Machine } from './machine.ts';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
 	existsSync,
 	mkdirSync,
@@ -12,7 +13,7 @@ import {
 	statSync,
 	writeFileSync,
 } from 'node:fs';
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import semver from 'semver';
 
 export const PACKAGE_NAME = '@harperfast/rocksdb-js';
@@ -122,6 +123,31 @@ function hasNativeBinary(packageDir: string): boolean {
 	);
 }
 
+/** SHA-256 of every file in the release's own packages (the JS and the native binary). */
+function hashPackages(dir: string, packages: readonly string[]): Record<string, string> {
+	const hashes: Record<string, string> = {};
+	for (const name of packages) {
+		const packageDir = join(dir, 'node_modules', name);
+		for (const file of readdirSync(packageDir, { recursive: true }).map(String).sort()) {
+			const path = join(packageDir, file);
+			if (statSync(path).isFile()) {
+				const key = `${name}/${file.split(sep).join('/')}`;
+				hashes[key] = createHash('sha256').update(readFileSync(path)).digest('hex');
+			}
+		}
+	}
+	return hashes;
+}
+
+function sameHashes(a: Record<string, string> | undefined, b: Record<string, string>): boolean {
+	const keys = Object.keys(b);
+	return (
+		a !== undefined &&
+		Object.keys(a).length === keys.length &&
+		keys.every((key) => a[key] === b[key])
+	);
+}
+
 /**
  * A cached install is reused only when its record, npm's lockfile entries and the files on disk all
  * still match the registry: the record alone would not notice an edited or half-deleted cache.
@@ -138,7 +164,8 @@ function isValidInstall(dir: string, expected: Omit<InstalledRelease, 'modulePat
 			locked[`node_modules/${PACKAGE_NAME}`] === expected.integrity &&
 			locked[`node_modules/${prebuild}`] === expected.prebuild.integrity &&
 			existsSync(moduleEntry(join(dir, 'node_modules', PACKAGE_NAME))) &&
-			hasNativeBinary(join(dir, 'node_modules', prebuild))
+			hasNativeBinary(join(dir, 'node_modules', prebuild)) &&
+			sameHashes(record.files, hashPackages(dir, [PACKAGE_NAME, prebuild]))
 		);
 	} catch {
 		return false;
@@ -267,7 +294,17 @@ export async function installRelease(
 		if (installedPrebuild !== prebuildIntegrity) {
 			throw new IntegrityError(prebuild, prebuildIntegrity, installedPrebuild);
 		}
-		writeFileSync(join(staging, 'install.json'), JSON.stringify(expected, null, '\t'));
+		if (!hasNativeBinary(join(staging, 'node_modules', prebuild))) {
+			throw new Error(`${prebuild}@${prebuildVersion} installed without a native binary`);
+		}
+		writeFileSync(
+			join(staging, 'install.json'),
+			JSON.stringify(
+				{ ...expected, files: hashPackages(staging, [PACKAGE_NAME, prebuild]) },
+				null,
+				'\t'
+			)
+		);
 		try {
 			renameSync(staging, dir);
 		} catch (error) {

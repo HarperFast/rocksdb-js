@@ -30,7 +30,9 @@ function sha256(value: string): string {
 export function filesHash(base: string, files: readonly string[]): string {
 	return sha256(
 		files
-			.map((path) => `${relative(base, path).split(sep).join('/')}\0${readFileSync(path, 'utf8')}`)
+			.map((path) => ({ name: relative(base, path).split(sep).join('/'), path }))
+			.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+			.map(({ name, path }) => `${name}\0${readFileSync(path, 'utf8')}`)
 			.join('\0')
 	);
 }

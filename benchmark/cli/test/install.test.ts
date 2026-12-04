@@ -134,43 +134,23 @@ describe('installRelease', () => {
 		return { npm, calls };
 	}
 
-	function seedCache(integrity: string): string {
+	/** Installs the release into the cache through the real path, with npm faked. */
+	async function seedCache(): Promise<string> {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		const releaseDir = join(paths.versionsDir, version);
-		const packageDir = join(releaseDir, 'node_modules', '@harperfast', 'rocksdb-js');
-		mkdirSync(join(packageDir, 'dist'), { recursive: true });
-		writeFileSync(
-			join(packageDir, 'package.json'),
-			JSON.stringify({ exports: { '.': { import: { default: './dist/index.mjs' } } } })
-		);
-		writeFileSync(join(packageDir, 'dist', 'index.mjs'), '');
-		mkdirSync(join(releaseDir, 'node_modules', prebuild), { recursive: true });
-		writeFileSync(join(releaseDir, 'node_modules', prebuild, 'rocksdb-js.node'), '');
-		writeFileSync(
-			join(releaseDir, 'node_modules', '.package-lock.json'),
-			JSON.stringify({
-				packages: {
-					'node_modules/@harperfast/rocksdb-js': { integrity },
-					[`node_modules/${prebuild}`]: { integrity: 'sha512-prebuild' },
-				},
-			})
-		);
-		writeFileSync(
-			join(releaseDir, 'install.json'),
-			JSON.stringify({
-				version,
-				integrity,
-				prebuild: { name: prebuild, version, integrity: 'sha512-prebuild' },
-			})
-		);
-		return join(packageDir, 'dist', 'index.mjs');
+		const { npm } = fakeNpm('sha512-root');
+		return (await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm }))
+			.modulePath;
 	}
 
+	const failingNpm = () => {
+		throw new Error('npm should not run for a valid cached install');
+	};
+
 	it('reuses a cached install whose record matches the registry', async () => {
-		const modulePath = seedCache('sha512-root');
+		const modulePath = await seedCache();
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
 		await expect(
-			installRelease(version, paths, darwin, { packument, fetch: prebuildFetch })
+			installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm: failingNpm })
 		).resolves.toEqual({
 			version,
 			integrity: 'sha512-root',
@@ -238,7 +218,7 @@ describe('installRelease', () => {
 	});
 
 	it('reinstalls a cached release whose native binary is missing', async () => {
-		seedCache('sha512-root');
+		await seedCache();
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
 		rmSync(join(paths.versionsDir, version, 'node_modules', prebuild, 'rocksdb-js.node'));
 		const { npm, calls } = fakeNpm('sha512-root');
@@ -250,7 +230,7 @@ describe('installRelease', () => {
 	});
 
 	it('reinstalls a cached release whose lockfile disagrees with its record', async () => {
-		seedCache('sha512-root');
+		await seedCache();
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
 		writeFileSync(
 			join(paths.versionsDir, version, 'node_modules', '.package-lock.json'),
@@ -259,5 +239,15 @@ describe('installRelease', () => {
 		const { npm, calls } = fakeNpm('sha512-root');
 		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
 		expect(calls).toHaveLength(1);
+	});
+
+	it('reinstalls a cached release whose files were changed', async () => {
+		const modulePath = await seedCache();
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		writeFileSync(modulePath, 'export const edited = true;\n');
+		const { npm, calls } = fakeNpm('sha512-root');
+		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
+		expect(calls).toHaveLength(1);
+		expect(readFileSync(modulePath, 'utf8')).toBe('');
 	});
 });

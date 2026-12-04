@@ -1,7 +1,15 @@
 import { writeFileAtomic } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
+import {
+	linkSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statfsSync,
+	writeFileSync,
+} from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 
@@ -145,15 +153,20 @@ export function loadMachineId(configDir: string): string {
 	}
 	const id = randomUUID();
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
+	// Written to a temporary file and linked into place, so a concurrent first run never reads
+	// the file half-written; the link fails if that run got there first.
+	const temp = `${file}.${randomUUID()}.tmp`;
+	writeFileSync(temp, `${id}\n`, { mode: 0o600 });
 	try {
-		writeFileSync(file, `${id}\n`, { flag: 'wx', mode: 0o600 });
+		linkSync(temp, file);
 		return id;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
 			throw error;
 		}
+	} finally {
+		rmSync(temp, { force: true });
 	}
-	// Another first run created it meanwhile; use theirs unless the file is unusable.
 	const existing = readFileSync(file, 'utf8').trim();
 	if (/^[0-9a-f-]{36}$/.test(existing)) {
 		return existing;

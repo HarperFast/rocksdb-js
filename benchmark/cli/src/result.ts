@@ -72,7 +72,6 @@ export interface ResultDocument {
 	durationMs: number;
 }
 
-/** What the runner child reports for each test it saw. */
 export interface RawResult {
 	id: string;
 	state: 'passed' | 'skipped' | 'failed' | 'pending';
@@ -82,7 +81,6 @@ export interface RawResult {
 	throughput?: Record<string, number>;
 }
 
-/** Everything the runner child writes for one release. */
 export interface RawRun {
 	runtime: { name: 'node' | 'bun'; version: string };
 	versions: { rocksdbJs: string | undefined; rocksdb: string | undefined };

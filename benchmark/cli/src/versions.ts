@@ -16,7 +16,7 @@ function packageVersion(entry: string, name: string): string {
 				return candidate.version;
 			}
 		} catch {
-			// Not a package root.
+			// No readable package.json here; keep walking up.
 		}
 	}
 	throw new Error(`Cannot find the version of ${name}`);

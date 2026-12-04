@@ -70,7 +70,8 @@ port.on('message', async (message: 'bench' | 'teardown') => {
 	} catch (error) {
 		failure = error;
 	}
-	failure ??= await close();
+	const closeError = await close();
+	failure ??= closeError;
 	if (failure !== undefined) {
 		reply(failure);
 		process.exit(1);
