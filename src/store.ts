@@ -419,8 +419,10 @@ export interface StoreOptions extends Omit<
 	 * while another handle has the column family open, and replaces them otherwise.
 	 * Ignored by read-only and secondary opens, which never compact.
 	 *
-	 * A record that was live when a snapshot or transaction began is not removed while that
-	 * snapshot is open. One that had already expired before the snapshot was taken can be.
+	 * A record that was live when the oldest open snapshot was taken is not removed while that
+	 * snapshot is open. One that had already expired before then can be.
+	 *
+	 * `use()` does not pass this option on to the column family it opens.
 	 */
 	compactionFilter?: CompactionFilterOptions;
 
@@ -982,7 +984,14 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
-		const derived: StoreOptions = { ...this.#columnFamilyOptions, ...options, name };
+		// Removal rules describe one column family's records, so a view never
+		// inherits them.
+		const derived: StoreOptions = {
+			...this.#columnFamilyOptions,
+			compactionFilter: undefined,
+			...options,
+			name,
+		};
 
 		if (sharesMutableCodec(derived.encoder) || sharesMutableCodec(derived.decoder)) {
 			throw new Error(

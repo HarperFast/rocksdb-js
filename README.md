@@ -2204,8 +2204,9 @@ enough) before any of its column families can use one; a later request throws
 open. An open with different rules for a column family that another handle has open throws
 `ERR_COMPACTION_FILTER_CONFLICT`.
 
-A record that was live when a snapshot or transaction began is not removed while it is open. A
-record that had already expired before the snapshot was taken can be.
+A record that was live when the oldest open snapshot was taken is not removed while it is open. A
+record that had already expired before then can be. A column family opened with `db.use()` does not
+inherit the rules.
 
 ## Exclusive Locking
 
