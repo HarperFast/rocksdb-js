@@ -324,6 +324,13 @@ struct DBDescriptor final : public std::enable_shared_from_this<DBDescriptor> {
 	rocksdb::ColumnFamilyOptions cfOptions;
 
 	/**
+	 * The record compaction filter factory installed on every column family,
+	 * or null when the database was opened without `compactionFilter`. Rules
+	 * are kept in it per column-family id.
+	 */
+	std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory;
+
+	/**
 	 * The RocksDB database instance.
 	 */
 	std::shared_ptr<rocksdb::DB> db;

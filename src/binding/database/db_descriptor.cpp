@@ -1803,6 +1803,15 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		options, attachedWriteBufferManager, settings.writeBufferManagerBudget, settings.blockCache
 	);
 
+	// One factory for every column family, because RocksDB opens all existing
+	// families below and a family's factory cannot be set afterwards. A
+	// read-only or secondary instance never compacts.
+	std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory;
+	if (options.compactionFilter && !options.readOnly && options.secondaryPath.empty()) {
+		compactionFilterFactory = std::make_shared<RecordCompactionFilterFactory>();
+		cfOptions.compaction_filter_factory = compactionFilterFactory;
+	}
+
 	// Shared listener state, created BEFORE DB::Open so a background error fired
 	// during open has a valid, race-free target (the descriptor does not exist
 	// yet). The descriptor is published into it once constructed, transferring any
@@ -2026,6 +2035,10 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
 
+	if (compactionFilterFactory) {
+		compactionFilterFactory->attach(db->GetRootDB());
+	}
+
 	// figure out if desired column family exists and if not create it
 	bool columnExists = false;
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
@@ -2070,6 +2083,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	auto descriptor = std::shared_ptr<DBDescriptor>(new DBDescriptor(path, identityPath, options, cfOptions, db, attachedWriteBufferManager, std::move(columns), dbOptions.statistics, settings.commitThreads));
 	descriptor->parallelValidation = parallelValidation;
 	descriptor->occLockBuckets = occLockBuckets;
+	descriptor->compactionFilterFactory = std::move(compactionFilterFactory);
 	descriptor->secondaryLockToken = secondaryLock.token;
 	secondaryLock.token = 0;
 
@@ -3100,6 +3114,15 @@ rocksdb::Status DBDescriptor::compactRange(
 				std::chrono::steady_clock::now() < deadline) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}
+		}
+	}
+	if (!bottommost && this->compactionFilterFactory) {
+		// The installed factory makes RocksDB's default (kIfHaveCompactionFilter)
+		// rewrite the bottommost level. That is wanted where rules can remove
+		// something, and is a cost with no effect on a family that has none.
+		const auto rules = this->compactionFilterFactory->getRules(column->GetID());
+		if (!rules || rules->empty()) {
+			options.bottommost_level_compaction = rocksdb::BottommostLevelCompaction::kSkip;
 		}
 	}
 	if (bottommost) {

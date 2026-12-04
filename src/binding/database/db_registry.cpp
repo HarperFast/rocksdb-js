@@ -988,6 +988,14 @@ void DBRegistry::OpenDB(
 				retiringCondition->wait_for(lock, std::chrono::milliseconds(20));
 				continue;
 			}
+			if (options.compactionFilter && !entry.descriptor->compactionFilterFactory && !entry.descriptor->readOnly &&
+				entry.descriptor->secondaryPath.empty()) {
+				throw rocksdb_js::DBException(
+					"ERR_COMPACTION_FILTER_UNAVAILABLE",
+					"Database \"" + path + "\" is already open without a compaction filter; the open that first opens " +
+						"a database must pass compactionFilter (an empty object is enough) before any column family can use one"
+				);
+			}
 			bool columnExists = false;
 			for (auto& it : entry.descriptor->columns) {
 				columns[it.first] = it.second;
@@ -1147,6 +1155,26 @@ void DBRegistry::OpenDB(
 	}
 	const bool participates = options.verificationTable || (!optsOut && columnDescriptor->verificationTable);
 
+	// Rules are fixed while a handle has the column family open: a second
+	// explicit request has to match, so two handles cannot disagree about what
+	// a compaction may remove. Every attached handle is in one of the two counts.
+	const std::shared_ptr<RecordCompactionFilterFactory>& compactionFilterFactory = entry.descriptor->compactionFilterFactory;
+	bool publishCompactionRules = false;
+	if (options.compactionFilter && compactionFilterFactory) {
+		const auto liveRules = compactionFilterFactory->getRules(columnDescriptor->column->GetID());
+		const bool rulesDiffer = liveRules && *liveRules != *options.compactionFilter;
+		const bool columnInUse =
+			columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
+		if (rulesDiffer && columnInUse) {
+			throw rocksdb_js::DBException(
+				"ERR_COMPACTION_FILTER_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
+					"open it with the same rules or leave the option unset"
+			);
+		}
+		publishCompactionRules = !liveRules || rulesDiffer;
+	}
+
 	const uint64_t verificationTableDbId = entry.descriptor->vtEpoch;
 	const uint32_t verificationTableColumnFamilyId = columnDescriptor->column->GetID();
 
@@ -1156,6 +1184,9 @@ void DBRegistry::OpenDB(
 	handle->resetCancelled();
 	handle->compactCancelRequested.store(false);
 	entry.descriptor->attach(handle);
+	if (publishCompactionRules) {
+		compactionFilterFactory->setRules(columnDescriptor->column->GetID(), *options.compactionFilter);
+	}
 
 	// No throw from here until columnDescriptor is set: close() decrements the
 	// count only for a handle holding both.

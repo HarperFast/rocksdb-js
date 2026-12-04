@@ -1850,6 +1850,12 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     then open a fresh read-only view and keep the writer stopped throughout the backup. See
     [backup replay position](src/binding/database/DESIGN.md#backup-replay-position).
 
+41. **The compaction filter removes only what its fixed header contract proves dead, as of the
+    oldest snapshot**: `compactionFilter` rules are durations and keep-more masks; the expiry and
+    deletion bits are constants. The cutoff is `min(now, oldest snapshot time)`, and the factory
+    reaches the database through the root `DB*` only, never a `DBDescriptor` reference. See
+    [record compaction filter](src/binding/core/DESIGN.md#record-compaction-filter).
+
 ## Debugging native heap corruption
 
 AddressSanitizer is the first choice (`ROCKSDB_ASAN=1 node-gyp rebuild` toggles `-fsanitize=address`

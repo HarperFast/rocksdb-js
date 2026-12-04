@@ -2672,6 +2672,34 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
+	// compactionFilter: the TypeScript layer flattens and validates the public
+	// option; the validity check here is the backstop, since a bad rule decides
+	// what a compaction deletes.
+	{
+		napi_value filter;
+		napi_valuetype filterType;
+		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "compactionFilter", &filter));
+		NAPI_STATUS_THROWS(::napi_typeof(env, filter, &filterType));
+		if (filterType == napi_object) {
+			RecordCompactionRules rules;
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationGraceMs", rules.expirationGraceMs));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expirationExcludeFlags", rules.expirationExcludeFlags));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneRetentionMs", rules.tombstoneRetentionMs));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstoneExcludeFlags", rules.tombstoneExcludeFlags));
+			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
+			if (!recordCompactionRulesAreValid(rules)) {
+				::napi_throw_range_error(env, nullptr, "compactionFilter has a negative or non-finite duration, or an exclude mask outside the 24 flag bits");
+				return nullptr;
+			}
+			dbHandleOptions.compactionFilter = rules;
+		} else if (filterType != napi_undefined && filterType != napi_null) {
+			::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
+			return nullptr;
+		}
+	}
+
 	// statistics
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "enableStats", dbHandleOptions.enableStats));
 	if (dbHandleOptions.enableStats) {
