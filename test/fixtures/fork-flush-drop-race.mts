@@ -63,6 +63,8 @@ if (mode === 'async') {
 		throw new Error('The admitted commit did not defer the physical drop of "held"');
 	doomed.dropSync();
 	await flushed;
+	if (!isTransactionCommitExecuteDelayedForTesting())
+		throw new Error('The commit finished before the flush was checked; raise its delay');
 	const heldEntries = activeEntries(heldReader);
 	if (!flushError && heldEntries !== 0)
 		throw new Error(`Flush skipped "held", still on disk, leaving ${heldEntries} entries`);
