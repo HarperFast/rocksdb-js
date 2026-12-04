@@ -4,8 +4,9 @@ Benchmarks published [`@harperfast/rocksdb-js`](https://www.npmjs.com/package/@h
 releases on your machine and submits the results to the rocksdb-js benchmark site, which tracks
 performance by release for each hardware profile.
 
-It only benchmarks **published releases**: each one is installed from npm and verified against
-the registry before it runs. To benchmark your own build of rocksdb-js, run `pnpm bench` in the
+It only benchmarks **published releases**: each one is installed from npm, and the rocksdb-js
+package and its prebuilt binary are verified against the registry when installed and when the
+cache is reused. To benchmark your own build of rocksdb-js, run `pnpm bench` in the
 repository instead.
 
 ## Requirements
@@ -22,8 +23,9 @@ npx @harperfast/rocksdb-js-bench status         # what this machine has and has 
 npx @harperfast/rocksdb-js-bench run --missing --submit
 ```
 
-Plug in a laptop before benchmarking: the CLI warns about battery or low-power mode, and refuses
-to submit results measured on battery unless you pass `--force`.
+Plug in a laptop before benchmarking. The CLI checks power before each release and once a minute
+while it runs, and refuses to submit a result measured on battery or in low-power mode unless you
+pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
 
 ## Commands
 

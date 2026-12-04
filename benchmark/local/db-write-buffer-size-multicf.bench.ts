@@ -256,7 +256,8 @@ const SWEEP_TIMEOUT_MS =
 	(ARM_TIMEOUT_MS + SETTLE_TIMEOUT_MS) * DB_WRITE_BUFFER_SIZES.length * COLUMN_FAMILY_COUNTS.length;
 
 describe('dbWriteBufferSize multi-column-family ingest', () => {
-	test.skipIf(process.env.BENCHMARK_MODE === 'essential')(
+	// A one-shot ~25 minute sweep, so it runs only when asked for.
+	test.skipIf(!process.env.BENCH_WRITE_BUFFER_SWEEP)(
 		'round-robin ingest counters (~25 min observed default)',
 		{ timeout: SWEEP_TIMEOUT_MS },
 		async () => {

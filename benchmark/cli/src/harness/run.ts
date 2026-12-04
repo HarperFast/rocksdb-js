@@ -71,6 +71,10 @@ class BenchmarkWorker {
 	readonly #worker: Worker;
 	#pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
 	#failure: Error | undefined;
+	/** Exited or errored: only `terminate()` is left. A failed phase alone leaves it able to tear down. */
+	#gone = false;
+	/** Shutting down: Tinybench may still be iterating after a failure, and gets no more `bench`. */
+	#stopping = false;
 	#current: Promise<void> = Promise.resolve();
 	readonly exited: Promise<number>;
 
@@ -102,6 +106,7 @@ class BenchmarkWorker {
 	}
 
 	#fail(error: Error): void {
+		this.#gone = true;
 		this.#failure ??= error;
 		const pending = this.#pending;
 		this.#pending = undefined;
@@ -110,8 +115,11 @@ class BenchmarkWorker {
 
 	/** Waits for the reply to the phase in flight; `message` sends the next phase first. */
 	request(message?: 'bench' | 'teardown'): Promise<void> {
-		if (this.#failure) {
-			return Promise.reject(this.#failure);
+		if (this.#gone || (message !== 'teardown' && (this.#failure || this.#stopping))) {
+			return Promise.reject(this.#failure ?? new Error('Benchmark worker is shutting down'));
+		}
+		if (this.#pending) {
+			return Promise.reject(new Error('Benchmark worker already has a phase in flight'));
 		}
 		const reply = new Promise<void>((resolve, reject) => {
 			this.#pending = { resolve, reject };
@@ -128,18 +136,19 @@ class BenchmarkWorker {
 
 	/**
 	 * Lets the phase in flight finish, then tears down so the worker closes its database and exits.
-	 * Never throws; a worker that already failed is left to `terminate()`.
+	 * Never throws; a worker that is gone, or fails teardown, is left to `terminate()`.
 	 */
 	async shutdownQuietly(): Promise<void> {
+		this.#stopping = true;
 		await this.#current;
-		if (this.#failure) {
+		if (this.#gone) {
 			return;
 		}
 		try {
 			await this.request('teardown');
 			await this.exited;
 		} catch {
-			// It failed during teardown; terminate() handles it.
+			// terminate() handles it.
 		}
 	}
 

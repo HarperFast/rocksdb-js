@@ -3,8 +3,6 @@ import os from 'node:os';
 import { resolve } from 'node:path';
 import { defineConfig } from 'vitest/config';
 
-// `pnpm bench` measures the repo's own build: the published-release path is the
-// @harperfast/rocksdb-js-bench CLI in benchmark/cli.
 process.env.ROCKSDB_JS_BENCH_TARGET ??= resolve('dist/index.mjs');
 
 const runtime = process.versions.bun
@@ -21,7 +19,6 @@ console.log(
 export default defineConfig({
 	test: {
 		benchmark: {
-			// ROCKSDB_ONLY runs the rocksdb-js suites alone; LMDB_ONLY runs only the LMDB comparisons.
 			include: [
 				...(process.env.LMDB_ONLY ? [] : ['benchmark/cli/suites/**/*.bench.ts']),
 				...(process.env.ROCKSDB_ONLY ? [] : ['benchmark/local/**/*.bench.ts']),

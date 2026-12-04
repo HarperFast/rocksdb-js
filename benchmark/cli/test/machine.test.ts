@@ -1,5 +1,5 @@
 import { computeProfileHash, detectMachine, loadMachineId, type Machine } from '../src/machine.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -42,6 +42,16 @@ describe('machine id', () => {
 			expect(id).toMatch(/^[0-9a-f-]{36}$/);
 			expect(loadMachineId(dir)).toBe(id);
 			expect(detectMachine(dir, dir).machineId).toBe(id);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it('refuses a malformed id instead of repairing it', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-machine-'));
+		try {
+			writeFileSync(join(dir, 'machine-id'), 'not-a-uuid\n');
+			expect(() => loadMachineId(dir)).toThrow(/delete it/);
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

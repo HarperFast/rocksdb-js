@@ -92,14 +92,14 @@ describe('runWorkers', () => {
 		);
 	});
 
-	it('lets the healthy workers close their handles when one fails', async () => {
+	it('closes every live worker, the failed one included, when one bench fails', async () => {
 		const before = new Set(readdirSync(dataDir));
 		await expect(runWorkers(fakeContext(), entry('one bench throws', 3))).rejects.toThrow(
 			/one worker failed/
 		);
 		const [kept] = readdirSync(dataDir).filter((name) => !before.has(name));
 		const closed = readdirSync(join(dataDir, kept)).filter((name) => name.startsWith('closed-'));
-		expect(closed).toHaveLength(2);
+		expect(closed).toHaveLength(3);
 	});
 
 	it('fails when a bench rejects with undefined', async () => {

@@ -29,7 +29,7 @@ export function availableFeatures(): Set<string> | undefined {
 	return list === undefined ? undefined : new Set(list.split(',').filter(Boolean));
 }
 
-export function dataDir(): string {
+function dataDir(): string {
 	const dir = process.env.ROCKSDB_JS_BENCH_DATA_DIR || join('benchmark', 'data');
 	const absolute = isAbsolute(dir) ? dir : resolve(dir);
 	mkdirSync(absolute, { recursive: true });

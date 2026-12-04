@@ -35,7 +35,7 @@ export interface RuntimeFilter {
  * that is not the runtime running the CLI, it is asked for its version; if it cannot be, every major
  * version matches.
  */
-export function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
+function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
 	if (name === (process.versions.bun ? 'bun' : 'node')) {
 		return { name, major: semver.major(process.versions.bun ?? process.versions.node) };
 	}

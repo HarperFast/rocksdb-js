@@ -18,7 +18,7 @@ import { detectMachine, detectPower, type Machine, mergePower } from '../machine
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
 import { pendingVersions } from './status.ts';
-import { spawn } from 'node:child_process';
+import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -46,6 +46,8 @@ interface ChildOutcome {
 	timedOut: boolean;
 }
 
+let activeChild: ChildProcess | undefined;
+
 function runChild(
 	command: string,
 	args: string[],
@@ -54,6 +56,7 @@ function runChild(
 ): Promise<ChildOutcome> {
 	return new Promise((resolveOutcome, reject) => {
 		const child = spawn(command, args, { env, stdio: 'inherit' });
+		activeChild = child;
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
@@ -64,6 +67,7 @@ function runChild(
 			reject(error);
 		});
 		child.on('exit', (code, signal) => {
+			activeChild = undefined;
 			clearTimeout(timer);
 			resolveOutcome({ code, signal, timedOut });
 		});
@@ -88,7 +92,7 @@ export function powerRefusal(machine: Pick<Machine, 'power'>): string | undefine
 }
 
 /** Runs the suite against one installed release in a child process and builds its result document. */
-export async function benchmarkRelease(
+async function benchmarkRelease(
 	installed: InstalledRelease,
 	manifest: Manifest,
 	machine: Machine,
@@ -206,9 +210,19 @@ export async function runCommand(
 		return 1;
 	}
 	const releaseLock = acquireRunLock(paths.cacheDir);
+	// A signal's default exit skips `finally`, which would leave the lock for the next run to refuse.
+	const onSignal = (signal: NodeJS.Signals) => {
+		activeChild?.kill('SIGKILL');
+		releaseLock();
+		process.exit(signal === 'SIGINT' ? 130 : 143);
+	};
+	process.once('SIGINT', onSignal);
+	process.once('SIGTERM', onSignal);
 	try {
 		return await runReleases(options, manifest, paths);
 	} finally {
+		process.off('SIGINT', onSignal);
+		process.off('SIGTERM', onSignal);
 		releaseLock();
 	}
 }
@@ -250,7 +264,6 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 			console.log(`${version}: skipped, no prebuild for ${machine.os}/${machine.arch}`);
 			continue;
 		}
-		// Power can change during a long range, so it is sampled for every release.
 		machine = detectMachine(paths.dataDir, paths.configDir);
 		const refusal = powerRefusal(machine);
 		if (refusal) {

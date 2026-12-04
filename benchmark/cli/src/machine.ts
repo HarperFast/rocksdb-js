@@ -1,5 +1,4 @@
 import { childEnv } from './config.ts';
-import { writeFileAtomic } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -58,7 +57,7 @@ function detectLibc(): Machine['libc'] {
 	// Bun's report has no glibc field. The runtime binary's ELF interpreter names its libc; the
 	// musl loader's presence in /lib is the last resort, since glibc hosts can install musl too.
 	try {
-		const fd = openSync('/proc/self/exe', 'r');
+		const fd = openSync(process.execPath, 'r');
 		try {
 			const header = Buffer.alloc(4096);
 			const text = header.subarray(0, readSync(fd, header, 0, header.length, 0)).toString('latin1');
@@ -72,7 +71,7 @@ function detectLibc(): Machine['libc'] {
 			closeSync(fd);
 		}
 	} catch {
-		// No /proc: fall through to /lib.
+		// An unreadable executable: fall through to /lib.
 	}
 	try {
 		return readdirSync('/lib').some((name) => name.startsWith('ld-musl-')) ? 'musl' : 'glibc';
@@ -170,9 +169,9 @@ export function computeProfileHash(machine: Omit<Machine, 'profileHash' | 'machi
 	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
 }
 
-/** A random id kept in the config directory, so runs from one machine can be told apart from runs on identical hardware. */
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
+/** A random id kept in the config directory, so runs from one machine can be told apart from runs on identical hardware. */
 export function loadMachineId(configDir: string): string {
 	const file = join(configDir, 'machine-id');
 	try {
@@ -200,12 +199,11 @@ export function loadMachineId(configDir: string): string {
 		rmSync(temp, { force: true });
 	}
 	const existing = readFileSync(file, 'utf8').trim();
-	if (UUID.test(existing)) {
-		return existing;
+	if (!UUID.test(existing)) {
+		// Repairing it here could hand two concurrent runs different ids.
+		throw new Error(`${file} does not hold a machine id; delete it and run again`);
 	}
-	// Repairing an unusable file: another run may repair it too, so return whichever id landed.
-	writeFileAtomic(file, `${id}\n`, 0o600);
-	return readFileSync(file, 'utf8').trim();
+	return existing;
 }
 
 export function detectMachine(dataDir: string, configDir: string): Machine {

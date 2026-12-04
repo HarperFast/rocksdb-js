@@ -7,7 +7,7 @@ export const TOKEN_KEY = 'ROCKSDB_JS_BENCH_TOKEN';
 export const URL_KEY = 'ROCKSDB_JS_BENCH_URL';
 
 /** The results site. Unset until it is deployed; `ROCKSDB_JS_BENCH_URL` supplies it meanwhile. */
-export const DEFAULT_SERVER_URL: string | undefined = undefined;
+const DEFAULT_SERVER_URL: string | undefined = undefined;
 
 export interface Paths {
 	configDir: string;
@@ -82,7 +82,7 @@ export function updateEnvFile(text: string, updates: Record<string, string>): st
 	return `${updated.join('\n')}\n`;
 }
 
-export function readConfigFile(paths: Paths): Record<string, string> {
+function readConfigFile(paths: Paths): Record<string, string> {
 	try {
 		return parseEnvFile(readFileSync(paths.configFile, 'utf8'));
 	} catch (error) {
