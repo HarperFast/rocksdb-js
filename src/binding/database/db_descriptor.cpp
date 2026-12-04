@@ -382,7 +382,31 @@ private:
  */
 class TransactionLogEventListener : public rocksdb::EventListener {
 public:
-	TransactionLogEventListener(std::shared_ptr<DBEventListenerState> state) : state(std::move(state)) {}
+	TransactionLogEventListener(
+		std::shared_ptr<DBEventListenerState> state,
+		std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory
+	) : state(std::move(state)), compactionFilterFactory(std::move(compactionFilterFactory)) {}
+
+	void OnCompactionBegin(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
+		if (this->compactionFilterFactory) {
+			try {
+				this->compactionFilterFactory->compactionBegan(info.cf_id);
+			} catch (...) {
+			}
+		}
+	}
+
+	// Runs after the job's output is visible to readers. A record the filter
+	// removed was deleted with no write intent, so its verification-table slot
+	// still answers for its version; sweep the table as clear() and drop do.
+	void OnCompactionCompleted(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
+		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.cf_id)) {
+			VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw();
+			if (vt) {
+				vt->settleAllSlots();
+			}
+		}
+	}
 
 	void OnFlushBegin(rocksdb::DB* db, const rocksdb::FlushJobInfo& flush_info) override {
 		std::string identityPath;
@@ -511,6 +535,7 @@ public:
 
 private:
 	std::shared_ptr<DBEventListenerState> state;
+	std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory;
 	std::mutex jobTrackersMutex;
 	std::unordered_map<int, JobTracker> jobTrackers;
 };
@@ -1821,7 +1846,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	// yet). The descriptor is published into it once constructed, transferring any
 	// error captured mid-open (HarperFast/rocksdb-js#754).
 	auto listenerState = std::make_shared<DBEventListenerState>();
-	auto eventListener = std::make_shared<TransactionLogEventListener>(listenerState);
+	auto eventListener = std::make_shared<TransactionLogEventListener>(listenerState, compactionFilterFactory);
 	dbOptions.listeners.push_back(eventListener);
 
 	// prepare the column family stuff - first check if database exists
