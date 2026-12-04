@@ -1,0 +1,80 @@
+import { register, type Store } from '../src/harness/registry.ts';
+import { runWorkers } from '../src/harness/run.ts';
+import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+// The workers import this file in collect mode and run its definitions; the entries registered
+// here only carry the id, name and worker count.
+const suiteFile = fileURLToPath(new URL('./fixtures/worker-suite.ts', import.meta.url));
+const store: Store = { name: 'fake', open: () => ({}), close: () => {} };
+
+function entry(name: string, numWorkers: number = 2) {
+	return register({ name, numWorkers, bench() {} }, store, 'worker', ['worker fixture']);
+}
+
+function fakeContext(iterations: number = 3) {
+	return {
+		bench: (_name: string, _options: { async: boolean }, fn: () => unknown) => ({
+			async run() {
+				for (let i = 0; i < iterations; i++) {
+					await fn();
+				}
+			},
+		}),
+		skip: (note?: string): never => {
+			throw new Error(`skipped: ${note}`);
+		},
+		task: { file: { filepath: suiteFile } },
+	};
+}
+
+describe('runWorkers', () => {
+	let dataDir: string;
+	const previous = process.env.ROCKSDB_JS_BENCH_DATA_DIR;
+
+	beforeAll(() => {
+		dataDir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-workers-'));
+		process.env.ROCKSDB_JS_BENCH_DATA_DIR = dataDir;
+	});
+
+	afterAll(() => {
+		if (previous === undefined) {
+			delete process.env.ROCKSDB_JS_BENCH_DATA_DIR;
+		} else {
+			process.env.ROCKSDB_JS_BENCH_DATA_DIR = previous;
+		}
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	it('completes and removes the database directory', async () => {
+		await runWorkers(fakeContext(), entry('ok'));
+		expect(readdirSync(dataDir)).toEqual([]);
+	});
+
+	it('fails when a worker setup throws', async () => {
+		await expect(runWorkers(fakeContext(), entry('setup throws'))).rejects.toThrow(/setup boom/);
+	});
+
+	it('fails when a worker bench throws', async () => {
+		await expect(runWorkers(fakeContext(), entry('bench throws'))).rejects.toThrow(/bench boom/);
+	});
+
+	it('fails rather than counting an iteration when a worker exits mid-bench', async () => {
+		await expect(runWorkers(fakeContext(), entry('bench exits'))).rejects.toThrow(
+			/exited with code 3/
+		);
+	});
+
+	it('fails and keeps the directory when a worker teardown throws', async () => {
+		const before = new Set(readdirSync(dataDir));
+		await expect(runWorkers(fakeContext(), entry('teardown throws'))).rejects.toThrow(
+			/teardown boom/
+		);
+		const kept = readdirSync(dataDir).filter((name) => !before.has(name));
+		expect(kept).toHaveLength(1);
+		expect(existsSync(join(dataDir, kept[0]))).toBe(true);
+	});
+});

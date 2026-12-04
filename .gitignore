@@ -1,4 +1,4 @@
-/benchmark-results.json
+/benchmark/cli/dist
 bun.lock
 /benchmark/data
 /build
@@ -14,5 +14,3 @@ node_modules
 .env
 .pnpm-store
 .vscode
-/bench-output.txt
-/baseline/

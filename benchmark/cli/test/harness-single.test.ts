@@ -1,0 +1,74 @@
+import { register, type Store } from '../src/harness/registry.ts';
+import { runSingle } from '../src/harness/run.ts';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+
+const store: Store = { name: 'fake', open: () => ({}), close: () => {} };
+
+function recordingContext() {
+	const calls: Array<{ async: boolean; inFlightAtStart: number }> = [];
+	let inFlight = 0;
+	return {
+		calls,
+		track<T>(promise: Promise<T>): Promise<T> {
+			inFlight++;
+			return promise.finally(() => inFlight--);
+		},
+		ctx: {
+			bench: (_name: string, options: { async: boolean }, fn: () => unknown) => ({
+				async run() {
+					calls.push({ async: options.async, inFlightAtStart: inFlight });
+					await fn();
+				},
+			}),
+			skip: (): never => {
+				throw new Error('skipped');
+			},
+			task: { file: { filepath: '' } },
+		},
+	};
+}
+
+describe('runSingle', () => {
+	let dataDir: string;
+	const previous = process.env.ROCKSDB_JS_BENCH_DATA_DIR;
+
+	beforeAll(() => {
+		dataDir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-single-'));
+		process.env.ROCKSDB_JS_BENCH_DATA_DIR = dataDir;
+	});
+
+	afterAll(() => {
+		if (previous === undefined) {
+			delete process.env.ROCKSDB_JS_BENCH_DATA_DIR;
+		} else {
+			process.env.ROCKSDB_JS_BENCH_DATA_DIR = previous;
+		}
+		rmSync(dataDir, { recursive: true, force: true });
+	});
+
+	it('tells Tinybench a promise-returning bench is async, after its probe has settled', async () => {
+		const recorder = recordingContext();
+		const entry = register(
+			{
+				name: 'returns a promise',
+				// Deliberately not an async function: Tinybench would probe it and not await.
+				bench: () => recorder.track(new Promise((resolve) => setTimeout(resolve, 20))),
+			},
+			store,
+			'single',
+			['runSingle']
+		);
+		await runSingle(recorder.ctx, entry);
+		expect(recorder.calls).toEqual([{ async: true, inFlightAtStart: 0 }]);
+	});
+
+	it('tells Tinybench a synchronous bench is sync', async () => {
+		const recorder = recordingContext();
+		const entry = register({ name: 'sync', bench() {} }, store, 'single', ['runSingle']);
+		await runSingle(recorder.ctx, entry);
+		expect(recorder.calls).toEqual([{ async: false, inFlightAtStart: 0 }]);
+	});
+});

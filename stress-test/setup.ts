@@ -3,7 +3,7 @@ import { it } from 'vitest';
 /**
  * Options for a stress test.
  *
- * Mirrors the benchmark `mode` mechanism (see `benchmark/setup.ts`): when
+ * Mirrors the benchmark `mode` mechanism (see `benchmark/cli/src/harness/index.ts`): when
  * `STRESS_MODE=essential` is set (e.g. in CI), only tests marked
  * `mode: 'essential'` run and all others are skipped. With no `STRESS_MODE`
  * (or `STRESS_MODE=full`), every stress test runs.

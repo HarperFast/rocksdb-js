@@ -17,7 +17,7 @@ on:
         type: string
       benches:
         description: 'Space-separated bench files to loop'
-        default: 'benchmark/worker-put-sync.bench.ts benchmark/worker-get-sync.bench.ts benchmark/worker-transaction-log.bench.ts benchmark/realistic-load.bench.ts'
+        default: 'benchmark/cli/suites/worker-put-sync.bench.ts benchmark/cli/suites/worker-get-sync.bench.ts benchmark/cli/suites/worker-transaction-log.bench.ts benchmark/cli/suites/realistic-load.bench.ts'
         required: false
         type: string
 
@@ -28,7 +28,7 @@ concurrency:
 jobs:
   asan-benchmark:
     name: Run Benchmarks under ASan
-    runs-on: [self-hosted, linux, benchmark]
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
@@ -90,10 +90,10 @@ jobs:
           set -uo pipefail
           export LD_PRELOAD="$(gcc -print-file-name=libasan.so)"
           echo "LD_PRELOAD=$LD_PRELOAD"
-          : "${BENCHES:=benchmark/worker-put-sync.bench.ts benchmark/worker-get-sync.bench.ts benchmark/worker-transaction-log.bench.ts benchmark/realistic-load.bench.ts}"
+          : "${BENCHES:=benchmark/cli/suites/worker-put-sync.bench.ts benchmark/cli/suites/worker-get-sync.bench.ts benchmark/cli/suites/worker-transaction-log.bench.ts benchmark/cli/suites/realistic-load.bench.ts}"
           for i in $(seq 1 "$ITERATIONS"); do
             echo "::group::ASan benchmark iteration $i / $ITERATIONS"
-            node --expose-gc ./node_modules/vitest/vitest.mjs bench --run $BENCHES 2>&1 | tee -a asan-bench.log
+            node --expose-gc ./node_modules/vitest/vitest.mjs bench --config vitest.bench.config.ts $BENCHES 2>&1 | tee -a asan-bench.log
             code=${PIPESTATUS[0]}
             echo "::endgroup::"
             if grep -qiE "AddressSanitizer|heap-buffer-overflow|heap-use-after-free|double-free|unaligned tcache|SUMMARY: AddressSanitizer" asan-bench.log; then

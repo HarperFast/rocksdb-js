@@ -1,0 +1,119 @@
+import { ApiError, whoami } from '../api.ts';
+import {
+	type Credentials,
+	type Paths,
+	resolveCredentials,
+	saveCredentials,
+	TOKEN_KEY,
+} from '../config.ts';
+import { createInterface } from 'node:readline/promises';
+
+/** Reads a line from a TTY without echoing it. */
+function promptHidden(question: string): Promise<string> {
+	const { stdin, stdout } = process;
+	return new Promise((resolve, reject) => {
+		let value = '';
+		stdout.write(question);
+		stdin.setRawMode(true);
+		stdin.resume();
+		stdin.setEncoding('utf8');
+		const onData = (chunk: string) => {
+			for (const char of chunk) {
+				if (char === '\r' || char === '\n') {
+					done();
+					resolve(value);
+					return;
+				}
+				if (char === '\u0003') {
+					done();
+					reject(new Error('Cancelled'));
+					return;
+				}
+				if (char === '\u007f' || char === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += char;
+				}
+			}
+		};
+		const done = () => {
+			stdin.off('data', onData);
+			stdin.setRawMode(false);
+			stdin.pause();
+			stdout.write('\n');
+		};
+		stdin.on('data', onData);
+	});
+}
+
+async function readStdin(): Promise<string> {
+	let text = '';
+	for await (const chunk of process.stdin) {
+		text += chunk;
+	}
+	return text;
+}
+
+async function confirm(question: string): Promise<boolean> {
+	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	try {
+		return /^y(es)?$/i.test((await rl.question(question)).trim());
+	} finally {
+		rl.close();
+	}
+}
+
+export async function setupCommand(paths: Paths): Promise<number> {
+	const current = resolveCredentials(paths);
+	const { serverUrl } = current;
+	const interactive = Boolean(process.stdin.isTTY);
+
+	if (current.token && !current.tokenFromEnv) {
+		let owner = 'an unknown or revoked account';
+		try {
+			owner = (await whoami(current)).login;
+		} catch (error) {
+			if (!(error instanceof ApiError)) {
+				throw error;
+			}
+		}
+		console.log(`A token for ${owner} is already saved for ${serverUrl.origin}.`);
+		if (interactive && !(await confirm('Replace it? [y/N] '))) {
+			return 0;
+		}
+	}
+
+	console.log(
+		[
+			'To submit benchmarks you need a token (HarperFast org members only):',
+			`  1. Open ${new URL('/tokens', serverUrl)}`,
+			'  2. Sign in with GitHub',
+			'  3. Click "Create token" and copy it (it is shown once)',
+			'',
+		].join('\n')
+	);
+	const token = (interactive ? await promptHidden('Token: ') : await readStdin()).trim();
+	if (!token) {
+		console.error('No token entered.');
+		return 1;
+	}
+
+	const candidate: Credentials = { serverUrl, token, tokenWithheld: false, tokenFromEnv: false };
+	let identity;
+	try {
+		identity = await whoami(candidate);
+	} catch (error) {
+		console.error(`The server rejected the token: ${(error as Error).message}`);
+		return 1;
+	}
+	if (!identity.member) {
+		console.error(`${identity.login} is not a HarperFast member; the token was not saved.`);
+		return 1;
+	}
+	saveCredentials(paths, token, serverUrl.href);
+	console.log(`Saved the token for ${identity.login} to ${paths.configFile}`);
+	if (process.env[TOKEN_KEY]) {
+		console.warn(`Warning: ${TOKEN_KEY} is set in your environment and overrides the saved token.`);
+	}
+	return 0;
+}

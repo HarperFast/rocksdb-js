@@ -1,0 +1,148 @@
+import { writeFileAtomic } from './fs.ts';
+import { spawnSync } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdirSync, readdirSync, readFileSync, statfsSync } from 'node:fs';
+import os from 'node:os';
+import { join } from 'node:path';
+
+export interface Machine {
+	profileHash: string;
+	machineId: string;
+	os: NodeJS.Platform;
+	osRelease: string;
+	arch: string;
+	libc: 'glibc' | 'musl' | null;
+	cpuModel: string;
+	cpuCores: number;
+	memoryBytes: number;
+	storage: { fsType: string; device: 'internal' | 'external' | 'unknown' };
+	power: { onAC: boolean | null; lowPowerMode: boolean | null };
+}
+
+const LINUX_FS_TYPES: Record<number, string> = {
+	0xef53: 'ext4',
+	0x58465342: 'xfs',
+	0x9123683e: 'btrfs',
+	0x2fc12fc1: 'zfs',
+	0x794c7630: 'overlay',
+	0x01021994: 'tmpfs',
+	0x6969: 'nfs',
+	0x5346544e: 'ntfs',
+};
+
+function run(command: string, args: string[]): string {
+	const result = spawnSync(command, args, { encoding: 'utf8', timeout: 5000 });
+	return result.status === 0 ? result.stdout : '';
+}
+
+function detectLibc(): Machine['libc'] {
+	if (process.platform !== 'linux') {
+		return null;
+	}
+	const header = (process.report?.getReport() as any)?.header;
+	return header?.glibcVersionRuntime ? 'glibc' : 'musl';
+}
+
+function detectStorage(dataDir: string): Machine['storage'] {
+	if (process.platform === 'linux') {
+		const type = statfsSync(dataDir).type;
+		return { fsType: LINUX_FS_TYPES[type] ?? `0x${type.toString(16)}`, device: 'unknown' };
+	}
+	if (process.platform === 'darwin') {
+		const mount = run('df', ['-P', dataDir]).trim().split('\n').pop()?.split(/\s+/).pop();
+		const info = mount ? run('diskutil', ['info', mount]) : '';
+		const fsType = /Type \(Bundle\):\s+(\S+)/.exec(info)?.[1] ?? 'unknown';
+		const location = /Device Location:\s+(\S+)/.exec(info)?.[1]?.toLowerCase();
+		return {
+			fsType,
+			device: location === 'internal' || location === 'external' ? location : 'unknown',
+		};
+	}
+	return { fsType: 'unknown', device: 'unknown' };
+}
+
+function detectPower(): Machine['power'] {
+	if (process.platform === 'darwin') {
+		const battery = run('pmset', ['-g', 'batt']);
+		const settings = run('pmset', ['-g']);
+		// Older macOS reports `lowpowermode`; newer reports `powermode`, where 1 is low power.
+		const lowPower = /^\s*(?:lowpowermode|powermode)\s+(\d)/m.exec(settings)?.[1];
+		return {
+			onAC: battery.includes("'AC Power'")
+				? true
+				: battery.includes("'Battery Power'")
+					? false
+					: null,
+			lowPowerMode: lowPower === undefined ? null : lowPower === '1',
+		};
+	}
+	if (process.platform === 'linux') {
+		const supplies = '/sys/class/power_supply';
+		try {
+			for (const name of readdirSync(supplies)) {
+				const read = (file: string) => readFileSync(join(supplies, name, file), 'utf8').trim();
+				if (read('type') === 'Mains') {
+					return { onAC: read('online') === '1', lowPowerMode: null };
+				}
+			}
+		} catch {
+			// No power-supply class: a server or VM, which has no battery to report.
+		}
+	}
+	return { onAC: null, lowPowerMode: null };
+}
+
+/**
+ * The fields that make two machines comparable. The OS release and power state are recorded but
+ * not hashed: an OS update or unplugging the laptop does not make it different hardware.
+ */
+export function computeProfileHash(machine: Omit<Machine, 'profileHash' | 'machineId'>): string {
+	const profile = {
+		os: machine.os,
+		arch: machine.arch,
+		libc: machine.libc,
+		cpuModel: machine.cpuModel.trim(),
+		cpuCores: machine.cpuCores,
+		memoryGiB: Math.round(machine.memoryBytes / 1024 ** 3),
+		fsType: machine.storage.fsType,
+		device: machine.storage.device,
+	};
+	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
+}
+
+/** A random id kept in the config directory, so runs from one machine can be told apart from runs on identical hardware. */
+export function loadMachineId(configDir: string): string {
+	const file = join(configDir, 'machine-id');
+	try {
+		const id = readFileSync(file, 'utf8').trim();
+		if (/^[0-9a-f-]{36}$/.test(id)) {
+			return id;
+		}
+	} catch {
+		// First run on this machine.
+	}
+	const id = randomUUID();
+	mkdirSync(configDir, { recursive: true, mode: 0o700 });
+	writeFileAtomic(file, `${id}\n`, 0o600);
+	return id;
+}
+
+export function detectMachine(dataDir: string, configDir: string): Machine {
+	const cpus = os.cpus();
+	const machine = {
+		os: process.platform,
+		osRelease: os.release(),
+		arch: process.arch,
+		libc: detectLibc(),
+		cpuModel: cpus[0]?.model ?? 'unknown',
+		cpuCores: cpus.length,
+		memoryBytes: os.totalmem(),
+		storage: detectStorage(dataDir),
+		power: detectPower(),
+	};
+	return {
+		...machine,
+		profileHash: computeProfileHash(machine),
+		machineId: loadMachineId(configDir),
+	};
+}

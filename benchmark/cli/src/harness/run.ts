@@ -1,0 +1,161 @@
+import { seedRandom } from './data.ts';
+import { type BenchmarkContext, type RegisteredBenchmark, WORKER_DATA_KEY } from './registry.ts';
+import { createDbPath, loadTarget, removeDbPath } from './target.ts';
+import { extname } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Worker } from 'node:worker_threads';
+
+const SINGLE_TIME_MS = 5000;
+const WORKER_TIME_MS = 2000;
+
+interface VitestBenchContext {
+	bench: (
+		name: string,
+		options: { async: boolean },
+		fn: () => unknown
+	) => { run(options?: object): Promise<unknown> };
+	skip: (note?: string) => never;
+	task: { file: { filepath: string } };
+}
+
+export async function skipReason(entry: RegisteredBenchmark): Promise<string | undefined> {
+	if (entry.definition.skipIf) {
+		return entry.definition.skipIf(await loadTarget());
+	}
+}
+
+/** Runs a benchmark on the Vitest thread against its own database, then always closes and removes it. */
+export async function runSingle(
+	ctx: VitestBenchContext,
+	entry: RegisteredBenchmark
+): Promise<void> {
+	const { definition, store } = entry;
+	seedRandom(entry.id);
+	const path = createDbPath();
+	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
+	try {
+		await definition.setup?.(benchCtx);
+		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
+		// which would leave that call running into the warmup. Run the probe here and await it.
+		const probe = definition.bench(benchCtx);
+		const isAsync = typeof (probe as PromiseLike<unknown> | undefined)?.then === 'function';
+		if (isAsync) {
+			await probe;
+		}
+		await ctx
+			.bench(entry.name, { async: isAsync }, () => definition.bench(benchCtx))
+			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true });
+	} finally {
+		try {
+			await definition.teardown?.(benchCtx);
+		} finally {
+			await store.close(benchCtx.db);
+			await store.afterClose?.();
+			removeDbPath(path);
+		}
+	}
+}
+
+type WorkerReply = { done: true } | { error: string };
+
+/**
+ * One benchmark worker thread. Each phase (setup on start, then `bench`, then `teardown`) is answered
+ * with `done` or `error`; an `error` event or an exit with a phase outstanding rejects that phase
+ * rather than resolving it, so a dead worker can never read as a completed iteration.
+ */
+class BenchmarkWorker {
+	readonly #worker: Worker;
+	#pending: { resolve: () => void; reject: (error: Error) => void } | undefined;
+	#failure: Error | undefined;
+	readonly exited: Promise<number>;
+
+	constructor(entry: RegisteredBenchmark, suiteFile: string, path: string, workerId: number) {
+		const entryFile = new URL(
+			`./worker-entry${extname(fileURLToPath(import.meta.url))}`,
+			import.meta.url
+		);
+		this.#worker = new Worker(entryFile, {
+			workerData: { [WORKER_DATA_KEY]: { id: entry.id, path, suiteFile, workerId } },
+		});
+		this.exited = new Promise((resolve) => {
+			this.#worker.on('exit', (code) => {
+				this.#fail(new Error(`Benchmark worker ${workerId} exited with code ${code}`));
+				resolve(code);
+			});
+		});
+		this.#worker.on('error', (error: Error) => this.#fail(error));
+		this.#worker.on('message', (reply: WorkerReply) => {
+			const pending = this.#pending;
+			this.#pending = undefined;
+			if ('error' in reply) {
+				this.#failure ??= new Error(reply.error);
+				pending?.reject(this.#failure);
+			} else {
+				pending?.resolve();
+			}
+		});
+	}
+
+	#fail(error: Error): void {
+		this.#failure ??= error;
+		const pending = this.#pending;
+		this.#pending = undefined;
+		pending?.reject(this.#failure);
+	}
+
+	/** Waits for the reply to the phase in flight; `message` sends the next phase first. */
+	request(message?: 'bench' | 'teardown'): Promise<void> {
+		if (this.#failure) {
+			return Promise.reject(this.#failure);
+		}
+		const reply = new Promise<void>((resolve, reject) => {
+			this.#pending = { resolve, reject };
+		});
+		if (message) {
+			this.#worker.postMessage(message);
+		}
+		return reply;
+	}
+
+	terminate(): Promise<number> {
+		return this.#worker.terminate();
+	}
+}
+
+/**
+ * Runs a benchmark in `numWorkers` threads that share one database path. Teardown waits for every
+ * worker to exit; the data directory is kept for inspection if any worker failed to close cleanly.
+ */
+export async function runWorkers(
+	ctx: VitestBenchContext,
+	entry: RegisteredBenchmark
+): Promise<void> {
+	const numWorkers = Math.max(entry.definition.numWorkers ?? 1, 1);
+	const path = createDbPath();
+	const workers: BenchmarkWorker[] = [];
+	const ready: Promise<void>[] = [];
+	for (let i = 1; i <= numWorkers; i++) {
+		const worker = new BenchmarkWorker(entry, ctx.task.file.filepath, path, i);
+		workers.push(worker);
+		ready.push(worker.request());
+	}
+
+	let clean = false;
+	try {
+		await Promise.all(ready);
+		await ctx
+			.bench(entry.name, { async: true }, () =>
+				Promise.all(workers.map((worker) => worker.request('bench')))
+			)
+			.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true });
+		await Promise.all(workers.map((worker) => worker.request('teardown')));
+		clean = (await Promise.all(workers.map((worker) => worker.exited))).every((code) => code === 0);
+	} finally {
+		if (!clean) {
+			await Promise.all(workers.map((worker) => worker.terminate()));
+			console.warn(`Benchmark "${entry.id}" did not tear down cleanly; keeping ${path}`);
+		} else {
+			removeDbPath(path);
+		}
+	}
+}

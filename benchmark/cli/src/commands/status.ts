@@ -1,0 +1,162 @@
+import { listRuns, whoami } from '../api.ts';
+import { type Credentials, type Paths, resolveCredentials } from '../config.ts';
+import type { RunSummary } from '../contract.ts';
+import type { BenchmarkMode } from '../harness/registry.ts';
+import {
+	fetchPackument,
+	hasPrebuild,
+	type Packument,
+	PACKAGE_NAME,
+	releaseVersions,
+} from '../install.ts';
+import { detectMachine, type Machine } from '../machine.ts';
+import { benchmarksForMode, type Manifest } from '../manifest.ts';
+import { mkdirSync } from 'node:fs';
+import semver from 'semver';
+
+export type ReleaseState = 'ok' | 'missing' | 'stale' | 'below-minimum' | 'no-prebuild';
+
+export interface ReleaseStatus {
+	version: string;
+	state: ReleaseState;
+	/** For `stale`: how many expected benchmarks have a different workload hash than the submitted run. */
+	changed?: number;
+}
+
+export interface RuntimeFilter {
+	name: 'node' | 'bun';
+	/** Unset matches every major version of the runtime. */
+	major?: number;
+}
+
+/** The runtime filter for a run: the current major version when it is the runtime in use. */
+export function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
+	const current = process.versions.bun ? 'bun' : 'node';
+	const version = process.versions.bun ?? process.versions.node;
+	return name === current ? { name, major: semver.major(version) } : { name };
+}
+
+function runMatches(
+	run: RunSummary,
+	version: string,
+	mode: BenchmarkMode,
+	runtime: RuntimeFilter
+): boolean {
+	const major = semver.coerce(run.runtime.version)?.major;
+	return (
+		run.rocksdbJsVersion === version &&
+		run.runtime.name === runtime.name &&
+		(runtime.major === undefined || major === runtime.major) &&
+		(mode === 'essential' || run.suite.mode === 'full')
+	);
+}
+
+/** Compares every stable release with the submitted runs, newest release first. */
+export function computeStatus(
+	manifest: Manifest,
+	packument: Packument,
+	machine: Pick<Machine, 'os' | 'arch' | 'libc'>,
+	runs: readonly RunSummary[],
+	mode: BenchmarkMode,
+	runtime: RuntimeFilter
+): ReleaseStatus[] {
+	const expected = benchmarksForMode(manifest, mode);
+	return releaseVersions(packument)
+		.reverse()
+		.map((version): ReleaseStatus => {
+			if (semver.lt(version, manifest.minimumVersion)) {
+				return { version, state: 'below-minimum' };
+			}
+			if (!hasPrebuild(packument, version, machine)) {
+				return { version, state: 'no-prebuild' };
+			}
+			const latest = runs
+				.filter((run) => runMatches(run, version, mode, runtime))
+				.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+			if (!latest) {
+				return { version, state: 'missing' };
+			}
+			const submitted = new Map(latest.results.map((result) => [result.id, result.workloadHash]));
+			const changed = expected.filter(
+				(benchmark) => submitted.get(benchmark.id) !== benchmark.workloadHash
+			).length;
+			return changed > 0 ? { version, state: 'stale', changed } : { version, state: 'ok' };
+		});
+}
+
+/** Releases `run --missing` benchmarks: missing or stale for this machine, oldest first. */
+export async function pendingVersions(
+	credentials: Credentials,
+	manifest: Manifest,
+	packument: Packument,
+	machine: Machine,
+	options: { mode: BenchmarkMode; runtime: 'node' | 'bun' }
+): Promise<string[]> {
+	const { login } = await whoami(credentials);
+	const { runs } = await listRuns(credentials, {
+		login,
+		profileHash: machine.profileHash,
+		runtime: options.runtime,
+	});
+	return computeStatus(
+		manifest,
+		packument,
+		machine,
+		runs,
+		options.mode,
+		runtimeFilter(options.runtime)
+	)
+		.filter((status) => status.state === 'missing' || status.state === 'stale')
+		.map((status) => status.version)
+		.reverse();
+}
+
+export interface StatusOptions {
+	user?: string;
+	allProfiles: boolean;
+	runtime: 'node' | 'bun';
+	mode: BenchmarkMode;
+}
+
+export async function statusCommand(
+	options: StatusOptions,
+	manifest: Manifest,
+	paths: Paths
+): Promise<number> {
+	const credentials = resolveCredentials(paths);
+	mkdirSync(paths.dataDir, { recursive: true });
+	const machine = detectMachine(paths.dataDir, paths.configDir);
+	const login = options.user ?? (await whoami(credentials)).login;
+	const [{ runs }, packument] = await Promise.all([
+		listRuns(credentials, {
+			login,
+			profileHash: options.allProfiles ? undefined : machine.profileHash,
+			runtime: options.runtime,
+		}),
+		fetchPackument(PACKAGE_NAME),
+	]);
+	const runtime = runtimeFilter(options.runtime);
+	const statuses = computeStatus(manifest, packument, machine, runs, options.mode, runtime);
+
+	console.log(
+		`${login} · ${options.allProfiles ? 'all profiles' : `${machine.cpuModel}, ${machine.cpuCores} cores`} · ${runtime.name}${runtime.major === undefined ? '' : ` ${runtime.major}`} · suite ${manifest.version} (${options.mode})\n`
+	);
+	for (const { version, state, changed } of statuses) {
+		const detail =
+			state === 'stale'
+				? `${changed} benchmark(s) changed since submission`
+				: state === 'below-minimum'
+					? `below suite minimum ${manifest.minimumVersion}`
+					: state === 'no-prebuild'
+						? `no prebuild for ${machine.os}/${machine.arch}`
+						: '';
+		console.log(`${version.padEnd(10)}${state.padEnd(15)}${detail}`);
+	}
+	const missing = statuses.filter((status) => status.state === 'missing').length;
+	const stale = statuses.filter((status) => status.state === 'stale').length;
+	console.log(`\n${missing} missing, ${stale} stale.`);
+	if (missing + stale > 0) {
+		console.log('Run `rocksdb-js-bench run --missing --submit` to backfill.');
+	}
+	return 0;
+}
