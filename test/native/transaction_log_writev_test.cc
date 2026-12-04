@@ -416,6 +416,47 @@ TEST_F(AppendBoundary, CurrentMappingExtentAdvancesOnlyAfterSuccessfulAppend) {
 	EXPECT_EQ(map->readableExtent.load(), file.size.load());
 }
 
+TEST_F(AppendBoundary, AnAppendThatLandsNothingGivesUpItsWatermarkKey) {
+	auto storePath = uniqueLogPath("failed-append-key");
+	std::filesystem::remove(storePath);
+	std::filesystem::create_directories(storePath);
+	{
+		rocksdb_js::TransactionLogStore store(
+			"failed-append-key", storePath, 0, std::chrono::milliseconds(0), 0
+		);
+		rocksdb_js::LogPosition firstPosition;
+		rocksdb_js::LogPosition firstStart;
+		auto first = makeBatch(1001.0, { "first-entry" });
+		store.writeBatch(first, firstPosition, &firstStart);
+		store.commitFinished(firstPosition, []() -> rocksdb::SequenceNumber { return 1; });
+
+		g_writev_budget_bytes = 0;
+		rocksdb_js::LogPosition failedPosition;
+		auto failed = makeBatch(1002.0, { "failed-entry" });
+		EXPECT_THROW(store.writeBatch(failed, failedPosition), rocksdb_js::DBException);
+		g_writev_budget_bytes = kUnlimitedWritevBudget;
+		EXPECT_EQ(store.currentSequenceNumber.load(std::memory_order_relaxed), 1u);
+		// Zero, so the failed transaction's close has no position to release.
+		EXPECT_EQ(failedPosition.logSequenceNumber, 0u);
+		EXPECT_EQ(failedPosition.positionInLogFile, 0u);
+
+		rocksdb_js::LogPosition nextPosition;
+		auto next = makeBatch(1003.0, { "next-entry" });
+		store.writeBatch(next, nextPosition);
+
+		rocksdb_js::TransactionLogStoreStats stats;
+		store.collectStats(stats);
+		EXPECT_EQ(stats.lastCommittedPosition.logSequenceNumber, nextPosition.logSequenceNumber);
+		EXPECT_EQ(stats.lastCommittedPosition.positionInLogFile, nextPosition.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.start.positionInLogFile, firstStart.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.timestamp, 1001.0);
+
+		store.commitFinished(nextPosition, []() -> rocksdb::SequenceNumber { return 2; });
+		store.close();
+	}
+	std::filesystem::remove_all(storePath);
+}
+
 TEST_F(AppendBoundary, FailedPartialAppendImmediatelyRotatesTheStore) {
 	auto storePath = uniqueLogPath("store-rotation");
 	std::filesystem::remove(storePath);

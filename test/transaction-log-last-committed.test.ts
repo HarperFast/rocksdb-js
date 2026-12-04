@@ -25,7 +25,6 @@ function add(db: RocksDatabase, log: TransactionLog, ...texts: string[]) {
 	});
 }
 
-// Every committed transaction, found by reading the log forwards from its beginning.
 function forwardRead(log: TransactionLog): Transaction[] {
 	const transactions: Transaction[] = [];
 	const iterator = log.query({ start: 0 });
@@ -46,10 +45,6 @@ function forwardRead(log: TransactionLog): Transaction[] {
 	return transactions;
 }
 
-/**
- * Reads the reported transaction from its start and checks it against the head of the same
- * snapshot. Returns its entries.
- */
 function readLastCommitted(log: TransactionLog, stats = log.getStats()): string[] {
 	const { lastCommittedTransaction: last, lastCommittedPosition: head } = stats;
 	expect(last).toBeDefined();
@@ -165,7 +160,6 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 								await txn.put(`key-${round}-${i}`, 'value');
 							})
 							.then(() => {
-								// a snapshot taken while other commits are in flight
 								const stats = log.getStats();
 								if (stats.lastCommittedTransaction) readLastCommitted(log, stats);
 							})

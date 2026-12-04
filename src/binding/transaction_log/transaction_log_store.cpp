@@ -907,7 +907,8 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		out.lastCommittedPosition = *this->lastCommittedPosition;
 		out.hasLastCommittedPosition = true;
 		// A purge can remove the segment the transaction starts in while the head stays past it.
-		if (this->lastCommittedBatch && this->sequenceFiles.count(this->lastCommittedBatch.start.logSequenceNumber) > 0) {
+		if (this->lastCommittedBatch && this->lastCommittedBatch.start < *this->lastCommittedPosition &&
+			this->sequenceFiles.count(this->lastCommittedBatch.start.logSequenceNumber) > 0) {
 			out.lastCommittedTransaction = this->lastCommittedBatch;
 		}
 	}
@@ -1793,111 +1794,128 @@ void TransactionLogStore::writeBatch(
 
 	bool rotatedAfterOpenFailure = false;
 	LogPosition batchStart = { 0, 0 };
-	// write entries across multiple log files until all are written
-	while (!batch.isComplete()) {
-		std::shared_ptr<TransactionLogFile> logFile = nullptr;
+	try {
+		// write entries across multiple log files until all are written
+		while (!batch.isComplete()) {
+			std::shared_ptr<TransactionLogFile> logFile = nullptr;
 
-		// get the current log file and rotate if needed
-		while (logFile == nullptr) {
-			logFile = this->getLogFile(this->currentSequenceNumber.load(std::memory_order_relaxed));
+			// get the current log file and rotate if needed
+			while (logFile == nullptr) {
+				logFile = this->getLogFile(this->currentSequenceNumber.load(std::memory_order_relaxed));
 
-			// we found a log file, check if it's already at max size
-			if (logFile->size < this->maxFileSize) {
-				break;
-			}
+				// we found a log file, check if it's already at max size
+				if (logFile->size < this->maxFileSize) {
+					break;
+				}
 
-			DEBUG_LOG("%p TransactionLogStore::writeBatch Advancing sequence number from %u to %u for store \"%s\" (logFile=%p, maxIndexSize=%u)\n",
-				this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str(), static_cast<void*>(logFile.get()), this->maxFileSize);
-			this->rotateToNextSequence(logFile);
-			logFile = nullptr;
-		}
-
-		if (!logPosition.fullPosition) {
-			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-			this->positionErase(logPosition);
-			logPosition = this->nextLogPosition;
-			this->positionInsert(logPosition);
-		}
-
-		// if the file is older than the retention threshold, rotate to the next file
-		if (this->maxAgeThreshold > 0) {
-			auto thresholdDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
-				this->retentionMs * (1 - this->maxAgeThreshold)
-			);
-			auto now = std::chrono::system_clock::now();
-			auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - logFile->fileLastWriteTime.load(std::memory_order_relaxed));
-			DEBUG_LOG("%p TransactionLogStore::writeBatch Max age threshold:  %f\n", this, this->maxAgeThreshold);
-			DEBUG_LOG("%p TransactionLogStore::writeBatch File age:           %lld ms (threshold %lld ms)\n",
-				this, fileAgeMs.count(), thresholdDuration.count());
-			if (fileAgeMs >= thresholdDuration) {
-				DEBUG_LOG("%p TransactionLogStore::writeBatch Log file is older than threshold (%lld ms >= %lld ms), advancing from %u to %u for store \"%s\"\n",
-					this, fileAgeMs.count(), thresholdDuration.count(), this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
+				DEBUG_LOG("%p TransactionLogStore::writeBatch Advancing sequence number from %u to %u for store \"%s\" (logFile=%p, maxIndexSize=%u)\n",
+					this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str(), static_cast<void*>(logFile.get()), this->maxFileSize);
 				this->rotateToNextSequence(logFile);
-				continue;
+				logFile = nullptr;
 			}
-		}
 
-		uint32_t sizeBefore = logFile->size;
+			if (!logPosition.fullPosition) {
+				std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+				this->positionErase(logPosition);
+				logPosition = this->nextLogPosition;
+				this->positionInsert(logPosition);
+			}
 
-		DEBUG_LOG("%p TransactionLogStore::writeBatch Writing to log file for store \"%s\" (seq=%u, size=%u, maxIndexSize=%u)\n",
-			this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed), this->maxFileSize);
-
-		// write as much as possible to this file
-		try {
-			uint32_t appendedAt = logFile->writeEntries(batch, this->maxFileSize, this->latestTimestamp);
-			if (appendedAt > 0 && batchStart.logSequenceNumber == 0) {
-				batchStart = LogPosition(appendedAt, logFile->sequenceNumber);
-				if (firstEntry) {
-					*firstEntry = batchStart;
+			// if the file is older than the retention threshold, rotate to the next file
+			if (this->maxAgeThreshold > 0) {
+				auto thresholdDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
+					this->retentionMs * (1 - this->maxAgeThreshold)
+				);
+				auto now = std::chrono::system_clock::now();
+				auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - logFile->fileLastWriteTime.load(std::memory_order_relaxed));
+				DEBUG_LOG("%p TransactionLogStore::writeBatch Max age threshold:  %f\n", this, this->maxAgeThreshold);
+				DEBUG_LOG("%p TransactionLogStore::writeBatch File age:           %lld ms (threshold %lld ms)\n",
+					this, fileAgeMs.count(), thresholdDuration.count());
+				if (fileAgeMs >= thresholdDuration) {
+					DEBUG_LOG("%p TransactionLogStore::writeBatch Log file is older than threshold (%lld ms >= %lld ms), advancing from %u to %u for store \"%s\"\n",
+						this, fileAgeMs.count(), thresholdDuration.count(), this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
+					this->rotateToNextSequence(logFile);
+					continue;
 				}
 			}
-		} catch (const TransactionLogOpenException& e) {
-			DEBUG_LOG("%p TransactionLogStore::writeBatch Failed to open transaction log file: %s\n", this, e.what());
-			this->writeFailures.fetch_add(1, std::memory_order_relaxed);
-			if (rotatedAfterOpenFailure) {
-				throw DBException(e.what());
+
+			uint32_t sizeBefore = logFile->size;
+
+			DEBUG_LOG("%p TransactionLogStore::writeBatch Writing to log file for store \"%s\" (seq=%u, size=%u, maxIndexSize=%u)\n",
+				this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed), this->maxFileSize);
+
+			// write as much as possible to this file
+			try {
+				uint32_t appendedAt = logFile->writeEntries(batch, this->maxFileSize, this->latestTimestamp);
+				if (appendedAt > 0 && batchStart.logSequenceNumber == 0) {
+					batchStart = LogPosition(appendedAt, logFile->sequenceNumber);
+					if (firstEntry) {
+						*firstEntry = batchStart;
+					}
+				}
+			} catch (const TransactionLogOpenException& e) {
+				DEBUG_LOG("%p TransactionLogStore::writeBatch Failed to open transaction log file: %s\n", this, e.what());
+				this->writeFailures.fetch_add(1, std::memory_order_relaxed);
+				if (rotatedAfterOpenFailure) {
+					throw DBException(e.what());
+				}
+				rotatedAfterOpenFailure = true;
+				this->rotateToNextSequence(logFile);
+				continue;
+			} catch (...) {
+				this->writeFailures.fetch_add(1, std::memory_order_relaxed);
+				if (logFile->appendBoundaryLost.load(std::memory_order_relaxed)) {
+					// Persist the logical boundary before the sequence becomes visible as
+					// rotated. A restart can then ignore every orphaned physical byte.
+					logFile->persistAppendBoundaryRetirement();
+					this->rotateToNextSequence(logFile);
+				}
+				throw;
 			}
-			rotatedAfterOpenFailure = true;
-			this->rotateToNextSequence(logFile);
-			continue;
-		} catch (...) {
-			this->writeFailures.fetch_add(1, std::memory_order_relaxed);
-			if (logFile->appendBoundaryLost.load(std::memory_order_relaxed)) {
-				// Persist the logical boundary before the sequence becomes visible as
-				// rotated. A restart can then ignore every orphaned physical byte.
-				logFile->persistAppendBoundaryRetirement();
+			logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
+
+			DEBUG_LOG("%p TransactionLogStore::writeBatch Wrote to log file for store \"%s\" (seq=%u, new size=%u)\n",
+				this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed));
+
+			// if no progress was made, rotate to the next file to avoid infinite loop
+			if (logFile->size == sizeBefore) {
+				DEBUG_LOG("%p TransactionLogStore::writeBatch No progress made (size unchanged), advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
+				this->rotateToNextSequence(logFile);
+			} else if (logFile->size >= this->maxFileSize) {
+				// we've reached or exceeded the max size, rotate to the next file
+				DEBUG_LOG("%p TransactionLogStore::writeBatch Log file reached max size, advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
+				this->rotateToNextSequence(logFile);
+			} else if (!batch.isComplete()) {
+				// we've written some entries, but the batch is not complete, rotate to the next file
+				DEBUG_LOG("%p TransactionLogStore::writeBatch Batch is not complete, advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
 				this->rotateToNextSequence(logFile);
 			}
-			throw;
-		}
-		logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
 
-		DEBUG_LOG("%p TransactionLogStore::writeBatch Wrote to log file for store \"%s\" (seq=%u, new size=%u)\n",
-			this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed));
-
-		// if no progress was made, rotate to the next file to avoid infinite loop
-		if (logFile->size == sizeBefore) {
-			DEBUG_LOG("%p TransactionLogStore::writeBatch No progress made (size unchanged), advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
-			this->rotateToNextSequence(logFile);
-		} else if (logFile->size >= this->maxFileSize) {
-			// we've reached or exceeded the max size, rotate to the next file
-			DEBUG_LOG("%p TransactionLogStore::writeBatch Log file reached max size, advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
-			this->rotateToNextSequence(logFile);
-		} else if (!batch.isComplete()) {
-			// we've written some entries, but the batch is not complete, rotate to the next file
-			DEBUG_LOG("%p TransactionLogStore::writeBatch Batch is not complete, advancing from %u to %u for store \"%s\"\n", this, this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
-			this->rotateToNextSequence(logFile);
-		}
-
-		{
-			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-			// rotateToNextSequence() already reset the next position to the new
-			// segment. Preserve that boundary; only advance within this file when
-			// it is still current.
-			if (this->currentSequenceNumber.load(std::memory_order_relaxed) == logFile->sequenceNumber) {
-				this->nextLogPosition = { logFile->size, logFile->sequenceNumber };
+			{
+				std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+				// rotateToNextSequence() already reset the next position to the new
+				// segment. Preserve that boundary; only advance within this file when
+				// it is still current.
+				if (this->currentSequenceNumber.load(std::memory_order_relaxed) == logFile->sequenceNumber) {
+					this->nextLogPosition = { logFile->size, logFile->sequenceNumber };
+				}
 			}
 		}
+	} catch (...) {
+		if (batchStart.logSequenceNumber == 0) {
+			// Nothing of this batch is in the log, and the next append can be handed the same tail
+			// position as its key: give the key up, or this transaction's close would release that
+			// append's batch.
+			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+			this->positionErase(logPosition, /*readable=*/false);
+			this->positionInsert(this->nextLogPosition);
+			*this->lastCommittedPosition = this->fullyCommittedPosition();
+			if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
+				this->positionReleased.notify_all();
+			}
+			logPosition = LogPosition(0, 0);
+		}
+		throw;
 	}
 
 	{
@@ -1905,8 +1923,12 @@ void TransactionLogStore::writeBatch(
 		if (cancellable) {
 			this->cancellablePositions.push_back(logPosition);
 		}
-		if (auto written = this->positionFind(logPosition); written != this->uncommittedTransactionPositions.end()) {
-			written->batch = { batchStart, batch.timestamp };
+		// Appends are serialized, so nothing was inserted after this batch's key.
+		if (!this->uncommittedTransactionPositions.empty()) {
+			auto& last = this->uncommittedTransactionPositions.back();
+			if (!(last.position < logPosition) && !(logPosition < last.position)) {
+				last.batch = { batchStart, batch.timestamp };
+			}
 		}
 		this->positionInsert(this->nextLogPosition);
 	}

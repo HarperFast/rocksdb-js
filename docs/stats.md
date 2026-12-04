@@ -533,9 +533,9 @@ const stats: TransactionLogStats = log.getStats();
   `RangeError` until the next commit; see `startPosition` in the README.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
-- `lastCommittedTransaction: object | undefined` The last committed transaction before
+- `lastCommittedTransaction: object | undefined` The last transaction a query returns before
   `lastCommittedPosition`, from the same snapshot: `log.query({ startPosition })` from it returns
-  that transaction's entries first. `undefined` until a transaction commits in this process (an
+  that transaction's entries first. `undefined` until a logged transaction ends in this process (an
   empty log, and after a restart until the next commit) and once retention removes the segment it
   starts in. A transaction marked aborted is never reported. See `log.getStats()` in the README.
   - `sequence: number` The log file the transaction's first entry is in.

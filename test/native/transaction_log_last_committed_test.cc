@@ -114,7 +114,6 @@ TEST(TransactionLogLastCommitted, FollowsTheHeadWhenCommitsFinishOutOfOrder) {
 	expectTransaction(stats, a, T1);
 	expectHead(stats, b.key);
 
-	// A batch written behind the pinned head and committed does not move the stat.
 	auto d = fixture.write(T4);
 	fixture.commit(d);
 	stats = fixture.stats();
@@ -131,7 +130,6 @@ TEST(TransactionLogLastCommitted, ARetriedBatchKeepsItsPositionAndHoldsTheHead) 
 	StoreFixture fixture;
 	auto first = fixture.write(T1);
 	fixture.commit(first);
-	// `retried` conflicts and keeps its key while a later batch commits.
 	auto retried = fixture.write(T2);
 	auto later = fixture.write(T3);
 	fixture.commit(later);
@@ -156,7 +154,6 @@ TEST(TransactionLogLastCommitted, SkipsABatchMarkedAbortedAndKeepsAnUnmarkedOne)
 	expectTransaction(stats, a, T1);
 	expectHead(stats, stats.nextLogPosition);
 
-	// A reader returns a batch released without a marker, so it is the last transaction.
 	auto unmarked = fixture.write(T3);
 	fixture.store->commitAborted(unmarked.key);
 	expectTransaction(fixture.stats(), unmarked, T3);

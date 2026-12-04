@@ -181,7 +181,8 @@ export type TransactionLogQueryOptions = {
 	until?: TransactionLogIterator;
 	/**
 	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
-	 * an iterator's `position` or `getStats().lastCommittedPosition`. Cannot be combined with
+	 * an iterator's `position`, or `lastCommittedPosition` or `lastCommittedTransaction` from
+	 * `getStats()`. Cannot be combined with
 	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
 	 * position this log returned: the offset is not checked to be an entry boundary, and any other
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
@@ -254,8 +255,9 @@ export type TransactionLogStats = {
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
 	/**
-	 * Where the last committed transaction before `lastCommittedPosition` starts, and its timestamp.
-	 * Absent until a transaction commits in this process, and once retention removes its segment.
+	 * Where the last transaction a query returns before `lastCommittedPosition` starts, and its
+	 * timestamp. Absent until a logged transaction ends in this process, and once retention removes
+	 * its segment.
 	 */
 	lastCommittedTransaction?: TransactionLogPosition & { timestamp: number };
 	purge: {
