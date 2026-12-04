@@ -130,7 +130,8 @@ code cannot state.
   a key with no sequence number and ignores snapshots, so no filter can tell which snapshots see a
   value, and none can exclude a snapshot taken after its compaction started.
   `resolveCompactionCutoffMs()` uses `min(now, oldest snapshot time)`, with the clock read before
-  the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was created after `now`.
+  the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was registered after
+  `now`, though RocksDB sampled its recorded time before registering it.
   A removed value had therefore already expired when every snapshot that can read the output was
   taken, provided the wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is
   0 both for "no snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
@@ -149,10 +150,18 @@ code cannot state.
   every family (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level
   (`compactRange` passes `kSkip` unless it is a caller's own compaction of a family with rules).
 - **Rules are published as `DBRegistry::OpenDB`'s last step**, past its last throw, so a failed
-  open never changes what a compaction removes. `reserveRules()` allocates before the handle
-  attaches so that step cannot throw. They can change only while no handle has the column family
-  open; a compaction copies its rules when it starts. `retireColumnFamily` forgets a dropped
-  family's rules.
+  native open never changes what a compaction removes. `reserveRules()` allocates before the handle
+  attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
+  because `retireColumnFamily` forgets a dropped family's rules under the same mutex. Rules that
+  remove something can change only while no handle has the column family open; a compaction copies
+  its rules when it starts.
+- **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
+  slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
+  `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed
+  something. Filters report removals per family, not per job, so `compactionEnded()` keeps reporting
+  one until no job of the family is running: the job that removed may end after the one that
+  observes the mark. RocksDB skips both callbacks during shutdown, when the database's slots stop
+  matching anyway (a reopen has a new `vtEpoch`).
 
 `test/native/record_compaction_filter_test.cc` covers the decision and the cutoff;
 `test/compaction-filter.test.ts` covers the open rules and real compactions under a snapshot.
