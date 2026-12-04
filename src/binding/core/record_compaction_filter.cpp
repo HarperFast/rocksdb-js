@@ -48,25 +48,28 @@ bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice&
 		return false;
 	}
 	const uint32_t flags = (static_cast<uint32_t>(word[1]) << 16) | (static_cast<uint32_t>(word[2]) << 8) | word[3];
-	const double version = loadBigEndianDouble(bytes);
-	if (!std::isfinite(version) || version <= 0) {
-		return false;
-	}
 
 	// A deletion record is judged by the tombstone rule alone, even when it
 	// also carries an expiry: removing it early would end its retention.
 	if (flags & RECORD_TOMBSTONE_FLAG) {
-		return rules.tombstone &&
-			(flags & rules.tombstoneExcludeFlags) == 0 &&
-			version + rules.tombstoneRetentionMs < cutoffMs;
+		// The body follows the header, so a value that ends inside it has none.
+		const size_t headerSize = (flags & RECORD_EXPIRATION_FLAG) ? EXPIRATION_HEADER_SIZE : HEADER_SIZE;
+		if (!rules.tombstone || (flags & rules.tombstoneExcludeFlags) != 0 ||
+			value.size() <= headerSize || bytes[value.size() - 1] != RECORD_TOMBSTONE_BODY) {
+			return false;
+		}
+		const double version = loadBigEndianDouble(bytes);
+		return std::isfinite(version) && version > 0 && version + rules.tombstoneRetentionMs < cutoffMs;
 	}
 
 	if (flags & RECORD_EXPIRATION_FLAG) {
 		if (!rules.expiration || (flags & rules.expirationExcludeFlags) != 0 || value.size() < EXPIRATION_HEADER_SIZE) {
 			return false;
 		}
+		const double version = loadBigEndianDouble(bytes);
 		const double expiresAt = loadBigEndianDouble(bytes + EXPIRATION_OFFSET);
-		return std::isfinite(expiresAt) && expiresAt >= 0 && expiresAt + rules.expirationGraceMs < cutoffMs;
+		return std::isfinite(version) && version > 0 &&
+			std::isfinite(expiresAt) && expiresAt >= 0 && expiresAt + rules.expirationGraceMs < cutoffMs;
 	}
 
 	return false;
@@ -74,18 +77,13 @@ bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice&
 
 std::optional<double> resolveCompactionCutoffMs(
 	double nowMs,
-	bool oldestSnapshotKnown,
 	uint64_t oldestSnapshotSec,
-	bool snapshotCountKnown,
-	uint64_t snapshotCount
+	std::optional<uint64_t> snapshotCount
 ) {
-	if (!oldestSnapshotKnown) {
-		return std::nullopt;
-	}
 	if (oldestSnapshotSec == 0) {
 		// 0 is "no snapshot", and also what a snapshot records when its clock
 		// read failed, so only an empty snapshot list makes it mean the former.
-		if (!snapshotCountKnown || snapshotCount != 0) {
+		if (snapshotCount != std::optional<uint64_t>(0)) {
 			return std::nullopt;
 		}
 		return nowMs;
@@ -124,9 +122,22 @@ void RecordCompactionFilterFactory::attach(rocksdb::DB* db) {
 	this->db.store(db, std::memory_order_release);
 }
 
-void RecordCompactionFilterFactory::setRules(uint32_t columnFamilyId, const RecordCompactionRules& rules) {
+void RecordCompactionFilterFactory::reserveRules(uint32_t columnFamilyId) {
 	std::lock_guard<std::mutex> lock(this->rulesMutex);
-	this->rules[columnFamilyId] = rules;
+	this->rules.try_emplace(columnFamilyId);
+}
+
+void RecordCompactionFilterFactory::setRules(uint32_t columnFamilyId, const RecordCompactionRules& rules) noexcept {
+	std::lock_guard<std::mutex> lock(this->rulesMutex);
+	auto it = this->rules.find(columnFamilyId);
+	if (it != this->rules.end()) {
+		it->second = rules;
+	}
+}
+
+void RecordCompactionFilterFactory::forgetRules(uint32_t columnFamilyId) noexcept {
+	std::lock_guard<std::mutex> lock(this->rulesMutex);
+	this->rules.erase(columnFamilyId);
 }
 
 std::optional<RecordCompactionRules> RecordCompactionFilterFactory::getRules(uint32_t columnFamilyId) const {
@@ -157,12 +168,17 @@ std::unique_ptr<rocksdb::CompactionFilter> RecordCompactionFilterFactory::Create
 	)
 							 .count();
 	uint64_t oldestSnapshotSec = 0;
-	uint64_t snapshotCount = 0;
-	const bool oldestSnapshotKnown = db->GetIntProperty(rocksdb::DB::Properties::kOldestSnapshotTime, &oldestSnapshotSec);
-	const bool snapshotCountKnown = db->GetIntProperty(rocksdb::DB::Properties::kNumSnapshots, &snapshotCount);
-	const std::optional<double> cutoffMs = resolveCompactionCutoffMs(
-		nowMs, oldestSnapshotKnown, oldestSnapshotSec, snapshotCountKnown, snapshotCount
-	);
+	if (!db->GetIntProperty(rocksdb::DB::Properties::kOldestSnapshotTime, &oldestSnapshotSec)) {
+		return nullptr;
+	}
+	std::optional<uint64_t> snapshotCount;
+	if (oldestSnapshotSec == 0) {
+		uint64_t count = 0;
+		if (db->GetIntProperty(rocksdb::DB::Properties::kNumSnapshots, &count)) {
+			snapshotCount = count;
+		}
+	}
+	const std::optional<double> cutoffMs = resolveCompactionCutoffMs(nowMs, oldestSnapshotSec, snapshotCount);
 	if (!cutoffMs) {
 		return nullptr;
 	}

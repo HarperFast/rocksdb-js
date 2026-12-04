@@ -37,6 +37,9 @@ The filter reads the first bytes of each value. All fields are big-endian.
 | `constants.RECORD_EXPIRATION_FLAG` | `0x10`    | An `expiresAt` field follows the flags at offset 12. |
 | `constants.RECORD_TOMBSTONE_FLAG`  | `0x80000` | The value records a deletion.                        |
 
+A deletion record has a body after its header, and its last byte is `0xC0` (a MessagePack `nil`). A
+value with the tombstone flag that ends in any other byte is kept.
+
 This is the header the [verification table](../README.md#verification-table) already reads (version
 at offset 0, tag and flags at offset 8), and the one Harper writes for its primary records. The
 encoded key and anything after the header are never read.
@@ -59,6 +62,14 @@ expiry, so an expiry can never end a deletion record's retention early.
 
 Everything else is kept: a value shorter than its header, a tag other than `0x0E`, a non-finite or
 negative time, a version of zero, a value with neither flag.
+
+### What the caller must guarantee
+
+The filter removes one key from one column family and nothing else. It does not know about entries
+the record owns elsewhere, so do not let a rule match a record whose removal the application has to
+follow up: one with secondary-index entries in another column family, files outside the database,
+or a deletion that peers still have to receive. Leave the rule off for that column family, or mark
+those records with a flag listed in `excludeFlags`.
 
 ### Options
 
@@ -93,19 +104,25 @@ of a database in a process opens all of its column families. So:
   that omits the option inherits them. While any handle has the column family open, an open that
   passes different rules throws `ERR_COMPACTION_FILTER_CONFLICT`, including `{}` against a column
   family that has rules. Once no handle has it open, the next open that passes rules replaces them.
-  A compaction that is already running keeps the rules it started with.
+  A compaction that is already running keeps the rules it started with and can still remove records
+  under them after the replacement.
+- A column family opened with `db.use(name)` does not inherit the parent's rules. Pass them in the
+  `use()` options.
 - Read-only and secondary opens never compact and ignore the option.
 
 On a database opened with the option, a manual `compact()` can no longer move a file to the next
-level without rewriting it, on any column family. Automatic compactions are not affected, and a
-database opened without the option behaves exactly as before.
+level without rewriting it, on any column family. Automatic compactions are picked and scheduled as
+before (RocksDB's 30-day periodic compaction, which it would otherwise turn on for a database with
+a filter, stays off), but on a column family with rules they apply the filter to the records they
+rewrite. A database opened without the option behaves exactly as before.
 
 ## When records are removed
 
 Records are removed only when the file that holds them is compacted. On a column family with rules,
 `db.compact()` also rewrites the bottommost level, so it applies the rules to all data in the range.
 Automatic compactions apply them to whatever files they pick. A cold file that is never compacted
-keeps its records.
+keeps its records, so an application that needs a bound on how long a dead record stays should call
+`db.compact()` on a schedule.
 
 Removal turns the record into a RocksDB delete at the same sequence number. An older version of the
 key in a lower level therefore stays hidden, and optimistic transactions see no new write to
@@ -123,17 +140,19 @@ cutoff = min(current time, time the oldest open snapshot was taken)
 
 and uses `cutoff` in place of "now" for every record in that compaction.
 
-- A record that was live when a snapshot or transaction began is not removed while that snapshot is
-  open, however long it stays open.
-- A record that had already expired (or a tombstone already past retention) before the snapshot was
-  taken can be removed while it is open. A read through the snapshot then returns nothing where it
-  used to return the expired record.
+- A record is removed only if it had already expired (or, for a tombstone, passed retention) when
+  the oldest open snapshot was taken. One that was still live at that time is not removed while the
+  snapshot is open, however long that is.
+- A record that had already expired before the snapshot was taken can be removed while it is open.
+  A read through the snapshot then returns nothing where it used to return the expired record.
 - A transaction takes its snapshot at its first read, not when it is created.
 - A long-lived snapshot holds the cutoff back and delays removal.
 - If the snapshot time cannot be read, the compaction runs without filtering.
 - Snapshot times have one-second resolution and are rounded down, which only delays removal.
-- The clock is the host's wall clock. If it is stepped backward while a compaction is running, a
-  snapshot taken during that compaction can record a time earlier than the cutoff.
+- The clock is the host's wall clock, and the guarantee assumes it does not go backward. After a
+  backward step, a snapshot taken while an older one is open, or while a compaction is running,
+  records a time earlier than the cutoff, and a record that expired in between can be removed under
+  it.
 
 Reads and iterators that do not use a snapshot hold the files they started with and are not
 affected. The transaction log and the write-ahead log are never rewritten by compaction; a record

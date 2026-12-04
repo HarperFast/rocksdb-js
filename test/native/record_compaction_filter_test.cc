@@ -136,6 +136,11 @@ TEST(RecordCompactionFilter, KeepsWhatTheHeaderDoesNotClassify) {
 	EXPECT_FALSE(recordIsRemovable(rules, expiring(0, 0, 0), NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, expiring(0, 0, nan), NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, tombstone(-1), NOW));
+	EXPECT_FALSE(recordIsRemovable(rules, header(1, RECORD_TOMBSTONE_FLAG) + "body", NOW));
+	EXPECT_FALSE(recordIsRemovable(rules, header(1, RECORD_TOMBSTONE_FLAG | 0xC0), NOW));
+	std::string tombstoneEndingInExpiry = header(1, RECORD_TOMBSTONE_FLAG | RECORD_EXPIRATION_FLAG);
+	tombstoneEndingInExpiry += std::string(7, '\0') + "\xc0";
+	EXPECT_FALSE(recordIsRemovable(rules, tombstoneEndingInExpiry, NOW));
 	EXPECT_FALSE(recordIsRemovable(rules, tombstone(-inf), NOW));
 }
 
@@ -159,17 +164,16 @@ TEST(RecordCompactionFilter, RulesValidity) {
 }
 
 TEST(RecordCompactionFilter, CutoffIsBoundedByTheOldestSnapshot) {
-	EXPECT_EQ(resolveCompactionCutoffMs(NOW, true, 0, true, 0), NOW);
-	EXPECT_EQ(resolveCompactionCutoffMs(NOW, true, 1'700'000'000, true, 1), 1.7e12);
+	EXPECT_EQ(resolveCompactionCutoffMs(NOW, 0, 0), NOW);
+	EXPECT_EQ(resolveCompactionCutoffMs(NOW, 1'700'000'000, std::nullopt), 1.7e12);
 	// A snapshot dated after "now" (clock stepped back) does not raise the cutoff.
-	EXPECT_EQ(resolveCompactionCutoffMs(NOW, true, 1'900'000'000, true, 1), NOW);
+	EXPECT_EQ(resolveCompactionCutoffMs(NOW, 1'900'000'000, std::nullopt), NOW);
 }
 
 TEST(RecordCompactionFilter, CutoffFailsClosed) {
-	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, false, 0, true, 0).has_value());
-	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, true, 0, false, 0).has_value());
+	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, 0, std::nullopt).has_value());
 	// A snapshot exists but recorded no time.
-	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, true, 0, true, 1).has_value());
+	EXPECT_FALSE(resolveCompactionCutoffMs(NOW, 0, 1).has_value());
 }
 
 TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
@@ -199,6 +203,9 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 
 	// Not attached: rules alone must not filter.
 	factory->setRules(columnFamilyId, bothRules());
+	EXPECT_FALSE(factory->getRules(columnFamilyId).has_value());
+	factory->reserveRules(columnFamilyId);
+	factory->setRules(columnFamilyId, bothRules());
 	write("a", expiring(nowMs - DAY));
 	ASSERT_TRUE(db->CompactRange(rocksdb::CompactRangeOptions(), nullptr, nullptr).ok());
 	EXPECT_TRUE(exists("a"));
@@ -220,6 +227,11 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	EXPECT_FALSE(exists("a"));
 	EXPECT_FALSE(exists("b"));
 	EXPECT_TRUE(exists("live"));
+
+	factory->forgetRules(columnFamilyId);
+	write("c", expiring(nowMs - DAY));
+	ASSERT_TRUE(db->CompactRange(rocksdb::CompactRangeOptions(), nullptr, nullptr).ok());
+	EXPECT_TRUE(exists("c"));
 
 	db.reset();
 	std::filesystem::remove_all(dir);
