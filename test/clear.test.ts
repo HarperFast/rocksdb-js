@@ -17,12 +17,13 @@ import { describe, expect, it } from 'vitest';
  * The default background-job limit leaves RocksDB one compaction thread for the
  * whole process, so clearing several databases at once queues the
  * background compaction behind the others; the manual compaction then wins the
- * file, which is the losing order. Returns each round whose clear kept entries.
+ * file, which is the losing order. Returns each round whose clear kept entries
+ * or left SST files.
  */
 async function clearWhileCompactionsQueue(
 	clear: (stores: RocksDatabase[]) => Promise<void>,
 	{ pessimistic = false, rounds = 30, databaseCount = 4 } = {}
-): Promise<{ round: number; kept: number[] }[]> {
+): Promise<{ round: number; kept: number[]; sstBytes: number[] }[]> {
 	const databases = Array.from({ length: databaseCount }, () => {
 		const path = generateDBPath();
 		return {
@@ -33,7 +34,7 @@ async function clearWhileCompactionsQueue(
 			),
 		};
 	});
-	const failures: { round: number; kept: number[] }[] = [];
+	const failures: { round: number; kept: number[]; sstBytes: number[] }[] = [];
 	try {
 		for (let round = 0; round < rounds; round++) {
 			await Promise.all(
@@ -51,8 +52,12 @@ async function clearWhileCompactionsQueue(
 					}
 					await clear(stores);
 					const kept = stores.map((store) => Array.from(store.getRange({})).length);
-					if (kept.some((count) => count > 0)) {
-						failures.push({ round, kept });
+					// the space too: a clear that only hid the keys would leave the files
+					const sstBytes = stores.map(
+						(store) => store.getDBIntProperty('rocksdb.live-sst-files-size') ?? 0
+					);
+					if ([...kept, ...sstBytes].some((value) => value > 0)) {
+						failures.push({ round, kept, sstBytes });
 					}
 				})
 			);

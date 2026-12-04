@@ -16,7 +16,8 @@ namespace {
 
 /**
  * Deletes, with one range tombstone, every key a column family still holds
- * after `clear()` deleted its files.
+ * after `clear()` deleted its files, and reports the range it deleted (`end`
+ * stays empty when it deleted nothing; it is never empty otherwise).
  *
  * `DeleteFilesInRange()` keeps any file a compaction is reading, every L0 file
  * and the memtable. From RocksDB 11.14 every version install reconciles the
@@ -29,16 +30,15 @@ namespace {
  * The range runs from the first key to the bytewise successor of the last, so
  * it covers every key visible to the iterator. Keys a concurrent writer adds
  * inside that range before the tombstone lands are deleted with the rest; a
- * write that lands after the tombstone, or beyond the last key, survives.
+ * write that lands after the tombstone, or outside the range, survives.
  */
 rocksdb::Status deleteRemainingKeys(
 	DBDescriptor& descriptor,
 	ColumnFamilyDescriptor& columnDescriptor,
-	bool disableWAL
+	std::string& start,
+	std::string& end
 ) {
 	rocksdb::ColumnFamilyHandle* column = columnDescriptor.column.get();
-	std::string start;
-	std::string end;
 	{
 		rocksdb::ReadOptions readOptions;
 		readOptions.fill_cache = false;
@@ -59,10 +59,15 @@ rocksdb::Status deleteRemainingKeys(
 	}
 	// a drop that retired the family meanwhile owns its contents now
 	if (columnDescriptor.lifetime.isRetired()) {
+		end.clear();
 		return rocksdb::Status::OK();
 	}
 	rocksdb::WriteOptions writeOptions;
-	writeOptions.disableWAL = disableWAL;
+	// Always logged, even for a disableWAL handle: the files this tombstone
+	// covers are already durable, and a tombstone held only in the memtable
+	// would let a crash bring every cleared key back. DeleteFilesInRange() was
+	// durable through the MANIFEST without a WAL.
+	writeOptions.disableWAL = false;
 	// a physical drop racing this write discards it, as for putSync()
 	writeOptions.ignore_missing_column_families = true;
 	// Both transaction wrappers refuse range deletions because transaction
@@ -71,7 +76,11 @@ rocksdb::Status deleteRemainingKeys(
 	// clear() never took part in conflict checks: the files it deletes carry no
 	// new sequence number either. So it writes to the base database, and a
 	// transaction that read a cleared key can still commit.
-	return descriptor.db->GetRootDB()->DeleteRange(writeOptions, column, start, end);
+	rocksdb::Status status = descriptor.db->GetRootDB()->DeleteRange(writeOptions, column, start, end);
+	if (!status.ok()) {
+		end.clear();
+	}
+	return status;
 }
 
 // Commit-pipeline queue-depth gauges (see docs/stats.md).
@@ -207,8 +216,29 @@ rocksdb::Status DBHandle::clear(std::atomic<bool>* compactCanceled) {
 	rocksdb::Status clearStatus = rocksdb::DeleteFilesInRange(
 		this->descriptor->db.get(), this->columnDescriptor->column.get(), nullptr, nullptr
 	);
+	std::string start;
+	std::string end;
 	if (clearStatus.ok()) {
-		clearStatus = deleteRemainingKeys(*this->descriptor, *this->columnDescriptor, this->disableWAL);
+		clearStatus = deleteRemainingKeys(*this->descriptor, *this->columnDescriptor, start, end);
+	}
+	if (clearStatus.ok() && !end.empty()) {
+		// The skipped files still hold the cleared data on disk. Compacting the
+		// tombstone into them frees it, after waiting out the compaction that
+		// held them. The keys are already deleted, so this is only space: a
+		// close that cancels it, or any other failure, leaves the clear
+		// complete and a later compaction reclaims the space.
+		const rocksdb::Slice startSlice(start);
+		const rocksdb::Slice endSlice(end);
+		rocksdb::Status reclaimStatus = this->descriptor->compactRange(
+			this->columnDescriptor->column.get(),
+			&startSlice,
+			&endSlice,
+			false,
+			compactCanceled
+		);
+		if (!reclaimStatus.ok()) {
+			DEBUG_LOG("%p DBHandle::clear Reclaiming the space of skipped files failed: %s\n", this, reclaimStatus.ToString().c_str());
+		}
 	}
 	if (int delayMs = clearDeleteDelayMsFlag().load(std::memory_order_relaxed); delayMs > 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));

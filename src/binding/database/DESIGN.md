@@ -387,18 +387,26 @@ when that compaction starts first, the clear kept every entry (HarperFast/harper
 
 So the clear ends with `deleteRemainingKeys()`: one iterator seeks the first and last key and, if
 any remain, a single `DeleteRange` from the first key to the last key's bytewise successor covers
-them. A family that `DeleteFilesInRange` emptied pays one seek and writes nothing.
+them. A family that `DeleteFilesInRange` emptied pays one seek and writes nothing. When the tombstone
+was needed, a manual compaction of that range then frees the skipped files' space, after waiting out
+the compaction that held them.
 
 - **The tombstone goes to the root database.** `OptimisticTransactionDB` returns `NotSupported` for
   any range deletion, and `TransactionDB` allows one only without concurrency control, because
   transaction conflict checks cannot see range tombstones. A clear never took part in those checks:
   the files it deletes carry no new sequence number either. A transaction that read a cleared key can
   still commit, as before.
+- **The tombstone is always logged.** A `disableWAL` handle still writes it to the WAL: the files it
+  covers are durable, so a tombstone held only in the memtable would let a crash bring every cleared
+  key back, where `DeleteFilesInRange` was durable through the MANIFEST.
+- **Reclaiming is best effort.** Once the tombstone is written the keys are gone, so a failed or
+  cancelled reclaim compaction still returns success and a later compaction frees the space. It takes
+  the same cancel token as the clear's first compaction, so a close does not wait it out.
 - **Concurrent writes.** A write that finished before `clear()` started is always removed: the
   compaction flushed it, and if its file survived, the iterator sees it. A write that lands after the
   clear resolves always survives. A write racing the clear may go either way, as it did with
   `DeleteFilesInRange` alone: inside the first-to-last range and before the tombstone it is deleted;
-  after the tombstone or beyond the last key it survives.
+  after the tombstone or outside that range it survives.
 - **Not the other way round.** Writing the tombstone first and keeping `DeleteFilesInRange` only to
   free space still needs the last key, because bytewise order has no largest key, and it writes a
   tombstone on every clear. It also breaks the cancellation contract: a close that cancels the
