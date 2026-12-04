@@ -56,11 +56,16 @@ bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice&
 	// A deletion record is judged by the tombstone rule alone, even when it
 	// also carries an expiry: removing it early would end its retention.
 	if (flags & RECORD_TOMBSTONE_FLAG) {
-		// The body follows the header, so a value that ends inside it has none.
 		const size_t headerSize = (flags & RECORD_EXPIRATION_FLAG) ? EXPIRATION_HEADER_SIZE : HEADER_SIZE;
 		if (!rules.tombstone || (flags & rules.tombstoneExcludeFlags) != 0 ||
 			value.size() <= headerSize || bytes[value.size() - 1] != RECORD_TOMBSTONE_BODY) {
 			return false;
+		}
+		if (flags & RECORD_EXPIRATION_FLAG) {
+			const double expiresAt = loadBigEndianDouble(bytes + EXPIRATION_OFFSET);
+			if (!std::isfinite(expiresAt) || expiresAt < 0) {
+				return false;
+			}
 		}
 		const double version = loadBigEndianDouble(bytes);
 		return std::isfinite(version) && version > 0 && version + rules.tombstoneRetentionMs < cutoffMs;

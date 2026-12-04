@@ -2213,7 +2213,8 @@ The open that first opens a database in the process must pass `compactionFilter`
 enough) before any of its column families can use one; a later request throws
 `ERR_COMPACTION_FILTER_UNAVAILABLE`. The rules are not stored in the database, so pass them on every
 open. An open with different rules for a column family that another handle has open with rules that
-remove something throws `ERR_COMPACTION_FILTER_CONFLICT`.
+remove something throws `ERR_COMPACTION_FILTER_CONFLICT`. Read-only and secondary opens ignore the
+option.
 
 A record that was live when the oldest open snapshot was taken is not removed while it is open. A
 record that had already expired before then can be. A column family opened with `db.use()` does not
