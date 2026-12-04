@@ -65,4 +65,14 @@ describe('worker fixture', () => {
 		store,
 		'worker'
 	);
+	defineBenchmark(
+		{
+			name: 'bench never settles',
+			bench() {
+				return new Promise(() => {});
+			},
+		},
+		store,
+		'worker'
+	);
 });

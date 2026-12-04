@@ -14,7 +14,7 @@ import {
 	releaseVersions,
 } from '../install.ts';
 import { acquireRunLock } from '../lock.ts';
-import { detectMachine, type Machine } from '../machine.ts';
+import { detectMachine, detectPower, type Machine, mergePower } from '../machine.ts';
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
 import { pendingVersions } from './status.ts';
@@ -25,6 +25,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import semver from 'semver';
+
+const POWER_SAMPLE_MS = 60_000;
 
 export interface RunOptions {
 	version?: string;
@@ -169,7 +171,7 @@ export async function benchmarkRelease(
 	}
 }
 
-/** The releases a run selects; exactly one of `--version`, `--versions` and `--missing` is allowed. */
+/** The releases `--version` or `--versions` selects. */
 export function selectVersions(
 	options: Pick<RunOptions, 'version' | 'versions'>,
 	packument: Packument
@@ -263,14 +265,21 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 		}
 		try {
 			console.log(`\n=== ${PACKAGE_NAME}@${version} (${options.mode}, ${options.runtime}) ===`);
-			const installed = await installRelease(version, paths, machine, { packument });
-			const document = await benchmarkRelease(installed, manifest, machine, paths, options);
-			// Unplugging during the install or the run must reach the file too, so a later
-			// `submit` refuses it as well.
-			const after = detectMachine(paths.dataDir, paths.configDir).power;
-			if (powerRefusal({ power: after })) {
-				document.machine = { ...document.machine, power: after };
+			// Sampled throughout, so a stretch on battery is recorded even if power returns before
+			// the run ends; that keeps the result out of both run --submit and submit.
+			let power = machine.power;
+			const sampler = setInterval(() => {
+				power = mergePower(power, detectPower());
+			}, POWER_SAMPLE_MS);
+			let document: ResultDocument;
+			try {
+				const installed = await installRelease(version, paths, machine, { packument });
+				document = await benchmarkRelease(installed, manifest, machine, paths, options);
+			} finally {
+				clearInterval(sampler);
 			}
+			power = mergePower(power, detectPower());
+			document = { ...document, machine: { ...document.machine, power } };
 			const file = join(
 				outDir,
 				`rocksdb-js-bench-${version}-${document.runtime.name}-${document.startedAt.replace(/[:.]/g, '-')}.json`

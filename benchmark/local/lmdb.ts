@@ -9,13 +9,6 @@ const lmdbStore: Store<LMDBDatabase, lmdb.RootDatabaseOptions> = {
 	close: (db) => db.close(),
 };
 
-// Matches how the LMDB worker comparisons have always been measured.
-const lmdbWorkerStore: Store<LMDBDatabase, lmdb.RootDatabaseOptions> = {
-	name: 'lmdb',
-	open: (path, options) => lmdb.open({ path, ...options }) as LMDBDatabase,
-	close: (db) => db.close(),
-};
-
 /** An LMDB comparison benchmark for `pnpm bench`; never part of the published CLI suite. */
 export function lmdbBenchmark(
 	definition: BenchmarkDefinition<LMDBDatabase, lmdb.RootDatabaseOptions>
@@ -26,5 +19,5 @@ export function lmdbBenchmark(
 export function lmdbWorkerBenchmark(
 	definition: BenchmarkDefinition<LMDBDatabase, lmdb.RootDatabaseOptions>
 ): void {
-	defineBenchmark(definition, lmdbWorkerStore, 'worker');
+	defineBenchmark(definition, lmdbStore, 'worker');
 }

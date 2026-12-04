@@ -9,7 +9,7 @@ import {
 	type Store,
 	withDescribePath,
 } from './registry.ts';
-import { runSingle, runWorkers, skipReason } from './run.ts';
+import { DEFAULT_TIMEOUT_MS, runSingle, runWorkers, skipReason } from './run.ts';
 import { availableFeatures, rocksdbStore } from './target.ts';
 import { setImmediate as rest } from 'node:timers/promises';
 
@@ -22,7 +22,7 @@ export {
 } from './data.ts';
 export type { BenchmarkContext, BenchmarkDefinition, BenchmarkMode, Store } from './registry.ts';
 
-const DEFAULT_TIMEOUT_MS = 10 * 60_000;
+const TEST_TIMEOUT_MARGIN_MS = 30_000;
 
 const vitest = collectMode ? undefined : await import('vitest');
 
@@ -56,7 +56,7 @@ export function defineBenchmark(
 	}
 	vitest.test(
 		entry.name,
-		{ timeout: definition.timeout ?? DEFAULT_TIMEOUT_MS },
+		{ timeout: (definition.timeout ?? DEFAULT_TIMEOUT_MS) + TEST_TIMEOUT_MARGIN_MS },
 		async (ctx: any) => {
 			const missing = unmetFeatures(entry);
 			if (missing.length > 0) {
@@ -98,7 +98,8 @@ export interface ConcurrencyOptions {
 export function concurrent<DB, Options>(
 	definition: BenchmarkDefinition<DB, Options> & ConcurrencyOptions
 ): BenchmarkDefinition<DB, Options> {
-	const concurrencyMaximum = definition.concurrencyMaximum ?? 8;
+	const requested = Math.trunc(definition.concurrencyMaximum ?? 8);
+	const concurrencyMaximum = Number.isFinite(requested) && requested >= 1 ? requested : 1;
 	const restEachTurn = definition.restEachTurn ?? true;
 	const inFlight: Promise<void>[] = [];
 	let failure: { error: unknown } | undefined;

@@ -11,8 +11,8 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 const suiteFile = fileURLToPath(new URL('./fixtures/worker-suite.ts', import.meta.url));
 const store: Store = { name: 'fake', open: () => ({}), close: () => {} };
 
-function entry(name: string, numWorkers: number = 2) {
-	return register({ name, numWorkers, bench() {} }, store, 'worker', ['worker fixture']);
+function entry(name: string, numWorkers: number = 2, timeout?: number) {
+	return register({ name, numWorkers, timeout, bench() {} }, store, 'worker', ['worker fixture']);
 }
 
 function fakeContext(iterations: number = 3) {
@@ -83,6 +83,12 @@ describe('runWorkers', () => {
 	it('fails when a worker acknowledges teardown and then exits nonzero', async () => {
 		await expect(runWorkers(fakeContext(), entry('exits nonzero after teardown'))).rejects.toThrow(
 			/exited with code\(s\).*3/
+		);
+	});
+
+	it('terminates the workers when a phase outlives the benchmark deadline', async () => {
+		await expect(runWorkers(fakeContext(), entry('bench never settles', 2, 300))).rejects.toThrow(
+			/exceeded its 300 ms deadline/
 		);
 	});
 });

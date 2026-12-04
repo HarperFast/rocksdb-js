@@ -2,7 +2,10 @@ import { writeFileAtomic } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
+	closeSync,
 	linkSync,
+	openSync,
+	readSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
@@ -51,7 +54,25 @@ function detectLibc(): Machine['libc'] {
 	if (header?.glibcVersionRuntime) {
 		return 'glibc';
 	}
-	// Bun's report has no glibc field; the musl loader's presence is what decides.
+	// Bun's report has no glibc field. The runtime binary's ELF interpreter names its libc; the
+	// musl loader's presence in /lib is the last resort, since glibc hosts can install musl too.
+	try {
+		const fd = openSync('/proc/self/exe', 'r');
+		try {
+			const header = Buffer.alloc(4096);
+			const text = header.subarray(0, readSync(fd, header, 0, header.length, 0)).toString('latin1');
+			if (text.includes('ld-musl-')) {
+				return 'musl';
+			}
+			if (text.includes('ld-linux')) {
+				return 'glibc';
+			}
+		} finally {
+			closeSync(fd);
+		}
+	} catch {
+		// No /proc: fall through to /lib.
+	}
 	try {
 		return readdirSync('/lib').some((name) => name.startsWith('ld-musl-')) ? 'musl' : 'glibc';
 	} catch {
@@ -78,7 +99,7 @@ function detectStorage(dataDir: string): Machine['storage'] {
 	return { fsType: 'unknown', device: 'unknown' };
 }
 
-function detectPower(): Machine['power'] {
+export function detectPower(): Machine['power'] {
 	if (process.platform === 'darwin') {
 		const battery = run('pmset', ['-g', 'batt']);
 		const settings = run('pmset', ['-g']);
@@ -120,6 +141,14 @@ function detectPower(): Machine['power'] {
 		}
 	}
 	return { onAC: null, lowPowerMode: null };
+}
+
+/** The worse of two power readings, flag by flag: battery or low-power mode at either one wins. */
+export function mergePower(a: Machine['power'], b: Machine['power']): Machine['power'] {
+	return {
+		onAC: a.onAC === false || b.onAC === false ? false : (a.onAC ?? b.onAC),
+		lowPowerMode: a.lowPowerMode || b.lowPowerMode ? true : (a.lowPowerMode ?? b.lowPowerMode),
+	};
 }
 
 /**
@@ -171,8 +200,9 @@ export function loadMachineId(configDir: string): string {
 	if (/^[0-9a-f-]{36}$/.test(existing)) {
 		return existing;
 	}
+	// Repairing an unusable file: another run may repair it too, so return whichever id landed.
 	writeFileAtomic(file, `${id}\n`, 0o600);
-	return id;
+	return readFileSync(file, 'utf8').trim();
 }
 
 export function detectMachine(dataDir: string, configDir: string): Machine {

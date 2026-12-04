@@ -25,10 +25,11 @@ describe('acquireRunLock', () => {
 		acquireRunLock(dir)();
 	});
 
-	it('takes over a lock whose holder is gone', () => {
+	it('refuses a lock whose holder is gone and names the file to delete', () => {
 		// Far above any real pid, so nothing holds it.
 		writeFileSync(join(dir, 'run.lock'), '2147483646');
-		const release = acquireRunLock(dir);
-		release();
+		expect(() => acquireRunLock(dir)).toThrow(/exited without releasing .*run\.lock/);
+		rmSync(join(dir, 'run.lock'));
+		acquireRunLock(dir)();
 	});
 });

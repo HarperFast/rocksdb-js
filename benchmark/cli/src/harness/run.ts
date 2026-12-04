@@ -5,6 +5,8 @@ import { extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 
+/** A benchmark's own deadline; its Vitest test gets a little longer so this one reports first. */
+export const DEFAULT_TIMEOUT_MS: number = 10 * 60_000;
 const SINGLE_TIME_MS = 5000;
 const WORKER_TIME_MS = 2000;
 
@@ -131,8 +133,20 @@ export async function runWorkers(
 	entry: RegisteredBenchmark
 ): Promise<void> {
 	const numWorkers = Math.max(entry.definition.numWorkers ?? 1, 1);
+	const timeoutMs = entry.definition.timeout ?? DEFAULT_TIMEOUT_MS;
 	const path = createDbPath();
 	const workers: BenchmarkWorker[] = [];
+	// Vitest's test timeout does not cancel this function, so a stalled worker phase would leave
+	// every worker, and its database handle, open. Each phase races this deadline instead.
+	let timer: NodeJS.Timeout | undefined;
+	const deadline = new Promise<never>((_, reject) => {
+		timer = setTimeout(
+			() => reject(new Error(`Benchmark "${entry.id}" exceeded its ${timeoutMs} ms deadline`)),
+			timeoutMs
+		);
+	});
+	deadline.catch(() => {});
+	const within = <T>(phase: Promise<T>): Promise<T> => Promise.race([phase, deadline]);
 	let clean = false;
 	try {
 		const ready: Promise<void>[] = [];
@@ -144,19 +158,22 @@ export async function runWorkers(
 			started.catch(() => {});
 			ready.push(started);
 		}
-		await Promise.all(ready);
-		await ctx
-			.bench(entry.name, { async: true }, () =>
-				Promise.all(workers.map((worker) => worker.request('bench')))
-			)
-			.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true });
-		await Promise.all(workers.map((worker) => worker.request('teardown')));
-		const codes = await Promise.all(workers.map((worker) => worker.exited));
+		await within(Promise.all(ready));
+		await within(
+			ctx
+				.bench(entry.name, { async: true }, () =>
+					Promise.all(workers.map((worker) => worker.request('bench')))
+				)
+				.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true })
+		);
+		await within(Promise.all(workers.map((worker) => worker.request('teardown'))));
+		const codes = await within(Promise.all(workers.map((worker) => worker.exited)));
 		clean = codes.every((code) => code === 0);
 		if (!clean) {
 			throw new Error(`Benchmark worker exited with code(s) ${codes.join(', ')} after teardown`);
 		}
 	} finally {
+		clearTimeout(timer);
 		if (clean) {
 			removeDbPath(path);
 		} else {

@@ -159,10 +159,16 @@ export function resolveCredentials(
 	return { serverUrl, token: undefined, tokenWithheld: Boolean(savedToken), tokenFromEnv: false };
 }
 
-/** The environment for the npm install: the user's, minus the token. */
-export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
-	const { [TOKEN_KEY]: _token, ...rest } = env;
-	return rest;
+/** The environment for the npm install: the user's, minus the token (any case on Windows). */
+export function childEnv(
+	env: NodeJS.ProcessEnv = process.env,
+	platform: NodeJS.Platform = process.platform
+): NodeJS.ProcessEnv {
+	return Object.fromEntries(
+		Object.entries(env).filter(
+			([key]) => (platform === 'win32' ? key.toUpperCase() : key) !== TOKEN_KEY
+		)
+	);
 }
 
 const RUNNER_ENV_KEYS = new Set([

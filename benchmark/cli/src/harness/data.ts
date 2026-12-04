@@ -1,5 +1,5 @@
-// Seeded so a workload's data is identical on every run and every machine; the seed is part of
-// the workload hash (see manifest.ts).
+// Seeded so a workload's data is identical on every run and every machine; the seed derives from
+// the benchmark id, which the workload hash covers (see workload.ts).
 let state = 0x9e3779b9;
 
 export function seedRandom(seed: string | number): void {

@@ -126,6 +126,12 @@ describe('childEnv', () => {
 	it('never passes the token to child processes', () => {
 		expect(childEnv({ [TOKEN_KEY]: 'secret', PATH: '/bin' })).toEqual({ PATH: '/bin' });
 	});
+
+	it('strips the token in any case on Windows', () => {
+		expect(childEnv({ rocksdb_js_bench_token: 'secret', Path: 'C:\\bin' }, 'win32')).toEqual({
+			Path: 'C:\\bin',
+		});
+	});
 });
 
 describe('runnerEnv', () => {
