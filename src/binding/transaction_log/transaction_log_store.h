@@ -83,7 +83,6 @@ union LogPosition {
 	}
 };
 
-/** Empty while `start` names no segment. */
 struct LoggedBatch final {
 	LogPosition start = { 0, 0 };
 	double timestamp = 0;
@@ -93,7 +92,7 @@ struct LoggedBatch final {
 	}
 };
 
-/** An entry of the uncommitted set. See DESIGN.md, "Last committed transaction". */
+/** See DESIGN.md, "Last committed transaction". */
 struct UncommittedPosition final {
 	LogPosition position;
 	LoggedBatch batch;

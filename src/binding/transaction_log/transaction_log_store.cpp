@@ -1783,8 +1783,11 @@ void TransactionLogStore::writeBatch(
 			// reserved before anything is written, so recording the position below cannot fail
 			this->cancellablePositions.reserve(std::max<size_t>(8, this->cancellablePositions.capacity() * 2));
 		}
-		logPosition = this->nextLogPosition;
-		this->positionInsert(logPosition);
+		// Inserted before the caller is given it: a key the caller holds but the set lacks would be
+		// handed to the next append too.
+		const LogPosition key = this->nextLogPosition;
+		this->positionInsert(key);
+		logPosition = key;
 	}
 
 	if (batch.timestamp > this->latestTimestamp) {

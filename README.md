@@ -2907,8 +2907,8 @@ if (last) {
 }
 ```
 
-- It is `undefined` until a logged transaction ends in this process (an empty log, and after a
-  restart until the next commit), and once retention removes the segment it starts in. A caller
+- It is `undefined` until a logged transaction ends in this process (an empty log, and again
+  after a restart), and once retention removes the segment it starts in. A caller
   that needs it then reads the log forwards. It can stay `undefined`, or behind, while an earlier
   transaction is still committing: it follows `lastCommittedPosition`, not the newest commit.
 - Without `transactionLogAbortMarkers`, a logged transaction that then fails to commit stays in

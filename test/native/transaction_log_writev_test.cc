@@ -436,7 +436,6 @@ TEST_F(AppendBoundary, AnAppendThatLandsNothingGivesUpItsWatermarkKey) {
 		EXPECT_THROW(store.writeBatch(failed, failedPosition), rocksdb_js::DBException);
 		g_writev_budget_bytes = kUnlimitedWritevBudget;
 		EXPECT_EQ(store.currentSequenceNumber.load(std::memory_order_relaxed), 1u);
-		// Zero, so the failed transaction's close has no position to release.
 		EXPECT_EQ(failedPosition.logSequenceNumber, 0u);
 		EXPECT_EQ(failedPosition.positionInLogFile, 0u);
 
