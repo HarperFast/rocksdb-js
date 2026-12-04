@@ -1,7 +1,8 @@
-import { RocksDatabase } from '../../src/index.ts';
+import { RocksDatabase, Transaction } from '../../src/index.ts';
 import {
 	isFlushDropLatchParkedForTesting,
 	isFlushDropLatchReleasedByDropForTesting,
+	isTransactionCommitExecuteDelayedForTesting,
 } from '../../src/load-binding.ts';
 import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -9,35 +10,65 @@ import { Worker } from 'node:worker_threads';
 
 // ROCKSDB_JS_FLUSH_DROP_LATCH_MS parks the flush between its column snapshot and RocksDB's
 // Flush() until a snapshotted family is physically dropped. flushSync() blocks this thread,
-// so the sync mode drops from a worker.
+// so the sync mode drops from a worker. The deferred mode also needs
+// ROCKSDB_JS_COMMIT_EXECUTE_DELAY_MS, so an admitted commit keeps a second dropped family
+// on disk while the flush runs.
 const path = process.argv[2];
 const mode = process.argv[3];
 
 const live = RocksDatabase.open(path, { name: 'live' });
 const doomed = RocksDatabase.open(path, { name: 'doomed' });
+const held = mode === 'deferred' ? RocksDatabase.open(path, { name: 'held' }) : undefined;
+const heldReader = held ? RocksDatabase.open(path, { name: 'held' }) : undefined;
 for (let i = 0; i < 100; i++) {
 	live.putSync(`key-${i}`, `value-${i}`);
 	doomed.putSync(`key-${i}`, `value-${i}`);
+	held?.putSync(`key-${i}`, `value-${i}`);
 }
-const activeEntries = () => live.getDBIntProperty('rocksdb.num-entries-active-mem-table');
+const activeEntries = (db: RocksDatabase = live) =>
+	db.getDBIntProperty('rocksdb.num-entries-active-mem-table');
 if (activeEntries() !== 100)
 	throw new Error(`Expected 100 unflushed entries, saw ${activeEntries()}`);
 
+async function waitFor(condition: () => boolean, what: string): Promise<void> {
+	const deadline = Date.now() + 5_000;
+	while (!condition()) {
+		if (Date.now() >= deadline) throw new Error(`Timed out waiting for ${what}`);
+		await delay(1);
+	}
+}
+
 let flushError: unknown;
-if (mode === 'async') {
-	const flushed = live.flush().then(
+const captureFlush = () =>
+	live.flush().then(
 		() => undefined,
 		(error) => {
 			flushError = error;
 		}
 	);
-	const deadline = Date.now() + 5_000;
-	while (!isFlushDropLatchParkedForTesting()) {
-		if (Date.now() >= deadline) throw new Error('The flush never parked after its column snapshot');
-		await delay(1);
-	}
+if (mode === 'async') {
+	const flushed = captureFlush();
+	await waitFor(isFlushDropLatchParkedForTesting, 'the flush to park after its column snapshot');
 	doomed.dropSync();
 	await flushed;
+} else if (mode === 'deferred') {
+	const txn = new Transaction(held!.store);
+	txn.putSync('in-flight', 'value');
+	const committed = txn.commit();
+	await waitFor(isTransactionCommitExecuteDelayedForTesting, 'the commit to be admitted');
+	const flushed = captureFlush();
+	await waitFor(isFlushDropLatchParkedForTesting, 'the flush to park after its column snapshot');
+	held!.dropSync();
+	if (live.getStat('columnFamily.pendingReclaims') !== 1)
+		throw new Error('The admitted commit did not defer the physical drop of "held"');
+	doomed.dropSync();
+	await flushed;
+	const heldEntries = activeEntries(heldReader);
+	if (!flushError && heldEntries !== 0)
+		throw new Error(`Flush skipped "held", still on disk, leaving ${heldEntries} entries`);
+	await committed;
+	await waitFor(() => live.getStat('columnFamily.pendingReclaims') === 0, 'the deferred drop');
+	heldReader!.close();
 } else if (mode === 'sync') {
 	const worker = new Worker(createWorkerBootstrapScript('./test/workers/flush-drop-worker.mts'), {
 		eval: true,

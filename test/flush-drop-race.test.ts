@@ -12,14 +12,14 @@ const nodeExecutable =
 		? (process.env.npm_node_execpath ?? 'node')
 		: process.execPath);
 
-async function runFixture(mode: string): Promise<void> {
+async function runFixture(mode: string, extraEnv: Record<string, string> = {}): Promise<void> {
 	const dbPath = generateDBPath();
 	const { code, signal, stdout, stderr, timedOut } = await runChild(
 		nodeExecutable,
 		[fixture, dbPath, mode],
 		{
-			deadlineMs: 10_000,
-			env: { ...process.env, ROCKSDB_JS_FLUSH_DROP_LATCH_MS: '5000' },
+			deadlineMs: 20_000,
+			env: { ...process.env, ROCKSDB_JS_FLUSH_DROP_LATCH_MS: '5000', ...extraEnv },
 			closeTimeoutMs: 3_000,
 		}
 	);
@@ -34,12 +34,18 @@ describe('Flush racing a column-family drop', () => {
 	it(
 		'flushes the live families when a snapshotted family is dropped (async flush)',
 		() => runFixture('async'),
-		15_000
+		25_000
 	);
 
 	it(
 		'flushes the live families when another env drops a snapshotted family (flushSync)',
 		() => runFixture('sync'),
-		15_000
+		25_000
+	);
+
+	it(
+		'still flushes a family dropped mid-flush whose removal waits on an admitted commit',
+		() => runFixture('deferred', { ROCKSDB_JS_COMMIT_EXECUTE_DELAY_MS: '5000' }),
+		25_000
 	);
 });

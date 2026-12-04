@@ -1415,7 +1415,11 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     with `ColumnFamilyDropped` when one of them is dropped (with `allow_write_stall=false`, before
     it switches any memtable). A claim would let a flush waiting out a stall hold back reclamation
     and a same-name recreate indefinitely, so `DBDescriptor::flush()` instead retries without the
-    retired generations and surfaces a `ColumnFamilyDropped` that no retired generation explains.
+    generations whose physical drop has been attempted (`ColumnFamilyLifetime::isDropAttempted`,
+    published by `reclaimColumnFamily` before it calls `DropColumnFamily` and never cleared, since a
+    drop that fails past the MANIFEST still removed the family). A generation retired but still
+    waiting on an admitted commit stays in the flush. A `ColumnFamilyDropped` that no attempted drop
+    explains is surfaced.
 
     A staging call reserves its touched-set entry before calling RocksDB so allocation can never
     leave an untracked write in the batch, but removes that new entry again when `Put`/`Delete`

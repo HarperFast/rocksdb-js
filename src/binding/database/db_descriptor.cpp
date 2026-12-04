@@ -2352,6 +2352,7 @@ rocksdb::Status DBDescriptor::reclaimColumnFamily(
 		if (forced == 1) {
 			status = rocksdb::Status::IOError("forced drop failure (test seam)");
 		} else {
+			column->lifetime.markDropAttempted();
 			status = this->db->DropColumnFamily(column->column.get());
 			if (forced == 2 && status.ok()) {
 				status = rocksdb::Status::IOError("forced post-drop failure (test seam)");
@@ -3078,9 +3079,11 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 		}
 		// An atomic flush of explicit handles fails whole when one of them is
 		// dropped (with allow_write_stall=false, before any memtable is switched).
-		// Every physical drop runs on a generation retired first (reclaimColumnFamily).
+		// RocksDB marks a family dropped only inside a DropColumnFamily call that
+		// reclaimColumnFamily published first, so a generation retired but still
+		// awaiting its commits stays in the flush.
 		const size_t attempted = pinnedColumns.size();
-		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isRetiredOrdered(); });
+		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isDropAttempted(); });
 		if (pinnedColumns.size() == attempted) {
 			return status;
 		}
