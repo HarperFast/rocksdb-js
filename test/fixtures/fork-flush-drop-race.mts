@@ -7,12 +7,9 @@ import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Worker } from 'node:worker_threads';
 
-// A flush snapshots the column families, then hands their handles to RocksDB. A family
-// physically dropped in between used to fail the whole atomic flush with "Column family
-// dropped" before any memtable was switched, so the live families stayed unflushed.
-// ROCKSDB_JS_FLUSH_DROP_LATCH_MS parks the flush after its snapshot until the drop lands.
-//   async: db.flush() on a libuv worker, dropSync() on this thread
-//   sync:  flushSync() on this thread, dropSync() from a worker_threads env
+// ROCKSDB_JS_FLUSH_DROP_LATCH_MS parks the flush between its column snapshot and RocksDB's
+// Flush() until a snapshotted family is physically dropped. flushSync() blocks this thread,
+// so the sync mode drops from a worker.
 const path = process.argv[2];
 const mode = process.argv[3];
 

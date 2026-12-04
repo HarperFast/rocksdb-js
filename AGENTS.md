@@ -399,7 +399,8 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   thread, so a close can start while a flush's transaction-log position update is still pending.
   Snapshotted in `initializeTestSeams()`
 - `ROCKSDB_JS_FLUSH_DROP_LATCH_MS` - Test-only: upper bound (ms) that the **first**
-  `DBDescriptor::flush()` parks between its column-family snapshot and RocksDB's `Flush()`,
+  `DBDescriptor::flush()` on a descriptor that is not closing (close-time flushes admit no drop, so
+  they skip it) parks between its column-family snapshot and RocksDB's `Flush()`,
   returning as soon as a snapshotted family has been physically dropped, so a fixture can land a
   drop in that window (`test/fixtures/fork-flush-drop-race.mts`). One-shot, observed through the
   read-only `isFlushDropLatchParkedForTesting()` / `isFlushDropLatchReleasedByDropForTesting()`

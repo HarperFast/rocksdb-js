@@ -3057,8 +3057,11 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 			pinnedColumns.push_back(columnDescriptor);
 		}
 	}
-	if (const int latchMs = flushDropLatchMsFlag().exchange(0, std::memory_order_relaxed); latchMs > 0) {
-		this->parkFlushForDropLatch(pinnedColumns, latchMs);
+	// A closing descriptor admits no drop, so the latch is left for a user flush.
+	if (flushDropLatchMsFlag().load(std::memory_order_relaxed) > 0 && !this->isClosing()) {
+		if (const int latchMs = flushDropLatchMsFlag().exchange(0, std::memory_order_relaxed); latchMs > 0) {
+			this->parkFlushForDropLatch(pinnedColumns, latchMs);
+		}
 	}
 	rocksdb::FlushOptions flushOptions;
 	flushOptions.allow_write_stall = allowWriteStall;
@@ -3075,9 +3078,7 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 		}
 		// An atomic flush of explicit handles fails whole when one of them is
 		// dropped (with allow_write_stall=false, before any memtable is switched).
-		// Every physical drop runs on a generation retired first
-		// (reclaimColumnFamily), so retry without the retired ones; an error no
-		// retired generation explains is surfaced, and each retry drops at least one.
+		// Every physical drop runs on a generation retired first (reclaimColumnFamily).
 		const size_t attempted = pinnedColumns.size();
 		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isRetiredOrdered(); });
 		if (pinnedColumns.size() == attempted) {
