@@ -60,19 +60,23 @@ export function parseEnvFile(text: string): Record<string, string> {
 
 /** Sets `updates` in an env file's text, replacing those keys in place and keeping every other line. */
 export function updateEnvFile(text: string, updates: Record<string, string>): string {
-	const pending = new Map(Object.entries(updates));
+	const written = new Set<string>();
 	const lines = text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/);
-	const updated = lines.map((line) => {
+	const updated: string[] = [];
+	for (const line of lines) {
 		const key = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line)?.[1];
-		if (key && pending.has(key)) {
-			const value = pending.get(key)!;
-			pending.delete(key);
-			return `${key}=${value}`;
+		if (key === undefined || !(key in updates)) {
+			updated.push(line);
+		} else if (!written.has(key)) {
+			// A later duplicate would win on the next read, so only the first occurrence survives.
+			updated.push(`${key}=${updates[key]}`);
+			written.add(key);
 		}
-		return line;
-	});
-	for (const [key, value] of pending) {
-		updated.push(`${key}=${value}`);
+	}
+	for (const [key, value] of Object.entries(updates)) {
+		if (!written.has(key)) {
+			updated.push(`${key}=${value}`);
+		}
 	}
 	return `${updated.join('\n')}\n`;
 }
@@ -155,8 +159,50 @@ export function resolveCredentials(
 	return { serverUrl, token: undefined, tokenWithheld: Boolean(savedToken), tokenFromEnv: false };
 }
 
-/** The environment for child processes: never the token. */
+/** The environment for the npm install: the user's, minus the token. */
 export function childEnv(env: NodeJS.ProcessEnv = process.env): NodeJS.ProcessEnv {
 	const { [TOKEN_KEY]: _token, ...rest } = env;
 	return rest;
+}
+
+const RUNNER_ENV_KEYS = new Set([
+	'CI',
+	'ComSpec',
+	'FORCE_COLOR',
+	'HOME',
+	'LANG',
+	'NO_COLOR',
+	'PATH',
+	'PATHEXT',
+	'SystemRoot',
+	'TEMP',
+	'TERM',
+	'TMP',
+	'TMPDIR',
+	'USERPROFILE',
+	'windir',
+]);
+
+/**
+ * The environment for the benchmark process, built from an allowlist. rocksdb-js reads tuning and
+ * test switches from `ROCKSDB_JS_*` variables and Node.js reads `NODE_OPTIONS`; inherited, they would
+ * change what is measured without changing the result's identity. Returns the dropped names too.
+ */
+export function runnerEnv(env: NodeJS.ProcessEnv = process.env): {
+	env: NodeJS.ProcessEnv;
+	dropped: string[];
+} {
+	const kept: NodeJS.ProcessEnv = {};
+	const dropped: string[] = [];
+	for (const [key, value] of Object.entries(env)) {
+		if (RUNNER_ENV_KEYS.has(key) || key.startsWith('LC_')) {
+			kept[key] = value;
+		} else if (
+			key === 'NODE_OPTIONS' ||
+			(key.startsWith('ROCKSDB_JS_') && !key.startsWith('ROCKSDB_JS_BENCH_'))
+		) {
+			dropped.push(key);
+		}
+	}
+	return { env: kept, dropped: dropped.sort() };
 }

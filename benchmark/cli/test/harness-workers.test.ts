@@ -46,7 +46,9 @@ describe('runWorkers', () => {
 		} else {
 			process.env.ROCKSDB_JS_BENCH_DATA_DIR = previous;
 		}
-		rmSync(dataDir, { recursive: true, force: true });
+		if (dataDir) {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 
 	it('completes and removes the database directory', async () => {
@@ -76,5 +78,11 @@ describe('runWorkers', () => {
 		const kept = readdirSync(dataDir).filter((name) => !before.has(name));
 		expect(kept).toHaveLength(1);
 		expect(existsSync(join(dataDir, kept[0]))).toBe(true);
+	});
+
+	it('fails when a worker acknowledges teardown and then exits nonzero', async () => {
+		await expect(runWorkers(fakeContext(), entry('exits nonzero after teardown'))).rejects.toThrow(
+			/exited with code\(s\).*3/
+		);
 	});
 });

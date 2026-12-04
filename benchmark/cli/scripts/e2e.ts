@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 
 const OLD = '2.14.0';
 const NEW = '2.16.0';
+const MINUTE = 60_000;
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-e2e-'));
@@ -32,6 +33,7 @@ try {
 		cwd: root,
 		stdio: 'inherit',
 		shell,
+		timeout: 5 * MINUTE,
 	});
 	const tarball = readdirSync(work).find((name) => name.endsWith('.tgz'))!;
 	mkdirSync(consumer);
@@ -40,6 +42,7 @@ try {
 		cwd: consumer,
 		stdio: 'inherit',
 		shell,
+		timeout: 10 * MINUTE,
 	});
 
 	const cli = join(
@@ -58,6 +61,8 @@ try {
 		{
 			cwd: work,
 			stdio: 'inherit',
+			// The CLI's own per-release deadline is 120 minutes; two essential runs take minutes.
+			timeout: 60 * MINUTE,
 			env: {
 				...process.env,
 				XDG_CACHE_HOME: join(work, 'cache'),

@@ -4,6 +4,7 @@ import {
 	type Paths,
 	resolveCredentials,
 	resolvePaths,
+	runnerEnv,
 	saveCredentials,
 	TOKEN_KEY,
 	updateEnvFile,
@@ -26,6 +27,14 @@ describe('env file', () => {
 		const text = '# keep me\nOTHER=x\nROCKSDB_JS_BENCH_TOKEN=old\n';
 		expect(updateEnvFile(text, { [TOKEN_KEY]: 'new', [URL_KEY]: 'https://a.example' })).toBe(
 			'# keep me\nOTHER=x\nROCKSDB_JS_BENCH_TOKEN=new\nROCKSDB_JS_BENCH_URL=https://a.example\n'
+		);
+	});
+});
+
+describe('updateEnvFile duplicates', () => {
+	it('keeps only the first occurrence of an updated key', () => {
+		expect(updateEnvFile(`${TOKEN_KEY}=a\nOTHER=1\n${TOKEN_KEY}=b\n`, { [TOKEN_KEY]: 'new' })).toBe(
+			`${TOKEN_KEY}=new\nOTHER=1\n`
 		);
 	});
 });
@@ -71,7 +80,9 @@ describe('credentials', () => {
 	});
 
 	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		if (dir) {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	it('saves the token with mode 0600 and keeps other keys', () => {
@@ -114,5 +125,22 @@ describe('credentials', () => {
 describe('childEnv', () => {
 	it('never passes the token to child processes', () => {
 		expect(childEnv({ [TOKEN_KEY]: 'secret', PATH: '/bin' })).toEqual({ PATH: '/bin' });
+	});
+});
+
+describe('runnerEnv', () => {
+	it('passes an allowlist and reports the tuning switches it drops', () => {
+		const { env, dropped } = runnerEnv({
+			PATH: '/bin',
+			HOME: '/home/u',
+			LC_ALL: 'C',
+			[TOKEN_KEY]: 'secret',
+			[URL_KEY]: 'https://bench.example',
+			ROCKSDB_JS_COMMIT_THREAD: '0',
+			NODE_OPTIONS: '--max-old-space-size=64',
+			AWS_SECRET_ACCESS_KEY: 'x',
+		});
+		expect(env).toEqual({ PATH: '/bin', HOME: '/home/u', LC_ALL: 'C' });
+		expect(dropped).toEqual(['NODE_OPTIONS', 'ROCKSDB_JS_COMMIT_THREAD']);
 	});
 });

@@ -1,4 +1,4 @@
-import { type BenchmarkContext, concurrent, describe } from '../cli/src/harness/index.ts';
+import { type BenchmarkContext, concurrent, describe, random } from '../cli/src/harness/index.ts';
 import { lmdbWorkerBenchmark as benchmark, type LMDBDatabase } from './lmdb.ts';
 
 const DELETE_RATIO = 0.2;
@@ -22,12 +22,12 @@ describe('Realistic write load with workers', () => {
 					const { db } = ctx;
 					for (let i = 0; i < ITERATIONS; i++) {
 						let auditTime = (ctx.lastTime = Math.max(ctx.lastTime + 0.001, Date.now()));
-						const key = Math.floor(Math.random() * NUM_KEYS).toString();
-						if (Math.random() < DELETE_RATIO) {
+						const key = Math.floor(random() * NUM_KEYS).toString();
+						if (random() < DELETE_RATIO) {
 							db.put('audit' + auditTime, aaaa.subarray(0, 30));
 							await db.remove(key);
 						} else {
-							const data = aaaa.subarray(0, Math.random() * 1500);
+							const data = aaaa.subarray(0, random() * 1500);
 							db.put('audit' + auditTime, data);
 							await db.put(key, data);
 						}

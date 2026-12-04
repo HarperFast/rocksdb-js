@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { dirname, relative, resolve } from 'node:path';
+import { dirname, relative, resolve, sep } from 'node:path';
 
 const RELATIVE_IMPORT =
 	/(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)|import\s*['"](\.{1,2}\/[^'"]+)['"]/g;
@@ -29,7 +29,9 @@ function sha256(value: string): string {
 /** Hash of the files' paths (relative to `base`) and contents. */
 export function filesHash(base: string, files: readonly string[]): string {
 	return sha256(
-		files.map((path) => `${relative(base, path)}\0${readFileSync(path, 'utf8')}`).join('\0')
+		files
+			.map((path) => `${relative(base, path).split(sep).join('/')}\0${readFileSync(path, 'utf8')}`)
+			.join('\0')
 	);
 }
 

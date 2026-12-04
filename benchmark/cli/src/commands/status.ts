@@ -11,6 +11,7 @@ import {
 } from '../install.ts';
 import { detectMachine, type Machine } from '../machine.ts';
 import { benchmarksForMode, type Manifest } from '../manifest.ts';
+import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import semver from 'semver';
 
@@ -30,10 +31,18 @@ export interface RuntimeFilter {
 }
 
 /** The runtime filter for a run: the current major version when it is the runtime in use. */
+/**
+ * The runtime filter for a run: `name` at the major version `run --runtime <name>` would use. When
+ * that is not the runtime running the CLI, it is asked for its version; if it cannot be, every major
+ * version matches.
+ */
 export function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
-	const current = process.versions.bun ? 'bun' : 'node';
-	const version = process.versions.bun ?? process.versions.node;
-	return name === current ? { name, major: semver.major(version) } : { name };
+	if (name === (process.versions.bun ? 'bun' : 'node')) {
+		return { name, major: semver.major(process.versions.bun ?? process.versions.node) };
+	}
+	const result = spawnSync(name, ['--version'], { encoding: 'utf8', timeout: 10_000 });
+	const major = result.status === 0 ? semver.coerce(result.stdout)?.major : undefined;
+	return major === undefined ? { name } : { name, major };
 }
 
 function runMatches(

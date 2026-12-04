@@ -2,12 +2,13 @@ import { benchmark, generateTestData, describe } from '../src/harness/index.ts';
 
 describe('transaction sync', () => {
 	const SMALL_DATASET = 100;
-	const smallDataset = generateTestData(SMALL_DATASET, 20, 100);
+	// Generated per benchmark, after the harness seeds it from the benchmark id.
+	const smallDataset = () => generateTestData(SMALL_DATASET, 20, 100);
 
 	describe('optimistic', () => {
 		describe('simple put operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -24,7 +25,7 @@ describe('transaction sync', () => {
 
 		describe('batch operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -41,7 +42,7 @@ describe('transaction sync', () => {
 
 		describe('read-write operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -60,7 +61,7 @@ describe('transaction sync', () => {
 
 		describe('concurrent non-conflicting operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -79,7 +80,7 @@ describe('transaction sync', () => {
 
 		describe('rollback operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -97,7 +98,7 @@ describe('transaction sync', () => {
 
 		describe('rocksdb - large transaction vs many small', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -135,7 +136,7 @@ describe('transaction sync', () => {
 
 		describe('transaction with only reads (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 				for (const item of ctx.data) {
 					ctx.db.putSync(item.key, item.value);
 				}
@@ -160,7 +161,7 @@ describe('transaction sync', () => {
 	describe('pessimistic', () => {
 		describe('simple put operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({

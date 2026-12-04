@@ -133,15 +133,14 @@ export async function runWorkers(
 	const numWorkers = Math.max(entry.definition.numWorkers ?? 1, 1);
 	const path = createDbPath();
 	const workers: BenchmarkWorker[] = [];
-	const ready: Promise<void>[] = [];
-	for (let i = 1; i <= numWorkers; i++) {
-		const worker = new BenchmarkWorker(entry, ctx.task.file.filepath, path, i);
-		workers.push(worker);
-		ready.push(worker.request());
-	}
-
 	let clean = false;
 	try {
+		const ready: Promise<void>[] = [];
+		for (let i = 1; i <= numWorkers; i++) {
+			const worker = new BenchmarkWorker(entry, ctx.task.file.filepath, path, i);
+			workers.push(worker);
+			ready.push(worker.request());
+		}
 		await Promise.all(ready);
 		await ctx
 			.bench(entry.name, { async: true }, () =>
@@ -149,13 +148,17 @@ export async function runWorkers(
 			)
 			.run({ time: entry.definition.time ?? WORKER_TIME_MS, throws: true });
 		await Promise.all(workers.map((worker) => worker.request('teardown')));
-		clean = (await Promise.all(workers.map((worker) => worker.exited))).every((code) => code === 0);
-	} finally {
+		const codes = await Promise.all(workers.map((worker) => worker.exited));
+		clean = codes.every((code) => code === 0);
 		if (!clean) {
+			throw new Error(`Benchmark worker exited with code(s) ${codes.join(', ')} after teardown`);
+		}
+	} finally {
+		if (clean) {
+			removeDbPath(path);
+		} else {
 			await Promise.all(workers.map((worker) => worker.terminate()));
 			console.warn(`Benchmark "${entry.id}" did not tear down cleanly; keeping ${path}`);
-		} else {
-			removeDbPath(path);
 		}
 	}
 }

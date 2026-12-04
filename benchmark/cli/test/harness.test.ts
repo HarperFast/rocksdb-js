@@ -1,4 +1,5 @@
 import { generateTestData, random, seedRandom } from '../src/harness/data.ts';
+import { concurrent } from '../src/harness/index.ts';
 import { benchmarkId, register, registeredBenchmarks } from '../src/harness/registry.ts';
 import { rocksdbStore } from '../src/harness/target.ts';
 import { describe, expect, it } from 'vitest';
@@ -30,5 +31,38 @@ describe('registry', () => {
 		expect(entry).toMatchObject({ name: 'rocksdb', mode: 'full', requires: [], kind: 'single' });
 		expect(registeredBenchmarks()).toContain(entry);
 		expect(() => register({ bench() {} }, rocksdbStore, 'single', path)).toThrow(/Duplicate/);
+	});
+});
+
+describe('concurrent', () => {
+	it('lets invocations overlap and reports a failure only after every one has settled', async () => {
+		let running = 0;
+		let peak = 0;
+		let settled = 0;
+		let call = 0;
+		const definition = concurrent({
+			concurrencyMaximum: 4,
+			restEachTurn: false,
+			async bench() {
+				const mine = call++;
+				running++;
+				peak = Math.max(peak, running);
+				await new Promise((resolve) => setTimeout(resolve, 5));
+				running--;
+				settled++;
+				if (mine === 0) {
+					throw new Error('first call failed');
+				}
+			},
+		});
+		const ctx = { db: {} };
+		for (let i = 0; i < 4; i++) {
+			await definition.bench(ctx);
+		}
+		await expect(definition.teardown!(ctx)).rejects.toThrow('first call failed');
+		expect(settled).toBe(4);
+		if (process.platform !== 'win32') {
+			expect(peak).toBeGreaterThan(1);
+		}
 	});
 });

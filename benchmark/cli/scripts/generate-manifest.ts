@@ -1,7 +1,6 @@
 import type { ManifestBenchmark } from '../src/manifest.ts';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
+import { join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 // Collect mode: the suites register their benchmarks without loading Vitest or rocksdb-js.
@@ -10,33 +9,20 @@ process.env.ROCKSDB_JS_BENCH_COLLECT = '1';
 const root = fileURLToPath(new URL('..', import.meta.url));
 const dist = join(root, 'dist');
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const vitestPackage = createRequire(join(root, 'package.json')).resolve('vitest/package.json');
-const vitest = JSON.parse(readFileSync(vitestPackage, 'utf8')).version;
-const tinybench = packageVersion(createRequire(vitestPackage).resolve('tinybench'), 'tinybench');
-
-/** tinybench does not export its package.json, so find it above the resolved entry point. */
-function packageVersion(entry: string, name: string): string {
-	for (let dir = dirname(entry); dir !== dirname(dir); dir = dirname(dir)) {
-		try {
-			const candidate = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
-			if (candidate.name === name) {
-				return candidate.version;
-			}
-		} catch {
-			// Not a package root; keep walking up.
-		}
-	}
-	throw new Error(`Cannot find the version of ${name}`);
-}
-
 const load = (path: string) => import(pathToFileURL(join(dist, path)).href);
 const { registeredBenchmarks } = await load('src/harness/registry.mjs');
 const { FEATURES, MINIMUM_VERSION, unknownFeatures } = await load('src/features.mjs');
 const { resultDocumentSchema } = await load('src/result.mjs');
 
 const { filesHash, moduleClosure, workloadHash } = await load('src/workload.mjs');
-// Loaded by URL rather than imported, so the closure walk cannot see it.
-const WORKER_ENTRY = join(dist, 'src', 'harness', 'worker-entry.mjs');
+const { measurementVersions } = await load('src/versions.mjs');
+const { vitest, tinybench } = measurementVersions(join(root, 'package.json'));
+// Every measurement also runs through the runner (Vitest options) and the worker entry, which are
+// started by path rather than imported, so the closure walk cannot reach them from a suite.
+const ENTRY_POINTS = [
+	join(dist, 'src', 'runner.mjs'),
+	join(dist, 'src', 'harness', 'worker-entry.mjs'),
+];
 
 const benchmarks: ManifestBenchmark[] = [];
 const suitesDir = join(dist, 'suites');
@@ -49,7 +35,7 @@ for (const file of readdirSync(suitesDir)
 	if (added.length === 0) {
 		throw new Error(`${file} registered no benchmarks`);
 	}
-	const files = filesHash(dist, moduleClosure([join(suitesDir, file), WORKER_ENTRY]));
+	const files = filesHash(dist, moduleClosure([join(suitesDir, file), ...ENTRY_POINTS]));
 	for (const { id, kind, mode, requires } of added) {
 		const unknown = unknownFeatures(requires);
 		if (unknown.length > 0) {

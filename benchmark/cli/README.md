@@ -38,7 +38,12 @@ to submit results measured on battery unless you pass `--force`.
 | `setup`                 | Explains how to get a token, then prompts for it (or reads it from stdin), checks it with the server, and saves it.                                                                                                                                |
 | `whoami`                | Shows the GitHub account and org membership of the saved token.                                                                                                                                                                                    |
 
-Each release runs in its own process with a deadline (`--timeout`, minutes, default 120).
+Each release runs in its own process with a deadline (`--timeout`, minutes, default 120). Only one
+run can use a machine at a time.
+
+The benchmark process gets a minimal environment. `ROCKSDB_JS_*` tuning and test variables and
+`NODE_OPTIONS` are not passed to it, so a result always measures the release's defaults; the CLI
+lists any it left out.
 
 ## Configuration
 

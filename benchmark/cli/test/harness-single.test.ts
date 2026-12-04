@@ -46,7 +46,9 @@ describe('runSingle', () => {
 		} else {
 			process.env.ROCKSDB_JS_BENCH_DATA_DIR = previous;
 		}
-		rmSync(dataDir, { recursive: true, force: true });
+		if (dataDir) {
+			rmSync(dataDir, { recursive: true, force: true });
+		}
 	});
 
 	it('tells Tinybench a promise-returning bench is async, after its probe has settled', async () => {

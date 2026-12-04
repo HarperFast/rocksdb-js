@@ -21,7 +21,9 @@ describe('workload hash', () => {
 	});
 
 	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		if (dir) {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 
 	const hash = () =>

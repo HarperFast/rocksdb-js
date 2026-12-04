@@ -8,7 +8,6 @@ import {
 } from '../config.ts';
 import { createInterface } from 'node:readline/promises';
 
-/** Reads a line from a TTY without echoing it. */
 function promptHidden(question: string): Promise<string> {
 	const { stdin, stdout } = process;
 	return new Promise((resolve, reject) => {

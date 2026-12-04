@@ -21,7 +21,6 @@ export {
 	randomString,
 } from './data.ts';
 export type { BenchmarkContext, BenchmarkDefinition, BenchmarkMode, Store } from './registry.ts';
-export { loadTarget, rocksdbStore } from './target.ts';
 
 const DEFAULT_TIMEOUT_MS = 10 * 60_000;
 
@@ -101,15 +100,31 @@ export function concurrent<DB, Options>(
 ): BenchmarkDefinition<DB, Options> {
 	const concurrencyMaximum = definition.concurrencyMaximum ?? 8;
 	const restEachTurn = definition.restEachTurn ?? true;
-	const inFlight: unknown[] = Array(concurrencyMaximum);
+	const inFlight: Promise<void>[] = [];
+	let failure: { error: unknown } | undefined;
 	let index = 0;
+	const rethrow = () => {
+		if (failure) {
+			throw failure.error;
+		}
+	};
 	return {
 		...definition,
 		async bench(ctx: BenchmarkContext<DB>) {
 			await inFlight[index];
-			inFlight[index] = definition.bench(ctx);
+			rethrow();
+			// The handler keeps a failed invocation from surfacing as an unhandled rejection; the
+			// next call into this slot, or teardown, reports it.
+			inFlight[index] = Promise.resolve(definition.bench(ctx)).then(
+				() => {},
+				(error) => {
+					failure ??= { error };
+				}
+			);
 			if (process.platform === 'win32') {
-				return inFlight[index];
+				await inFlight[index];
+				rethrow();
+				return;
 			}
 			index = (index + 1) % concurrencyMaximum;
 			if (restEachTurn) {
@@ -119,6 +134,7 @@ export function concurrent<DB, Options>(
 		async teardown(ctx: BenchmarkContext<DB>) {
 			await Promise.all(inFlight);
 			await definition.teardown?.(ctx);
+			rethrow();
 		},
 	};
 }

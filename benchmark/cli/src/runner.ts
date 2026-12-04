@@ -1,4 +1,5 @@
 import type { RawResult, RawRun } from './result.ts';
+import { measurementVersions } from './versions.ts';
 import { writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -50,7 +51,8 @@ const ctx = await startVitest([], {
 	benchmark: { include: ['dist/suites/**/*.bench.mjs'], exclude: [] },
 	experimental: { viteModuleRunner: false },
 	fileParallelism: false,
-	// The forks pool cannot start under Bun with Vitest 5.
+	// Not forks: Vitest 5's forks pool needs the workspace's patch to start under Bun, and a
+	// published package does not carry it.
 	pool: 'threads',
 	reporters: [reporter, 'verbose'],
 } as any);
@@ -60,6 +62,7 @@ const run: RawRun = {
 		? { name: 'bun', version: process.versions.bun }
 		: { name: 'node', version: process.versions.node },
 	versions: { rocksdbJs: target.versions?.['rocksdb-js'], rocksdb: target.versions?.rocksdb },
+	measurement: measurementVersions(import.meta.url),
 	results: reporter.results,
 };
 writeFileSync(rawOut, JSON.stringify(run));

@@ -54,4 +54,15 @@ describe('worker fixture', () => {
 		store,
 		'worker'
 	);
+	defineBenchmark(
+		{
+			name: 'exits nonzero after teardown',
+			bench() {},
+			teardown() {
+				process.exitCode = 3;
+			},
+		},
+		store,
+		'worker'
+	);
 });

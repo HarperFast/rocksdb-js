@@ -1,7 +1,7 @@
 import { writeFileAtomic } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { mkdirSync, readdirSync, readFileSync, statfsSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, statfsSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
 
@@ -40,7 +40,15 @@ function detectLibc(): Machine['libc'] {
 		return null;
 	}
 	const header = (process.report?.getReport() as any)?.header;
-	return header?.glibcVersionRuntime ? 'glibc' : 'musl';
+	if (header?.glibcVersionRuntime) {
+		return 'glibc';
+	}
+	// Bun's report has no glibc field; the musl loader's presence is what decides.
+	try {
+		return readdirSync('/lib').some((name) => name.startsWith('ld-musl-')) ? 'musl' : 'glibc';
+	} catch {
+		return 'glibc';
+	}
 }
 
 function detectStorage(dataDir: string): Machine['storage'] {
@@ -49,8 +57,9 @@ function detectStorage(dataDir: string): Machine['storage'] {
 		return { fsType: LINUX_FS_TYPES[type] ?? `0x${type.toString(16)}`, device: 'unknown' };
 	}
 	if (process.platform === 'darwin') {
-		const mount = run('df', ['-P', dataDir]).trim().split('\n').pop()?.split(/\s+/).pop();
-		const info = mount ? run('diskutil', ['info', mount]) : '';
+		// The device column, because a mount point can contain spaces.
+		const device = run('df', ['-P', dataDir]).trim().split('\n').pop()?.split(/\s+/)[0];
+		const info = device ? run('diskutil', ['info', device]) : '';
 		const fsType = /Type \(Bundle\):\s+(\S+)/.exec(info)?.[1] ?? 'unknown';
 		const location = /Device Location:\s+(\S+)/.exec(info)?.[1]?.toLowerCase();
 		return {
@@ -78,15 +87,28 @@ function detectPower(): Machine['power'] {
 	}
 	if (process.platform === 'linux') {
 		const supplies = '/sys/class/power_supply';
+		let names: string[] = [];
 		try {
-			for (const name of readdirSync(supplies)) {
+			names = readdirSync(supplies);
+		} catch {
+			// No power-supply class: a server or VM.
+		}
+		let sawMains = false;
+		for (const name of names) {
+			try {
 				const read = (file: string) => readFileSync(join(supplies, name, file), 'utf8').trim();
 				if (read('type') === 'Mains') {
-					return { onAC: read('online') === '1', lowPowerMode: null };
+					sawMains = true;
+					if (read('online') === '1') {
+						return { onAC: true, lowPowerMode: null };
+					}
 				}
+			} catch {
+				// An unreadable supply says nothing about the others.
 			}
-		} catch {
-			// No power-supply class: a server or VM, which has no battery to report.
+		}
+		if (sawMains) {
+			return { onAC: false, lowPowerMode: null };
 		}
 	}
 	return { onAC: null, lowPowerMode: null };
@@ -123,6 +145,19 @@ export function loadMachineId(configDir: string): string {
 	}
 	const id = randomUUID();
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
+	try {
+		writeFileSync(file, `${id}\n`, { flag: 'wx', mode: 0o600 });
+		return id;
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {
+			throw error;
+		}
+	}
+	// Another first run created it meanwhile; use theirs unless the file is unusable.
+	const existing = readFileSync(file, 'utf8').trim();
+	if (/^[0-9a-f-]{36}$/.test(existing)) {
+		return existing;
+	}
 	writeFileAtomic(file, `${id}\n`, 0o600);
 	return id;
 }

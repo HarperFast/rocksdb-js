@@ -67,11 +67,22 @@ export async function request<T>(
 			signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 		});
 		if (response.status >= 300 && response.status < 400) {
+			await response.body?.cancel();
 			const location = response.headers.get('location');
-			if (!location || redirects >= MAX_REDIRECTS) {
+			// Only 307 and 308 keep the method and body; a POST is never replayed as anything else.
+			const followable =
+				options.method === 'GET'
+					? [301, 302, 303, 307, 308].includes(response.status)
+					: [307, 308].includes(response.status);
+			if (!location || !followable || redirects >= MAX_REDIRECTS) {
 				throw new ApiError(`Unfollowable redirect from ${url}`, response.status);
 			}
-			const next = new URL(location, url);
+			let next: URL;
+			try {
+				next = new URL(location, url);
+			} catch {
+				throw new ApiError(`Invalid redirect location from ${url}`, response.status);
+			}
 			if (next.origin !== credentials.serverUrl.origin) {
 				throw new ApiError(
 					`Refusing a redirect to another origin: ${next.origin}`,

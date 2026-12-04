@@ -1,0 +1,33 @@
+import { powerRefusal, selectVersions } from '../src/commands/run.ts';
+import type { Packument } from '../src/install.ts';
+import { describe, expect, it } from 'vitest';
+
+const release = (version: string) => ({ version, dist: { integrity: 'sha512-x', tarball: '' } });
+const packument: Packument = {
+	name: '@harperfast/rocksdb-js',
+	versions: Object.fromEntries(
+		['2.9.0', '2.10.0', '2.11.0-beta.1', '2.11.0'].map((version) => [version, release(version)])
+	),
+};
+
+describe('selectVersions', () => {
+	it('selects one published stable version', () => {
+		expect(selectVersions({ version: '2.10.0' }, packument)).toEqual(['2.10.0']);
+		expect(() => selectVersions({ version: '2.12.0' }, packument)).toThrow(/not published/);
+		expect(() => selectVersions({ version: '2.11.0-beta.1' }, packument)).toThrow(/stable/);
+	});
+
+	it('selects stable releases in a valid range, oldest first', () => {
+		expect(selectVersions({ versions: '>=2.10.0' }, packument)).toEqual(['2.10.0', '2.11.0']);
+		expect(() => selectVersions({ versions: 'not a range' }, packument)).toThrow(/semver range/);
+	});
+});
+
+describe('powerRefusal', () => {
+	it('refuses battery and low-power measurements only', () => {
+		expect(powerRefusal({ power: { onAC: false, lowPowerMode: false } })).toMatch(/battery/);
+		expect(powerRefusal({ power: { onAC: true, lowPowerMode: true } })).toMatch(/low-power/);
+		expect(powerRefusal({ power: { onAC: true, lowPowerMode: false } })).toBeUndefined();
+		expect(powerRefusal({ power: { onAC: null, lowPowerMode: null } })).toBeUndefined();
+	});
+});

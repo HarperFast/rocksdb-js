@@ -21,13 +21,18 @@ console.log(
 export default defineConfig({
 	test: {
 		benchmark: {
-			include: ['benchmark/cli/suites/**/*.bench.ts', 'benchmark/local/**/*.bench.ts'],
+			// ROCKSDB_ONLY runs the rocksdb-js suites alone; LMDB_ONLY runs only the LMDB comparisons.
+			include: [
+				...(process.env.LMDB_ONLY ? [] : ['benchmark/cli/suites/**/*.bench.ts']),
+				...(process.env.ROCKSDB_ONLY ? [] : ['benchmark/local/**/*.bench.ts']),
+			],
 		},
 		// Native ESM: Vite's module runner turns every imported binding into a getter, which
 		// dominates the cost of a fast benchmark body.
 		experimental: { viteModuleRunner: false },
 		include: [],
-		// The forks pool cannot start under Bun with Vitest 5.
+		// Matches the CLI runner, which cannot use forks: Vitest 5's forks pool needs the workspace's
+		// patch to start under Bun, and a published package does not carry it.
 		pool: 'threads',
 		reporters: ['verbose'],
 		watch: false,

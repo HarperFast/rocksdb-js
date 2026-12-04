@@ -1,5 +1,10 @@
 import { seedRandom } from './data.ts';
-import { type BenchmarkContext, findBenchmark, WORKER_DATA_KEY } from './registry.ts';
+import {
+	type BenchmarkContext,
+	findBenchmark,
+	type RegisteredBenchmark,
+	WORKER_DATA_KEY,
+} from './registry.ts';
 import { pathToFileURL } from 'node:url';
 import { parentPort, workerData } from 'node:worker_threads';
 
@@ -19,43 +24,58 @@ function reply(error?: unknown): void {
 	);
 }
 
+let entry: RegisteredBenchmark | undefined;
 let ctx: BenchmarkContext | undefined;
+
+/** Closes this worker's handle even when setup or teardown failed; siblings share the path. */
+async function close(): Promise<unknown> {
+	if (!entry || !ctx) {
+		return undefined;
+	}
+	try {
+		await entry.store.close(ctx.db);
+	} catch (error) {
+		return error;
+	}
+}
+
 try {
 	// The suite registers its benchmarks in collect mode, so this finds the same definition the
 	// Vitest thread is measuring.
 	await import(pathToFileURL(suiteFile).href);
-	const { definition, store } = findBenchmark(id);
+	entry = findBenchmark(id);
 	seedRandom(`${id}#${workerId}`);
-	ctx = { db: await store.open(path, definition.dbOptions) };
-	await definition.setup?.(ctx);
-
-	port.on('message', async (message: 'bench' | 'teardown') => {
-		if (message === 'bench') {
-			try {
-				await definition.bench(ctx!);
-				reply();
-			} catch (error) {
-				reply(error);
-			}
-			return;
-		}
-		try {
-			await definition.teardown?.(ctx!);
-		} catch (error) {
-			reply(error);
-			process.exit(1);
-		}
-		try {
-			await store.close(ctx!.db);
-		} catch (error) {
-			reply(error);
-			process.exit(1);
-		}
-		reply();
-		port.close();
-	});
-	reply();
+	ctx = { db: await entry.store.open(path, entry.definition.dbOptions) };
+	await entry.definition.setup?.(ctx);
 } catch (error) {
+	await close();
 	reply(error);
 	process.exit(1);
 }
+
+const { definition } = entry!;
+port.on('message', async (message: 'bench' | 'teardown') => {
+	if (message === 'bench') {
+		try {
+			await definition.bench(ctx!);
+			reply();
+		} catch (error) {
+			reply(error);
+		}
+		return;
+	}
+	let failure: unknown;
+	try {
+		await definition.teardown?.(ctx!);
+	} catch (error) {
+		failure = error;
+	}
+	failure ??= await close();
+	if (failure !== undefined) {
+		reply(failure);
+		process.exit(1);
+	}
+	reply();
+	port.close();
+});
+reply();

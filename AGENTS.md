@@ -26,7 +26,8 @@ GitHub Copilot, and other AI coding assistants when working with code in this re
 - `pnpm test:native` - Build and run C++ GoogleTest unit tests (no Node runtime in test binary)
 - `pnpm bench` - Run the benchmarks against the repo's built `dist` (Vitest 5, `vitest.bench.config.ts`):
   the published suites in `benchmark/cli/suites` plus the LMDB comparisons in `benchmark/local`.
-  `BENCHMARK_MODE=essential` runs the essential subset. `pnpm bench:bun` does the same under Bun
+  `BENCHMARK_MODE=essential` runs the essential subset; `ROCKSDB_ONLY=1` skips `benchmark/local`
+  and `LMDB_ONLY=1` runs only it. `pnpm bench:bun` does the same under Bun
 - `pnpm build:bench-cli` - Build `@harperfast/rocksdb-js-bench` (`benchmark/cli`), the published CLI
   that benchmarks published releases and submits the results; see `benchmark/cli/README.md` and
   `benchmark/cli/DESIGN.md`. Its `test:e2e` script packs it and benchmarks two real releases

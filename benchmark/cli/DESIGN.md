@@ -25,17 +25,33 @@ feature the release lacks. The CLI passes the resolved list to the harness in
 ## The workload hash covers what a benchmark executes
 
 `workloadHash` (`src/workload.ts`) covers the built suite file and every module it reaches through
-relative imports, plus the worker entry, which is loaded by URL. Trend lines connect only equal
-hashes. Two consequences:
+relative imports, plus the two modules started by path rather than imported: the runner, which
+holds the Vitest options, and the worker entry. It also covers the Vitest and Tinybench versions
+the manifest was built with, and `benchmarkRelease` (`src/commands/run.ts`) refuses a run whose
+resolved versions differ, since an installed CLI resolves Tinybench through a range. Trend lines
+connect only equal hashes. Two consequences:
 
 - Anything a benchmark's behavior depends on must be reachable that way, and its test data must
   come from the harness's seeded `random()` (seeded from the id), not `Math.random()` in setup.
 - The harness must not import CLI modules such as `features.ts`: every change to them would change
   every hash and restart every series.
 
+## Nothing outside the result's identity reaches the measurement
+
+The benchmark process gets an allowlisted environment (`runnerEnv` in `src/config.ts`), not the
+user's: rocksdb-js reads tuning and test switches from `ROCKSDB_JS_*` variables and Node.js reads
+`NODE_OPTIONS`, and an inherited one would change what is measured while the result claims the
+release's defaults. For the same reason `acquireRunLock` (`src/lock.ts`) allows one run per
+machine: two would measure each other, and share the release cache.
+
 ## A failed worker fails the benchmark
 
 `BenchmarkWorker` in `src/harness/run.ts` rejects the phase in flight when a worker posts an error,
-emits `error`, or exits. Resolving instead would count a dead worker's iteration as measured, and a
-run with a failure is never written as a result (`benchmarkRelease` in `src/commands/run.ts`).
-`test/harness-workers.test.ts` covers each phase.
+emits `error`, or exits, and `runWorkers` fails when any worker exits nonzero after acknowledging
+teardown. Resolving instead would count a dead worker's iteration as measured, and a run with a
+failure is never written as a result (`benchmarkRelease` in `src/commands/run.ts`).
+
+Tinybench decides whether a task is async by calling it once without awaiting the result, which
+would leave that call running into the warmup (overlapping transactions failed with `ERR_BUSY`).
+`runSingle` makes that probe call itself, awaits it, and passes Tinybench an explicit `async`.
+`test/harness-workers.test.ts` covers each worker phase and `test/harness-single.test.ts` the probe.

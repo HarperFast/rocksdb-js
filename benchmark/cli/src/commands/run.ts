@@ -1,22 +1,26 @@
 import { submitResult, whoami } from '../api.ts';
-import { childEnv, type Paths, resolveCredentials } from '../config.ts';
+import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
 import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
 import type { BenchmarkMode } from '../harness/registry.ts';
 import {
+	assertStableVersion,
 	fetchPackument,
 	hasPrebuild,
 	type InstalledRelease,
 	installRelease,
+	type Packument,
 	PACKAGE_NAME,
+	releaseVersions,
 } from '../install.ts';
+import { acquireRunLock } from '../lock.ts';
 import { detectMachine, type Machine } from '../machine.ts';
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
 import { pendingVersions } from './status.ts';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -71,6 +75,16 @@ function runtimeCommand(runtime: 'node' | 'bun', runner: string): [string, strin
 	return [process.versions.bun ? 'node' : process.execPath, ['--expose-gc', runner]];
 }
 
+/** Why results measured on this machine right now must not be submitted, if they must not. */
+export function powerRefusal(machine: Pick<Machine, 'power'>): string | undefined {
+	if (machine.power.onAC === false) {
+		return 'on battery power';
+	}
+	if (machine.power.lowPowerMode) {
+		return 'in low-power mode';
+	}
+}
+
 /** Runs the suite against one installed release in a child process and builds its result document. */
 export async function benchmarkRelease(
 	installed: InstalledRelease,
@@ -86,21 +100,23 @@ export async function benchmarkRelease(
 	mkdirSync(dataDir, { recursive: true });
 	const runner = fileURLToPath(new URL('../runner.mjs', import.meta.url));
 	const [command, args] = runtimeCommand(options.runtime, runner);
+	const { env } = runnerEnv();
 	const startedAt = new Date();
-	const outcome = await runChild(
-		command,
-		args,
-		{
-			...childEnv(),
-			BENCHMARK_MODE: options.mode,
-			ROCKSDB_JS_BENCH_DATA_DIR: dataDir,
-			ROCKSDB_JS_BENCH_FEATURES: features.join(','),
-			ROCKSDB_JS_BENCH_RAW_OUT: rawOut,
-			ROCKSDB_JS_BENCH_TARGET: installed.modulePath,
-		},
-		options.timeoutMinutes * 60_000
-	);
+	let succeeded = false;
 	try {
+		const outcome = await runChild(
+			command,
+			args,
+			{
+				...env,
+				BENCHMARK_MODE: options.mode,
+				ROCKSDB_JS_BENCH_DATA_DIR: dataDir,
+				ROCKSDB_JS_BENCH_FEATURES: features.join(','),
+				ROCKSDB_JS_BENCH_RAW_OUT: rawOut,
+				ROCKSDB_JS_BENCH_TARGET: installed.modulePath,
+			},
+			options.timeoutMinutes * 60_000
+		);
 		if (outcome.timedOut) {
 			throw new Error(`Timed out after ${options.timeoutMinutes} minutes`);
 		}
@@ -115,12 +131,19 @@ export async function benchmarkRelease(
 		if (raw.versions.rocksdbJs !== installed.version) {
 			throw new Error(`Loaded rocksdb-js ${raw.versions.rocksdbJs}, expected ${installed.version}`);
 		}
+		const { vitest, tinybench } = raw.measurement;
+		if (vitest !== manifest.vitest || tinybench !== manifest.tinybench) {
+			throw new Error(
+				`Measured with Vitest ${vitest} and Tinybench ${tinybench}, but the workload hashes are for Vitest ${manifest.vitest} and Tinybench ${manifest.tinybench}; reinstall the CLI`
+			);
+		}
 		// assembleResults names the failed benchmarks, which is more useful than the exit code.
 		const results = assembleResults(manifest, options.mode, features, raw.results);
 		if (outcome.code !== 0) {
 			throw new Error(`The benchmark process exited with code ${outcome.code}`);
 		}
-		const document: ResultDocument = {
+		succeeded = true;
+		return {
 			schemaVersion: 1,
 			rocksdbJs: {
 				version: installed.version,
@@ -136,11 +159,33 @@ export async function benchmarkRelease(
 			startedAt: startedAt.toISOString(),
 			durationMs: Date.now() - startedAt.getTime(),
 		};
-		rmSync(dataDir, { recursive: true, force: true });
-		return document;
 	} finally {
 		rmSync(rawOut, { force: true });
+		if (succeeded) {
+			rmSync(dataDir, { recursive: true, force: true });
+		} else if (existsSync(dataDir)) {
+			console.warn(`Kept the benchmark databases for inspection: ${dataDir}`);
+		}
 	}
+}
+
+/** The releases a run selects; exactly one of `--version`, `--versions` and `--missing` is allowed. */
+export function selectVersions(
+	options: Pick<RunOptions, 'version' | 'versions'>,
+	packument: Packument
+): string[] {
+	if (options.version !== undefined) {
+		assertStableVersion(options.version);
+		if (!packument.versions[options.version]) {
+			throw new Error(`${PACKAGE_NAME}@${options.version} is not published`);
+		}
+		return [options.version];
+	}
+	const range = options.versions!;
+	if (!semver.validRange(range)) {
+		throw new Error(`Not a valid semver range: ${JSON.stringify(range)}`);
+	}
+	return releaseVersions(packument).filter((version) => semver.satisfies(version, range));
 }
 
 export async function runCommand(
@@ -148,16 +193,29 @@ export async function runCommand(
 	manifest: Manifest,
 	paths: Paths
 ): Promise<number> {
+	const selectors = [
+		options.version !== undefined,
+		options.versions !== undefined,
+		options.missing,
+	];
+	if (selectors.filter(Boolean).length !== 1) {
+		console.error('Specify exactly one of --version <v>, --versions <range>, or --missing.');
+		return 1;
+	}
+	const releaseLock = acquireRunLock(paths.cacheDir);
+	try {
+		return await runReleases(options, manifest, paths);
+	} finally {
+		releaseLock();
+	}
+}
+
+async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths): Promise<number> {
 	mkdirSync(paths.dataDir, { recursive: true });
-	const machine = detectMachine(paths.dataDir, paths.configDir);
-	if (machine.power.onAC === false || machine.power.lowPowerMode) {
-		console.warn('Warning: running on battery or in low-power mode; results will be noisy.');
-		if (options.submit && !options.force) {
-			console.error(
-				'Refusing to submit results measured on battery power; pass --force to override.'
-			);
-			return 1;
-		}
+	let machine = detectMachine(paths.dataDir, paths.configDir);
+	const dropped = runnerEnv().dropped;
+	if (dropped.length > 0) {
+		console.warn(`Not passing these to the benchmark process: ${dropped.join(', ')}`);
 	}
 	const credentials = options.submit || options.missing ? resolveCredentials(paths) : undefined;
 	if (options.submit) {
@@ -169,19 +227,9 @@ export async function runCommand(
 	}
 
 	const packument = await fetchPackument(PACKAGE_NAME);
-	let versions: string[];
-	if (options.missing) {
-		versions = await pendingVersions(credentials!, manifest, packument, machine, options);
-	} else if (options.version) {
-		versions = [options.version];
-	} else if (options.versions) {
-		versions = Object.keys(packument.versions)
-			.filter((version) => semver.satisfies(version, options.versions!))
-			.sort(semver.compare);
-	} else {
-		console.error('Specify --version <v>, --versions <range>, or --missing.');
-		return 1;
-	}
+	const versions = options.missing
+		? await pendingVersions(credentials!, manifest, packument, machine, options)
+		: selectVersions(options, packument);
 	if (versions.length === 0) {
 		console.log('No releases to benchmark.');
 		return 0;
@@ -198,6 +246,19 @@ export async function runCommand(
 		if (!hasPrebuild(packument, version, machine)) {
 			console.log(`${version}: skipped, no prebuild for ${machine.os}/${machine.arch}`);
 			continue;
+		}
+		// Power can change during a long range, so it is sampled for every release.
+		machine = detectMachine(paths.dataDir, paths.configDir);
+		const refusal = powerRefusal(machine);
+		if (refusal) {
+			console.warn(`Warning: running ${refusal}; results will be noisy.`);
+			if (options.submit && !options.force) {
+				console.error(
+					`${version}: not run; refusing to submit results measured ${refusal} (pass --force).`
+				);
+				failures++;
+				continue;
+			}
 		}
 		try {
 			console.log(`\n=== ${PACKAGE_NAME}@${version} (${options.mode}, ${options.runtime}) ===`);

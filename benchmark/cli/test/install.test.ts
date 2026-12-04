@@ -4,12 +4,23 @@ import {
 	assertStableVersion,
 	hasPrebuild,
 	installRelease,
+	IntegrityError,
 	NoPrebuildError,
 	type Packument,
 	prebuildName,
 	releaseVersions,
+	removeStaleStaging,
 } from '../src/install.ts';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -91,8 +102,37 @@ describe('installRelease', () => {
 	});
 
 	afterEach(() => {
-		rmSync(dir, { recursive: true, force: true });
+		if (dir) {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
+
+	/** Stands in for `npm install`: lays down the package and the lockfile npm would write. */
+	function fakeNpm(rootIntegrity: string) {
+		const calls: string[][] = [];
+		const npm = (args: string[], cwd: string) => {
+			calls.push(args);
+			const packageDir = join(cwd, 'node_modules', '@harperfast', 'rocksdb-js');
+			mkdirSync(join(packageDir, 'dist'), { recursive: true });
+			writeFileSync(
+				join(packageDir, 'package.json'),
+				JSON.stringify({ exports: { '.': { import: { default: './dist/index.mjs' } } } })
+			);
+			writeFileSync(join(packageDir, 'dist', 'index.mjs'), '');
+			mkdirSync(join(cwd, 'node_modules', prebuild), { recursive: true });
+			writeFileSync(join(cwd, 'node_modules', prebuild, 'rocksdb-js.node'), '');
+			writeFileSync(
+				join(cwd, 'node_modules', '.package-lock.json'),
+				JSON.stringify({
+					packages: {
+						'node_modules/@harperfast/rocksdb-js': { integrity: rootIntegrity },
+						[`node_modules/${prebuild}`]: { integrity: 'sha512-prebuild' },
+					},
+				})
+			);
+		};
+		return { npm, calls };
+	}
 
 	function seedCache(integrity: string): string {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
@@ -104,6 +144,17 @@ describe('installRelease', () => {
 			JSON.stringify({ exports: { '.': { import: { default: './dist/index.mjs' } } } })
 		);
 		writeFileSync(join(packageDir, 'dist', 'index.mjs'), '');
+		mkdirSync(join(releaseDir, 'node_modules', prebuild), { recursive: true });
+		writeFileSync(join(releaseDir, 'node_modules', prebuild, 'rocksdb-js.node'), '');
+		writeFileSync(
+			join(releaseDir, 'node_modules', '.package-lock.json'),
+			JSON.stringify({
+				packages: {
+					'node_modules/@harperfast/rocksdb-js': { integrity },
+					[`node_modules/${prebuild}`]: { integrity: 'sha512-prebuild' },
+				},
+			})
+		);
 		writeFileSync(
 			join(releaseDir, 'install.json'),
 			JSON.stringify({
@@ -140,5 +191,73 @@ describe('installRelease', () => {
 		await expect(installRelease('../../etc', paths, darwin, { packument })).rejects.toThrow(
 			/stable/
 		);
+	});
+
+	it('replaces an interrupted install instead of reusing it', async () => {
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		const releaseDir = join(paths.versionsDir, version);
+		mkdirSync(join(releaseDir, 'node_modules'), { recursive: true });
+		writeFileSync(join(releaseDir, 'partial'), '');
+		const { npm, calls } = fakeNpm('sha512-root');
+		const installed = await installRelease(version, paths, darwin, {
+			packument,
+			fetch: prebuildFetch,
+			npm,
+		});
+		expect(calls).toHaveLength(1);
+		expect(calls[0]).toContain('--ignore-scripts');
+		expect(existsSync(join(releaseDir, 'partial'))).toBe(false);
+		expect(JSON.parse(readFileSync(join(releaseDir, 'install.json'), 'utf8'))).toMatchObject({
+			integrity: 'sha512-root',
+		});
+		expect(installed.modulePath).toBe(
+			join(releaseDir, 'node_modules', '@harperfast', 'rocksdb-js', 'dist', 'index.mjs')
+		);
+		expect(readdirSync(paths.versionsDir)).toEqual([version]);
+	});
+
+	it('publishes nothing when the installed integrity differs from the registry', async () => {
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		const { npm } = fakeNpm('sha512-tampered');
+		await expect(
+			installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm })
+		).rejects.toBeInstanceOf(IntegrityError);
+		expect(readdirSync(paths.versionsDir)).toEqual([]);
+	});
+
+	it('removes staging directories older than an install can run', () => {
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		const stale = join(paths.versionsDir, '.staging-2.14.0-old');
+		const fresh = join(paths.versionsDir, '.staging-2.14.0-new');
+		mkdirSync(stale, { recursive: true });
+		mkdirSync(fresh, { recursive: true });
+		const hourAgo = new Date(Date.now() - 60 * 60_000);
+		utimesSync(stale, hourAgo, hourAgo);
+		removeStaleStaging(paths.versionsDir);
+		expect(readdirSync(paths.versionsDir)).toEqual(['.staging-2.14.0-new']);
+	});
+
+	it('reinstalls a cached release whose native binary is missing', async () => {
+		seedCache('sha512-root');
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		rmSync(join(paths.versionsDir, version, 'node_modules', prebuild, 'rocksdb-js.node'));
+		const { npm, calls } = fakeNpm('sha512-root');
+		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
+		expect(calls).toHaveLength(1);
+		expect(
+			existsSync(join(paths.versionsDir, version, 'node_modules', prebuild, 'rocksdb-js.node'))
+		).toBe(true);
+	});
+
+	it('reinstalls a cached release whose lockfile disagrees with its record', async () => {
+		seedCache('sha512-root');
+		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
+		writeFileSync(
+			join(paths.versionsDir, version, 'node_modules', '.package-lock.json'),
+			JSON.stringify({ packages: {} })
+		);
+		const { npm, calls } = fakeNpm('sha512-root');
+		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
+		expect(calls).toHaveLength(1);
 	});
 });

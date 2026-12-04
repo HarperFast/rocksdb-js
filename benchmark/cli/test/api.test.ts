@@ -105,4 +105,17 @@ describe('request', () => {
 		).rejects.toThrow(/different server/);
 		expect(calls).toHaveLength(0);
 	});
+
+	it('never replays a POST through a redirect that changes the method', async () => {
+		const { fetch, calls } = fakeFetch([redirect('/elsewhere', 302)]);
+		await expect(submitResult(credentials, {} as ResultDocument, fetch)).rejects.toThrow(
+			/Unfollowable/
+		);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('reports a malformed redirect location as an ApiError', async () => {
+		const { fetch } = fakeFetch([redirect('http://[bad')]);
+		await expect(whoami(credentials, fetch)).rejects.toBeInstanceOf(ApiError);
+	});
 });

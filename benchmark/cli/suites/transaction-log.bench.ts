@@ -1,4 +1,10 @@
-import { benchmark, type BenchmarkContext, concurrent, describe } from '../src/harness/index.ts';
+import {
+	benchmark,
+	type BenchmarkContext,
+	concurrent,
+	describe,
+	random,
+} from '../src/harness/index.ts';
 import { setImmediate as rest } from 'node:timers/promises';
 
 describe('Transaction log', () => {
@@ -172,7 +178,7 @@ describe('Transaction log', () => {
 				ctx.duration = Date.now() - ctx.start;
 			},
 			async bench({ log, start, duration }) {
-				for (let _entry of log.query({ start: start + Math.random() * duration })) {
+				for (let _entry of log.query({ start: start + random() * duration })) {
 					break; // read just one
 				}
 			},

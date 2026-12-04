@@ -4,12 +4,13 @@ import { ABORT } from 'lmdb';
 
 describe('transaction', () => {
 	const SMALL_DATASET = 100;
-	const smallDataset = generateTestData(SMALL_DATASET, 20, 100);
+	// Generated per benchmark, after the harness seeds it from the benchmark id.
+	const smallDataset = () => generateTestData(SMALL_DATASET, 20, 100);
 
 	describe('optimistic', () => {
 		describe('simple put operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -26,7 +27,7 @@ describe('transaction', () => {
 
 		describe('batch operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -43,7 +44,7 @@ describe('transaction', () => {
 
 		describe('read-write operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -62,7 +63,7 @@ describe('transaction', () => {
 
 		describe('concurrent non-conflicting operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -81,7 +82,7 @@ describe('transaction', () => {
 
 		describe('rollback operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -99,7 +100,7 @@ describe('transaction', () => {
 
 		describe('lmdb - large transaction vs many small', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({
@@ -137,7 +138,7 @@ describe('transaction', () => {
 
 		describe('transaction with only reads (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 				for (const item of ctx.data) {
 					ctx.db.putSync(item.key, item.value);
 				}
@@ -162,7 +163,7 @@ describe('transaction', () => {
 	describe('pessimistic', () => {
 		describe('simple put operations (100 records)', () => {
 			function setup(ctx) {
-				ctx.data = smallDataset;
+				ctx.data = smallDataset();
 			}
 
 			benchmark({

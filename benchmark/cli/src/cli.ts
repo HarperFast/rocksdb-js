@@ -23,7 +23,7 @@ Commands:
               --force             submit even when on battery power
               --out <dir>         where result files go (default: current directory)
               --timeout <min>     per-release deadline in minutes (default: 120)
-  submit <file>  Submit a saved result file
+  submit <file>  Submit a saved result file (--force: even if measured on battery)
   status    Submitted, missing and stale releases for this machine
               --user <login>      someone else's runs (no token needed)
               --all-profiles      every machine profile, not just this one
@@ -98,7 +98,7 @@ async function main(argv: string[]): Promise<number> {
 			if (!rest[0]) {
 				throw new Error('submit needs a result file');
 			}
-			return submitCommand(rest[0], paths);
+			return submitCommand(rest[0], paths, values.force);
 		case 'status':
 			return statusCommand(
 				{ user: values.user, allProfiles: values['all-profiles'], runtime, mode },

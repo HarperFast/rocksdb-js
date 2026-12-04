@@ -1,4 +1,4 @@
-import { type BenchmarkContext, concurrent, describe } from '../cli/src/harness/index.ts';
+import { type BenchmarkContext, concurrent, describe, random } from '../cli/src/harness/index.ts';
 import { lmdbBenchmark as benchmark, type LMDBDatabase } from './lmdb.ts';
 
 describe('Transaction log', () => {
@@ -54,7 +54,7 @@ describe('Transaction log', () => {
 				ctx.duration = ENTRY_COUNT;
 			},
 			async bench({ db, start, duration }) {
-				for (let _entry of db.getRange({ start: start + Math.random() * duration })) {
+				for (let _entry of db.getRange({ start: start + random() * duration })) {
 					break; // read just one
 				}
 			},

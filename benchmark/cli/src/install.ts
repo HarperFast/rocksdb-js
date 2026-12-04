@@ -5,9 +5,11 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
@@ -106,14 +108,37 @@ function moduleEntry(packageDir: string): string {
 	return join(packageDir, relative);
 }
 
+/** The integrity npm recorded for each package it installed into `dir`. */
+function lockIntegrities(dir: string): Record<string, string | undefined> {
+	const packages = readJson(join(dir, 'node_modules', '.package-lock.json')).packages ?? {};
+	return Object.fromEntries(
+		Object.entries(packages).map(([path, entry]) => [path, (entry as any)?.integrity])
+	);
+}
+
+function hasNativeBinary(packageDir: string): boolean {
+	return readdirSync(packageDir, { recursive: true }).some((name) =>
+		String(name).endsWith('.node')
+	);
+}
+
+/**
+ * A cached install is reused only when its record, npm's lockfile entries and the files on disk all
+ * still match the registry: the record alone would not notice an edited or half-deleted cache.
+ */
 function isValidInstall(dir: string, expected: Omit<InstalledRelease, 'modulePath'>): boolean {
 	try {
 		const record = readJson(join(dir, 'install.json'));
+		const locked = lockIntegrities(dir);
+		const prebuild = expected.prebuild.name;
 		return (
 			record.version === expected.version &&
 			record.integrity === expected.integrity &&
 			record.prebuild?.integrity === expected.prebuild.integrity &&
-			existsSync(moduleEntry(join(dir, 'node_modules', PACKAGE_NAME)))
+			locked[`node_modules/${PACKAGE_NAME}`] === expected.integrity &&
+			locked[`node_modules/${prebuild}`] === expected.prebuild.integrity &&
+			existsSync(moduleEntry(join(dir, 'node_modules', PACKAGE_NAME))) &&
+			hasNativeBinary(join(dir, 'node_modules', prebuild))
 		);
 	} catch {
 		return false;
@@ -140,6 +165,29 @@ function runNpm(args: string[], cwd: string): void {
 }
 
 /**
+ * Removes staging directories a crashed or killed install left behind. One younger than the install
+ * timeout may belong to an install still running in another process, so it is kept.
+ */
+export function removeStaleStaging(versionsDir: string, now: number = Date.now()): void {
+	let entries: string[];
+	try {
+		entries = readdirSync(versionsDir);
+	} catch {
+		return;
+	}
+	for (const name of entries.filter((entry) => entry.startsWith('.staging-'))) {
+		const path = join(versionsDir, name);
+		try {
+			if (now - statSync(path).mtimeMs > INSTALL_TIMEOUT_MS) {
+				rmSync(path, { recursive: true, force: true });
+			}
+		} catch {
+			// Removed by another process meanwhile.
+		}
+	}
+}
+
+/**
  * Installs a published release into the version cache. The install runs with scripts disabled in a
  * private staging directory; the root package and its platform prebuild are checked against the
  * registry's integrity before the directory is renamed into place, so an interrupted or tampered
@@ -149,7 +197,12 @@ export async function installRelease(
 	version: string,
 	paths: Paths,
 	machine: Pick<Machine, 'os' | 'arch' | 'libc'>,
-	options: { packument?: Packument; fetch?: typeof fetch } = {}
+	options: {
+		packument?: Packument;
+		fetch?: typeof fetch;
+		/** Runs npm in a directory; replaced in tests. */
+		npm?: (args: string[], cwd: string) => void;
+	} = {}
 ): Promise<InstalledRelease> {
 	assertStableVersion(version);
 	const packument = options.packument ?? (await fetchPackument(PACKAGE_NAME, options.fetch));
@@ -186,13 +239,14 @@ export async function installRelease(
 	rmSync(dir, { recursive: true, force: true });
 
 	mkdirSync(paths.versionsDir, { recursive: true });
+	removeStaleStaging(paths.versionsDir);
 	const staging = mkdtempSync(join(paths.versionsDir, `.staging-${version}-`));
 	try {
 		writeFileSync(
 			join(staging, 'package.json'),
 			JSON.stringify({ name: 'rocksdb-js-bench-release', private: true })
 		);
-		runNpm(
+		(options.npm ?? runNpm)(
 			[
 				'install',
 				`${PACKAGE_NAME}@${version}`,
@@ -204,12 +258,12 @@ export async function installRelease(
 			],
 			staging
 		);
-		const lock = readJson(join(staging, 'node_modules', '.package-lock.json')).packages ?? {};
-		const rootIntegrity = lock[`node_modules/${PACKAGE_NAME}`]?.integrity;
+		const locked = lockIntegrities(staging);
+		const rootIntegrity = locked[`node_modules/${PACKAGE_NAME}`];
 		if (rootIntegrity !== expected.integrity) {
 			throw new IntegrityError(PACKAGE_NAME, expected.integrity, rootIntegrity);
 		}
-		const installedPrebuild = lock[`node_modules/${prebuild}`]?.integrity;
+		const installedPrebuild = locked[`node_modules/${prebuild}`];
 		if (installedPrebuild !== prebuildIntegrity) {
 			throw new IntegrityError(prebuild, prebuildIntegrity, installedPrebuild);
 		}
