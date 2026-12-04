@@ -201,21 +201,23 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 				await txn.put('k', 'conflict');
 			});
 			competed();
-			await retrying;
+			try {
+				await Promise.race([retrying, transaction]);
 
-			// the retried batch is logged after the competitor's and pins the head at its position
-			expect(readLastCommitted(log)).toEqual(['competitor']);
-			const pinnedHead = log.getStats().lastCommittedPosition;
-			await db.transaction(async (txn) => {
-				log.addEntry(Buffer.from('later'), txn.id);
-				await txn.put('other', 'value');
-			});
-			const pinnedStats = log.getStats();
-			expect(pinnedStats.lastCommittedPosition).toEqual(pinnedHead);
-			expect(readLastCommitted(log, pinnedStats)).toEqual(['competitor']);
-
-			release();
-			await transaction;
+				// the retried batch is logged after the competitor's and pins the head at its position
+				expect(readLastCommitted(log)).toEqual(['competitor']);
+				const pinnedHead = log.getStats().lastCommittedPosition;
+				await db.transaction(async (txn) => {
+					log.addEntry(Buffer.from('later'), txn.id);
+					await txn.put('other', 'value');
+				});
+				const pinnedStats = log.getStats();
+				expect(pinnedStats.lastCommittedPosition).toEqual(pinnedHead);
+				expect(readLastCommitted(log, pinnedStats)).toEqual(['competitor']);
+			} finally {
+				release();
+				await transaction;
+			}
 			expect(readLastCommitted(log)).toEqual(['later']);
 			expect(forwardRead(log).map((transaction) => transaction.texts)).toEqual([
 				['first'],
@@ -262,7 +264,7 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 			expect(iterator.position.offset).toBeLessThan(stats.lastCommittedPosition!.offset);
 		}));
 
-	it('is undefined after a reopen until the next commit', () =>
+	it('is undefined after a reopen until a transaction is logged again', () =>
 		dbRunner(({ db }) => {
 			let log = db.useLog('foo');
 			add(db, log, 'a');

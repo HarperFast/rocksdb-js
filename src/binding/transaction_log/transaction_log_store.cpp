@@ -922,7 +922,7 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		// under-reports totalSizeBytes for those until something opens them.
 		uint32_t fileSize = logFile->size.load(std::memory_order_relaxed);
 		out.totalSizeBytes += fileSize;
-		if (seq == lastCommittedBatchSequence) {
+		if (lastCommittedBatchSequence != 0 && seq == lastCommittedBatchSequence) {
 			out.lastCommittedTransaction = this->lastCommittedBatch;
 		}
 		if (seq == this->currentSequenceNumber) {
