@@ -1,4 +1,5 @@
 import { constants, RocksDatabase, type RocksDatabaseOptions } from '../src/index.ts';
+import { NativeDatabase } from '../src/load-binding.ts';
 import { normalizeCompactionFilter } from '../src/store.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
 import { rmSync } from 'node:fs';
@@ -16,6 +17,7 @@ type RecordFields = {
 	expiresAt?: number;
 	tag?: number;
 	bodySize?: number;
+	bodyByte?: number;
 };
 
 /** A value with the header the filter reads: version, metadata word, then an optional expiry. */
@@ -25,6 +27,7 @@ function record({
 	expiresAt,
 	tag = HEADER_TAG,
 	bodySize = 4,
+	bodyByte = 0xab,
 }: RecordFields = {}): Buffer {
 	const hasExpiry = expiresAt !== undefined;
 	const header = Buffer.alloc(hasExpiry ? 20 : 12);
@@ -36,13 +39,19 @@ function record({
 	if (hasExpiry) {
 		header.writeDoubleBE(expiresAt, 12);
 	}
-	return Buffer.concat([header, Buffer.alloc(bodySize, 0xab)]);
+	return Buffer.concat([header, Buffer.alloc(bodySize, bodyByte)]);
 }
 
 const expired = (fields: RecordFields = {}) => record({ expiresAt: Date.now() - DAY, ...fields });
 const live = (fields: RecordFields = {}) => record({ expiresAt: Date.now() + DAY, ...fields });
 const tombstone = (ageMs: number, fields: RecordFields = {}) =>
-	record({ version: Date.now() - ageMs, flags: RECORD_TOMBSTONE_FLAG, bodySize: 1, ...fields });
+	record({
+		version: Date.now() - ageMs,
+		flags: RECORD_TOMBSTONE_FLAG,
+		bodySize: 1,
+		bodyByte: 0xc0,
+		...fields,
+	});
 
 const raw = { encoding: false } as const;
 const bothRules = {
@@ -98,6 +107,7 @@ describe('Compaction filter', () => {
 					expiredTombstoneInRetention: tombstone(DAY / 2, { expiresAt: now - DAY }),
 					excludedExpired: expired({ flags: INVALIDATED }),
 					excludedTombstone: tombstone(2 * DAY, { flags: RECORD_TOMBSTONE_FLAG | INVALIDATED }),
+					tombstoneWithBody: tombstone(2 * DAY, { bodySize: 4, bodyByte: 0xab }),
 					otherTag: expired({ tag: 0x0d }),
 					noHeader: Buffer.from('plain value with no header at all'),
 					tooShort: expired().subarray(0, 11),
@@ -118,7 +128,7 @@ describe('Compaction filter', () => {
 
 	it('filters through compactSync() and through a later compaction of the bottommost level', () =>
 		dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db }) => {
-			const soon = Date.now() + 1500;
+			const soon = Date.now() + 3000;
 			await putAll(db, {
 				expired: expired(),
 				expiresSoon: record({ expiresAt: soon }),
@@ -192,10 +202,10 @@ describe('Compaction filter', () => {
 				dbRunner(
 					{ dbOptions: [{ ...raw, pessimistic, compactionFilter: bothRules }] },
 					async ({ db }) => {
-						const expiresAt = Date.now() + 1500;
+						const expiresAt = Date.now() + 3000;
 						await putAll(db, {
 							expiresDuringSnapshot: record({ expiresAt }),
-							tombstoneAgesOutDuringSnapshot: tombstone(DAY - 1500),
+							tombstoneAgesOutDuringSnapshot: tombstone(DAY - 3000),
 							expiredBeforeSnapshot: expired(),
 							live: live(),
 						});
@@ -311,6 +321,48 @@ describe('Compaction filter', () => {
 					table.close();
 				}
 			}));
+
+		it('does not hand the rules to a column family opened with use()', () =>
+			dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db }) => {
+				const inherited = db.use('inherited');
+				const explicit = db.use('explicit', { compactionFilter: { expiration: {} } });
+				try {
+					for (const view of [inherited, explicit]) {
+						await putAll(view, { expired: expired(), tombstone: tombstone(2 * DAY) });
+						await view.compact({ bottommost: true });
+					}
+					expect(present(inherited, ['expired', 'tombstone'])).toEqual(['expired', 'tombstone']);
+					expect(present(explicit, ['expired', 'tombstone'])).toEqual(['tombstone']);
+				} finally {
+					inherited.close();
+					explicit.close();
+				}
+			}));
+
+		it('rejects a mask the native layer would otherwise wrap', () => {
+			const path = generateDBPath();
+			const rules = {
+				expiration: true,
+				expirationGraceMs: 0,
+				expirationExcludeFlags: 0,
+				tombstone: false,
+				tombstoneRetentionMs: 0,
+				tombstoneExcludeFlags: 0,
+				readBlobValues: false,
+			};
+			try {
+				for (const mask of [2 ** 32 + 1, 1.5, -1, NaN]) {
+					const native = new NativeDatabase();
+					expect(
+						() =>
+							native.open(path, { compactionFilter: { ...rules, expirationExcludeFlags: mask } }),
+						String(mask)
+					).toThrow(RangeError);
+				}
+			} finally {
+				rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+			}
+		});
 
 		it('reopens with or without the option, and forgets the rules once closed', async () => {
 			const path = generateDBPath();
