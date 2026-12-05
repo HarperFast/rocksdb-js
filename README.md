@@ -2908,8 +2908,9 @@ if (last) {
 ```
 
 - It is `undefined` until `lastCommittedPosition` passes a transaction a query returns that was
-  logged since the log was opened (so on an empty log, and again after a restart or a close and
-  reopen), and once retention removes the segment it starts in. A caller that needs it then
+  logged since the process opened the log (so on an empty log, and again after a restart or once
+  every handle on the database has closed and it is reopened), and once retention removes the
+  segment it starts in. A caller that needs it then
   reads the log forwards. It can stay `undefined`, or behind, while an earlier
   transaction is still committing: it follows `lastCommittedPosition`, not the newest commit.
 - Without `transactionLogAbortMarkers`, a logged transaction that then fails to commit stays in
