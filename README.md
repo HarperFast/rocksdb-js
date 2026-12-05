@@ -2729,8 +2729,9 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
     `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
     segment.
-    - **The position must be one this log returned**: an iterator's `position` or
-      `getStats().lastCommittedPosition`. `query()` does not check that the offset is an entry
+    - **The position must be one this log returned**: an iterator's `position`, or
+      `lastCommittedPosition` or `lastCommittedTransaction` from `getStats()`. `query()` does not
+      check that the offset is an entry
       boundary, and any other value gives undefined results. An entry header (13 bytes: timestamp,
       length, flags) has no checksum or magic number, so an offset inside an entry is read as a
       header: a zero or `NaN` timestamp there reads as the end of the log and the iterator reports
@@ -2886,6 +2887,36 @@ stats.totals.transactionsWritten; // lifetime count of transactions written
 > at the full configured `transactionLogMaxSize` on POSIX, so it does not reflect resident memory.
 > `memory.overlayBytes` (POSIX only) is the file-backed portion and is the closer proxy for real
 > consumption.
+
+`lastCommittedTransaction` is `{ sequence, offset, timestamp }`: where the last transaction a
+query returns before `lastCommittedPosition` starts, and its timestamp. It names that transaction
+without reading the log forwards to find it:
+
+```typescript
+const { lastCommittedTransaction: last, lastCommittedPosition: head } = log.getStats();
+if (last) {
+	for (const entry of log.query({ startPosition: last })) {
+		if (entry.endTxn) break; // a transaction that commits after the snapshot follows it
+	}
+}
+```
+
+- It is `undefined` until `lastCommittedPosition` passes a transaction a query returns that was
+  logged since the process opened the log (so on an empty log, and again after a restart or once
+  every handle on the database has closed and it is reopened), and once retention removes the
+  segment it starts in. A caller that needs it then
+  reads the log forwards. It can stay `undefined`, or behind, while an earlier
+  transaction is still committing: it follows `lastCommittedPosition`, not the newest commit.
+- Without `transactionLogAbortMarkers`, a logged transaction that then fails to commit stays in
+  the log and a query returns it, so it can be the one reported.
+- It and `lastCommittedPosition` are from one snapshot. After its last entry (`endTxn`), the
+  iterator's `position` is `lastCommittedPosition`, with two exceptions: after a rotation the
+  head is the start of the next segment while the iterator is at the end of the transaction's
+  segment, and transactions marked aborted (`transactionLogAbortMarkers`) can lie between, which
+  a query does not return.
+- It is shared by every handle and thread of the process that uses the log. It does not keep
+  the segment from being purged, and is subject to the same crash-durability limits as any
+  position (see `startPosition`).
 
 The `purge.retainedUnflushedFiles` gauge is useful for diagnosing why logs are not being cleaned
 up: a file can be older than the retention period but still retained because its transactions have

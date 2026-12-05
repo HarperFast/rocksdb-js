@@ -181,7 +181,8 @@ export type TransactionLogQueryOptions = {
 	until?: TransactionLogIterator;
 	/**
 	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
-	 * an iterator's `position` or `getStats().lastCommittedPosition`. Cannot be combined with
+	 * an iterator's `position`, or `lastCommittedPosition` or `lastCommittedTransaction` from
+	 * `getStats()`. Cannot be combined with
 	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
 	 * position this log returned: the offset is not checked to be an entry boundary, and any other
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
@@ -253,6 +254,14 @@ export type TransactionLogStats = {
 	nextLogPosition: TransactionLogPosition;
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
+	/**
+	 * Where the last transaction a query returns before `lastCommittedPosition` starts, and its
+	 * timestamp. Absent until `lastCommittedPosition` passes one logged since the process opened the log, and
+	 * once retention removes its segment. It follows `lastCommittedPosition`, so it stays behind while an earlier
+	 * transaction is still committing. Without `transactionLogAbortMarkers` it can name a logged
+	 * transaction that failed to commit, since a query returns that one too.
+	 */
+	lastCommittedTransaction?: TransactionLogPosition & { timestamp: number };
 	purge: {
 		oldestFileAgeMs: number;
 		purgeableFiles: number;
