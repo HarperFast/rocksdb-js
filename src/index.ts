@@ -53,6 +53,7 @@ export {
 	type ValidateTransactionLogStoreOptions,
 } from './validate-transaction-log.ts';
 export {
+	type CompactionFilterOptions,
 	type CompressionAlgorithm,
 	type CompressionInfo,
 	type CompressionOption,

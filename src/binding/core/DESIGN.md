@@ -115,3 +115,55 @@ agree across every handle on a column family once any of them participates.
   could seed a slot (`populateVersion()`) that its own writes left stale.
 
 `test/verification-table.test.ts` (`participation is per column family`) covers both.
+
+## Record compaction filter
+
+`record_compaction_filter.{h,cpp}` removes expired records and old deletion records during
+compaction. The user-facing contract is `docs/compaction-filter.md`; these are the constraints the
+code cannot state.
+
+- **The discriminators are fixed.** `RECORD_EXPIRATION_FLAG` and `RECORD_TOMBSTONE_FLAG` are
+  constants, and a caller configures only durations and keep-more exclude masks
+  (`RecordCompactionRules`). A caller-chosen bit could select live values and read their body bytes
+  as an expiry. `recordIsRemovable()` is the whole decision and keeps anything it cannot classify.
+- **The cutoff is bounded by the oldest snapshot.** RocksDB calls a filter on the newest version of
+  a key with no sequence number and ignores snapshots, so no filter can tell which snapshots see a
+  value, and none can exclude a snapshot taken after its compaction started.
+  `resolveCompactionCutoffMs()` uses `min(now, oldest snapshot time)`, with the clock read before
+  the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was registered after
+  `now`, though RocksDB sampled its recorded time before registering it.
+  A removed value had therefore already expired when every snapshot that can read the output was
+  taken, provided the wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is
+  0 both for "no snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
+  `rocksdb.num-snapshots` at 0; otherwise the compaction runs unfiltered.
+- **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
+  compaction threads that `finishClose()` waits for, so a `DBDescriptor` reference there would skip
+  a last-handle purge (AGENTS invariant 6, the listener case). The root DB outlives its own
+  compaction threads. The pointer is published after `DB::Open` returns; a compaction that starts
+  earlier, or before a column family's rules are set, gets no filter.
+- **One factory per database, installed at `DB::Open`.** `compaction_filter_factory` is immutable
+  and RocksDB opens every existing family in the first open, so the factory goes into the base
+  column-family options when that open carries `compactionFilter`, and rules are kept in it per
+  column-family id. A non-null factory makes `Compaction::IsTrivialMove` refuse trivial moves in
+  manual compactions, which is why it is not installed unconditionally. It also changes two
+  defaults that `DBDescriptor` turns back off: `periodic_compaction_seconds` becomes 30 days for
+  every family (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level
+  (`compactRange` passes `kSkip` unless it is a caller's own compaction of a family with rules).
+- **Rules are published as `DBRegistry::OpenDB`'s last step**, past its last throw, so a failed
+  native open never changes what a compaction removes. `reserveRules()` allocates before the handle
+  attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
+  because `retireColumnFamily` forgets a dropped family's rules under the same mutex. Rules that
+  remove something can change only while no handle has the column family open; a compaction copies
+  its rules when it starts.
+- **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
+  slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
+  `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed
+  something. A filter is given no job id, so the removal is attributed through the thread: RocksDB
+  runs a subcompaction's filter calls between `OnSubcompactionBegin` and `OnSubcompactionCompleted`
+  on one thread (`CompactionJob::ProcessLocalKeyValueCompaction`), and the completed callback
+  carries the job id that `OnCompactionCompleted` later reports. Re-check that on a RocksDB upgrade.
+  RocksDB skips the callbacks during shutdown, when the database's slots stop matching anyway (a
+  reopen has a new `vtEpoch`).
+
+`test/native/record_compaction_filter_test.cc` covers the decision and the cutoff;
+`test/compaction-filter.test.ts` covers the open rules and real compactions under a snapshot.

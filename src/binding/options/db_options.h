@@ -5,6 +5,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include "core/record_compaction_filter.h"
 #include "rocksdb/compression_type.h"
 #include "rocksdb/statistics.h"
 
@@ -146,6 +147,11 @@ struct DBOptions final {
 	// explicit `compression`, and only on the open that actually creates the
 	// database handle (later opens reuse it).
 	bool compressionForAllColumnFamilies = false;
+	// Present when the caller passed `compactionFilter`. The open that creates
+	// the database installs the filter factory on every column family only when
+	// this is present, because a factory cannot be added to an open family; the
+	// rules themselves apply to the column family named by `name`.
+	std::optional<RecordCompactionRules> compactionFilter;
 };
 
 } // namespace rocksdb_js

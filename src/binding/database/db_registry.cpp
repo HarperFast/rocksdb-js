@@ -988,6 +988,14 @@ void DBRegistry::OpenDB(
 				retiringCondition->wait_for(lock, std::chrono::milliseconds(20));
 				continue;
 			}
+			if (options.compactionFilter && !entry.descriptor->compactionFilterFactory && !entry.descriptor->readOnly &&
+				entry.descriptor->secondaryPath.empty()) {
+				throw rocksdb_js::DBException(
+					"ERR_COMPACTION_FILTER_UNAVAILABLE",
+					"Database \"" + path + "\" is already open without a compaction filter; the open that first opens " +
+						"a database must pass compactionFilter (an empty object is enough) before any column family can use one"
+				);
+			}
 			bool columnExists = false;
 			for (auto& it : entry.descriptor->columns) {
 				columns[it.first] = it.second;
@@ -1147,6 +1155,38 @@ void DBRegistry::OpenDB(
 	}
 	const bool participates = options.verificationTable || (!optsOut && columnDescriptor->verificationTable);
 
+	// Rules are fixed while a handle has the column family open: a second
+	// explicit request has to match, so two handles cannot disagree about what
+	// a compaction may remove. Every attached handle is in one of the two counts.
+	const std::shared_ptr<RecordCompactionFilterFactory>& compactionFilterFactory = entry.descriptor->compactionFilterFactory;
+	bool publishCompactionRules = false;
+	if (options.compactionFilter && compactionFilterFactory) {
+		const RecordCompactionRules liveRules =
+			compactionFilterFactory->getRules(columnDescriptor->column->GetID()).value_or(RecordCompactionRules());
+		const bool rulesDiffer = liveRules != *options.compactionFilter;
+		const bool columnInUse =
+			columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
+		// Rules that remove nothing are the same as none, so a handle that set
+		// them does not stop a later one from turning removal on.
+		if (rulesDiffer && columnInUse && !liveRules.empty()) {
+			throw rocksdb_js::DBException(
+				"ERR_COMPACTION_FILTER_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
+					"open it with the same rules or leave the option unset"
+			);
+		}
+		if (rulesDiffer) {
+			// retireColumnFamily() forgets a dropped family's rules under this
+			// mutex, so a reservation made here is for a family still registered.
+			std::lock_guard<std::mutex> columnsLock(entry.descriptor->columnsMutex);
+			auto registered = entry.descriptor->columns.find(columnDescriptor->name);
+			if (registered != entry.descriptor->columns.end() && registered->second == columnDescriptor) {
+				compactionFilterFactory->reserveRules(columnDescriptor->column->GetID());
+				publishCompactionRules = true;
+			}
+		}
+	}
+
 	const uint64_t verificationTableDbId = entry.descriptor->vtEpoch;
 	const uint32_t verificationTableColumnFamilyId = columnDescriptor->column->GetID();
 
@@ -1174,6 +1214,9 @@ void DBRegistry::OpenDB(
 	handle->verificationTableDbId = verificationTableDbId;
 	handle->verificationTableColumnFamilyId = verificationTableColumnFamilyId;
 	handle->disableWAL = options.disableWAL;
+	if (publishCompactionRules) {
+		compactionFilterFactory->setRules(verificationTableColumnFamilyId, *options.compactionFilter);
+	}
 
 	DEBUG_LOG("%p DBRegistry::OpenDB Attached DBHandle %p for \"%s\" (ref count = %ld)\n",
 		instance, handle.get(), path.c_str(), entry.descriptor.use_count());
