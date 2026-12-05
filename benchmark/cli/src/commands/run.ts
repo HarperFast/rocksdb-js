@@ -1,5 +1,5 @@
 import { submitResult, whoami } from '../api.ts';
-import { childMayBeRunning, runChild, stopActiveChild } from '../child.ts';
+import { childMayBeRunning, refuseNewChildren, runChild, stopActiveChild } from '../child.ts';
 import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
 import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
@@ -215,6 +215,7 @@ export async function runCommand(
 		}
 		stopping = true;
 		interrupted = true;
+		refuseNewChildren();
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
 			if (stopped && !childMayBeRunning()) {
 				releaseLock();
@@ -315,6 +316,9 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 			let installed: InstalledRelease | undefined;
 			try {
 				installed = await installRelease(version, paths, machine, { packument });
+				if (interrupted) {
+					break;
+				}
 				document = await benchmarkRelease(installed, manifest, machine, paths, options);
 			} finally {
 				clearInterval(sampler);

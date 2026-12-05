@@ -18,6 +18,7 @@ interface Active {
 
 let active: Active | undefined;
 let orphaned = false;
+let stopRequested = false;
 
 /**
  * True once a kill could not be confirmed to reach a child's whole tree. Nothing that child may still
@@ -65,24 +66,32 @@ function killTree(child: ChildProcess, timeoutMs: number): boolean {
 
 /**
  * After the leader exits, any process left in its group (a wrapper's real npm, say) is killed and
- * waited for, so ownership never ends while one is still running.
+ * waited for, so ownership never ends while one is still running. Returns false if one outlives it.
  */
-async function reapGroup(pid: number | undefined): Promise<void> {
+async function reapGroup(pid: number | undefined): Promise<boolean> {
 	if (process.platform === 'win32' || pid === undefined || !groupAlive(pid)) {
-		return;
+		return true;
 	}
 	const deadline = Date.now() + KILL_TIMEOUT_MS;
 	while (groupAlive(pid)) {
 		if (Date.now() >= deadline) {
 			orphaned = true;
-			return;
+			return false;
 		}
 		try {
 			process.kill(-pid, 'SIGKILL');
 		} catch {}
 		await delay(GROUP_POLL_MS);
 	}
+	return true;
 }
+
+/** Makes every later `runChild` reject: a shutdown must not race a child starting behind it. */
+export function refuseNewChildren(): void {
+	stopRequested = true;
+}
+
+const unconfirmed = () => new Error('A child process could not be confirmed stopped');
 
 /**
  * Spawns a child the run waits on, killing it at `timeoutMs`. Only one runs at a time, so a signal
@@ -95,16 +104,26 @@ export function runChild(
 	options: SpawnOptions,
 	timeoutMs: number
 ): Promise<ChildOutcome> {
+	if (stopRequested) {
+		return Promise.reject(new Error('Stopping; not starting another process'));
+	}
 	const child = spawn(command, args, {
 		...options,
 		detached: process.platform !== 'win32',
 	});
 	let timedOut = false;
-	const timer = setTimeout(() => {
-		timedOut = true;
-		killTree(child, KILL_TIMEOUT_MS);
-	}, timeoutMs);
+	let timer: NodeJS.Timeout | undefined;
+	let giveUp: NodeJS.Timeout | undefined;
 	const outcome = new Promise<ChildOutcome>((resolveOutcome, reject) => {
+		timer = setTimeout(() => {
+			timedOut = true;
+			killTree(child, KILL_TIMEOUT_MS);
+			// A child SIGKILL cannot end (uninterruptible I/O) may never exit.
+			giveUp = setTimeout(() => {
+				orphaned = true;
+				reject(unconfirmed());
+			}, KILL_TIMEOUT_MS);
+		}, timeoutMs);
 		// A failed kill also emits `error`; only a failed spawn means there is no child to wait for.
 		child.on('error', (error) => {
 			if (child.pid === undefined) {
@@ -112,7 +131,10 @@ export function runChild(
 			}
 		});
 		child.on('exit', (code, signal) => {
-			void reapGroup(child.pid).then(() => resolveOutcome({ code, signal, timedOut }));
+			clearTimeout(giveUp);
+			void reapGroup(child.pid).then((reaped) =>
+				reaped ? resolveOutcome({ code, signal, timedOut }) : reject(unconfirmed())
+			);
 		});
 	});
 	const entry: Active = {
@@ -125,6 +147,7 @@ export function runChild(
 	active = entry;
 	void entry.done.then(() => {
 		clearTimeout(timer);
+		clearTimeout(giveUp);
 		if (active === entry) {
 			active = undefined;
 		}
