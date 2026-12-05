@@ -42,6 +42,7 @@ const manifest: Manifest = {
 			mode: 'essential',
 			kind: 'single',
 			requires: [],
+			skippable: false,
 			workloadHash: 'h-get',
 		},
 		{
@@ -50,6 +51,7 @@ const manifest: Manifest = {
 			mode: 'full',
 			kind: 'single',
 			requires: [],
+			skippable: false,
 			workloadHash: 'h-put',
 		},
 	],

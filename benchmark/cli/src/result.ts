@@ -103,7 +103,8 @@ function pickStatistics(id: string, raw: Record<string, number> | undefined): St
 /**
  * Builds the result list for `mode` from the manifest, so every expected benchmark is accounted
  * for. A benchmark whose required feature the release lacks is skipped without having run; every
- * other one must have passed or been skipped with a reason. Anything else fails the whole run.
+ * other one must have passed, or been skipped with a reason by a `skipIf` the manifest declares.
+ * Anything else fails the whole run.
  */
 export function assembleResults(
 	manifest: Manifest,
@@ -146,7 +147,7 @@ export function assembleResults(
 				throughput: pickStatistics(id, result.throughput),
 			};
 		}
-		if (result?.state === 'skipped' && result.note) {
+		if (result?.state === 'skipped' && result.note && benchmark.skippable) {
 			return { id, workloadHash, status: 'skipped', reason: result.note };
 		}
 		const detail = result?.errors?.join('; ') || (result ? result.state : 'did not run');

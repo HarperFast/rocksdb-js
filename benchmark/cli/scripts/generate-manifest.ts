@@ -36,7 +36,7 @@ for (const file of readdirSync(suitesDir)
 		throw new Error(`${file} registered no benchmarks`);
 	}
 	const files = filesHash(dist, moduleClosure([join(suitesDir, file), ...ENTRY_POINTS]));
-	for (const { id, kind, mode, requires } of added) {
+	for (const { id, kind, mode, requires, definition } of added) {
 		const unknown = unknownFeatures(requires);
 		if (unknown.length > 0) {
 			throw new Error(`${id} requires unknown feature(s): ${unknown.join(', ')}`);
@@ -47,6 +47,7 @@ for (const file of readdirSync(suitesDir)
 			mode,
 			kind,
 			requires,
+			skippable: typeof definition.skipIf === 'function',
 			workloadHash: workloadHash({ id, mode, filesHash: files, vitest, tinybench }),
 		});
 	}

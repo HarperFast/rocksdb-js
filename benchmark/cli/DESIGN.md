@@ -9,7 +9,9 @@ document must list every manifest id for its mode (`assembleResults` in `src/res
 registers its benchmarks synchronously from static data and touches the library only inside a
 callback: an id that depends on the loaded release (a loop over `supportedCompression`, for
 example) would differ between releases and fail every run that did not match the build machine.
-A release that cannot run a benchmark skips it, through `requires` or `skipIf`.
+A release that cannot run a benchmark skips it, through `requires` or `skipIf`. The manifest marks
+which benchmarks declare a `skipIf` (`skippable`), and only those may report another skip reason,
+so a skip is never a way to leave a benchmark out of a complete run.
 
 A mode-filtered benchmark is still registered, as a skipped test (`defineBenchmark` in
 `src/harness/index.ts`): Vitest fails a describe left with no tests.

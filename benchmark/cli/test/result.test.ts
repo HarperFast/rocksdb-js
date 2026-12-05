@@ -38,6 +38,7 @@ const manifest: Manifest = {
 			mode: 'essential',
 			kind: 'single',
 			requires: [],
+			skippable: false,
 			workloadHash: 'h1',
 		},
 		{
@@ -46,6 +47,7 @@ const manifest: Manifest = {
 			mode: 'essential',
 			kind: 'single',
 			requires: ['getMany'],
+			skippable: false,
 			workloadHash: 'h2',
 		},
 		{
@@ -54,6 +56,7 @@ const manifest: Manifest = {
 			mode: 'full',
 			kind: 'single',
 			requires: [],
+			skippable: true,
 			workloadHash: 'h3',
 		},
 	],
@@ -116,6 +119,17 @@ describe('assembleResults', () => {
 				'essential',
 				['getMany'],
 				[passed('a > get'), { id: 'a > many', state: 'skipped' }]
+			)
+		).toThrow(/a > many/);
+	});
+
+	it('fails the run when a benchmark without a declared skipIf skipped', () => {
+		expect(() =>
+			assembleResults(
+				manifest,
+				'essential',
+				['getMany'],
+				[passed('a > get'), { id: 'a > many', state: 'skipped', note: 'unsupported-by-build' }]
 			)
 		).toThrow(/a > many/);
 	});

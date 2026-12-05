@@ -7,6 +7,8 @@ export interface ManifestBenchmark {
 	mode: BenchmarkMode;
 	kind: 'single' | 'worker';
 	requires: string[];
+	/** Declares a `skipIf`: the only benchmarks a run may skip for a reason other than a missing feature. */
+	skippable: boolean;
 	/**
 	 * SHA-256 over the benchmark id and mode, the built suite file plus every module it imports
 	 * (harness and data generators included), and the exact Vitest and Tinybench versions. Equal
