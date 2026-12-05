@@ -243,6 +243,16 @@ inline std::atomic<int>& flushDropLatchState() {
 	return state;
 }
 
+inline std::atomic<int>& dropBeforeNativeDelayMsFlag() {
+	static std::atomic<int> delayMs{ 0 };
+	return delayMs;
+}
+
+inline std::atomic<bool>& dropBeforeNativeDelayActive() {
+	static std::atomic<bool> active{ false };
+	return active;
+}
+
 // One-shot close failure injected after finishClose() has cancelled background
 // work, so a retry has to complete without flushing again.
 inline std::atomic<bool>& closeFailureAfterCancelFlag() {
@@ -445,6 +455,9 @@ inline void initializeTestSeams() {
 		);
 		flushDropLatchMsFlag().store(
 			testDelayMs("ROCKSDB_JS_FLUSH_DROP_LATCH_MS"), std::memory_order_relaxed
+		);
+		dropBeforeNativeDelayMsFlag().store(
+			testDelayMs("ROCKSDB_JS_DROP_BEFORE_NATIVE_DELAY_MS"), std::memory_order_relaxed
 		);
 		openAttachDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_OPEN_ATTACH_DELAY_MS"), std::memory_order_relaxed

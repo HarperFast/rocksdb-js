@@ -2349,11 +2349,20 @@ rocksdb::Status DBDescriptor::reclaimColumnFamily(
 			*attempted = true;
 		}
 		const int forced = testForceDropFailureMode();
+		if (dropBeforeNativeDelayMsFlag().load(std::memory_order_relaxed) > 0) {
+			if (const int delayMs = dropBeforeNativeDelayMsFlag().exchange(0, std::memory_order_relaxed); delayMs > 0) {
+				dropBeforeNativeDelayActive().store(true, std::memory_order_release);
+				std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+				dropBeforeNativeDelayActive().store(false, std::memory_order_release);
+			}
+		}
 		if (forced == 1) {
 			status = rocksdb::Status::IOError("forced drop failure (test seam)");
 		} else {
-			column->lifetime.markDropAttempted();
 			status = this->db->DropColumnFamily(column->column.get());
+			if (status.ok() || isColumnFamilyAlreadyDropped(status)) {
+				column->lifetime.markDropConfirmed();
+			}
 			if (forced == 2 && status.ok()) {
 				status = rocksdb::Status::IOError("forced post-drop failure (test seam)");
 			}
@@ -3024,10 +3033,8 @@ void DBDescriptor::parkFlushForDropLatch(
 	flushDropLatchState().store(FlushDropLatchParked, std::memory_order_release);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
 	const auto anyPhysicallyDropped = [&]() {
-		std::lock_guard<std::mutex> lock(this->columnsMutex);
-		return std::any_of(pinnedColumns.begin(), pinnedColumns.end(), [this](const auto& column) {
-			return column->lifetime.isRetiredOrdered() &&
-				std::find(this->retiring.begin(), this->retiring.end(), column) == this->retiring.end();
+		return std::any_of(pinnedColumns.begin(), pinnedColumns.end(), [](const auto& column) {
+			return column->lifetime.isDropConfirmed();
 		});
 	};
 	while (!anyPhysicallyDropped()) {
@@ -3079,11 +3086,10 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 		}
 		// An atomic flush of explicit handles fails whole when one of them is
 		// dropped (with allow_write_stall=false, before any memtable is switched).
-		// RocksDB marks a family dropped only inside a DropColumnFamily call that
-		// reclaimColumnFamily published first, so a generation retired but still
-		// awaiting its commits stays in the flush.
+		// A started drop may still be live or fail before removal. Only a
+		// confirmed removal can be excluded; an unconfirmed error is surfaced.
 		const size_t attempted = pinnedColumns.size();
-		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isDropAttempted(); });
+		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isDropConfirmed(); });
 		if (pinnedColumns.size() == attempted) {
 			return status;
 		}

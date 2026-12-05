@@ -246,6 +246,13 @@ napi_value IsTransactionCloseAwaitedByShutdownForTesting(napi_env env, napi_call
 	return result;
 }
 
+napi_value IsDropBeforeNativeDelayedForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD();
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, dropBeforeNativeDelayActive().load(std::memory_order_acquire), &result));
+	return result;
+}
+
 napi_value IsFlushDropLatchParkedForTesting(napi_env env, napi_callback_info info) {
 	NAPI_METHOD();
 	napi_value result;
@@ -822,6 +829,10 @@ NAPI_MODULE_INIT() {
 	napi_value isTransactionCloseAwaitedByShutdownFn;
 	NAPI_STATUS_THROWS(::napi_create_function(env, "isTransactionCloseAwaitedByShutdownForTesting", NAPI_AUTO_LENGTH, IsTransactionCloseAwaitedByShutdownForTesting, nullptr, &isTransactionCloseAwaitedByShutdownFn));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isTransactionCloseAwaitedByShutdownForTesting", isTransactionCloseAwaitedByShutdownFn));
+
+	napi_value isDropBeforeNativeDelayedFn;
+	NAPI_STATUS_THROWS(::napi_create_function(env, "isDropBeforeNativeDelayedForTesting", NAPI_AUTO_LENGTH, IsDropBeforeNativeDelayedForTesting, nullptr, &isDropBeforeNativeDelayedFn));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, exports, "isDropBeforeNativeDelayedForTesting", isDropBeforeNativeDelayedFn));
 
 	napi_value isFlushDropLatchParkedFn;
 	NAPI_STATUS_THROWS(::napi_create_function(env, "isFlushDropLatchParkedForTesting", NAPI_AUTO_LENGTH, IsFlushDropLatchParkedForTesting, nullptr, &isFlushDropLatchParkedFn));

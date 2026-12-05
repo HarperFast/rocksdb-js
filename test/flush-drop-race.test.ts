@@ -31,9 +31,23 @@ async function runFixture(mode: string, extraEnv: Record<string, string> = {}): 
 }
 
 describe('Flush racing a column-family drop', () => {
+	for (const mode of ['attempted', 'failed-attempt']) {
+		it(
+			`flushes a still-live family whose physical drop has started (${mode})`,
+			() => runFixture(mode, { ROCKSDB_JS_DROP_BEFORE_NATIVE_DELAY_MS: '5000' }),
+			25_000
+		);
+	}
+
 	it(
 		'flushes the live families when a snapshotted family is dropped (async flush)',
 		() => runFixture('async'),
+		25_000
+	);
+
+	it(
+		'flushes live families when a drop reports failure after physical removal',
+		() => runFixture('post-drop-failure'),
 		25_000
 	);
 

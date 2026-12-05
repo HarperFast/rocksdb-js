@@ -1325,6 +1325,10 @@ export const isTransactionCloseAwaitedByShutdownForTesting: () => boolean =
 export const isFlushDropLatchParkedForTesting: () => boolean =
 	binding.isFlushDropLatchParkedForTesting;
 
+/** Reports whether a physical drop is paused before calling RocksDB. */
+export const isDropBeforeNativeDelayedForTesting: () => boolean =
+	binding.isDropBeforeNativeDelayedForTesting;
+
 /** Reports whether the parked flush was released by a physical drop of a snapshotted family. */
 export const isFlushDropLatchReleasedByDropForTesting: () => boolean =
 	binding.isFlushDropLatchReleasedByDropForTesting;

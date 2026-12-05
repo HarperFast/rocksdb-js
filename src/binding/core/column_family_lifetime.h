@@ -11,7 +11,7 @@ struct ColumnFamilyLifetime final {
 	std::atomic<bool> retired{ false };
 	std::atomic<uint32_t> admitted{ 0 };
 	std::atomic<bool> reclaimClaimed{ false };
-	std::atomic<bool> dropAttempted{ false };
+	std::atomic<bool> dropConfirmed{ false };
 
 	/**
 	 * Commit admission. On `false` the claim has already been undone; the
@@ -51,15 +51,15 @@ struct ColumnFamilyLifetime final {
 	}
 
 	/**
-	 * Published before every physical drop attempt and never cleared: a drop
-	 * that fails after RocksDB removed the family leaves it removed.
+	 * Published only after RocksDB confirms removal. Starting a drop does not
+	 * establish that the family can be excluded from a flush.
 	 */
-	void markDropAttempted() {
-		this->dropAttempted.store(true);
+	void markDropConfirmed() {
+		this->dropConfirmed.store(true);
 	}
 
-	bool isDropAttempted() const {
-		return this->dropAttempted.load();
+	bool isDropConfirmed() const {
+		return this->dropConfirmed.load();
 	}
 
 	/**

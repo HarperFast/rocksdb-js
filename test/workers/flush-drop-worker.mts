@@ -4,7 +4,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 
 if (!parentPort) throw new Error('Flush-drop worker requires a parent port');
 const port = parentPort;
-const doomed = RocksDatabase.open(workerData.path, { name: 'doomed' });
+const doomed = RocksDatabase.open(workerData.path, { name: workerData.name ?? 'doomed' });
 port.postMessage({ ready: true });
 
 // The parent's JS thread is parked in flushSync(), so this env waits for the latch itself.

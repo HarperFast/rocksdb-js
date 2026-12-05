@@ -405,6 +405,10 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   drop in that window (`test/fixtures/fork-flush-drop-race.mts`). One-shot, observed through the
   read-only `isFlushDropLatchParkedForTesting()` / `isFlushDropLatchReleasedByDropForTesting()`
   probes. Snapshotted in `initializeTestSeams()`
+- `ROCKSDB_JS_DROP_BEFORE_NATIVE_DELAY_MS` - Test-only one-shot delay before the first physical
+  drop calls RocksDB, observed through `isDropBeforeNativeDelayedForTesting()`. The flush/drop
+  fixture keeps that family live through a flush retry and checks its retained handle's memtable.
+  Snapshotted in `initializeTestSeams()`
 - `ROCKSDB_JS_CLOSE_FAILURE_AFTER_CANCEL` - Test-only: a one-shot close failure (a **flag**) injected
   right after `finishClose()` cancels background work, so the `shutdown()` retry must finish without
   flushing again. Snapshotted in `initializeTestSeams()`
@@ -1415,11 +1419,13 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
     with `ColumnFamilyDropped` when one of them is dropped (with `allow_write_stall=false`, before
     it switches any memtable). A claim would let a flush waiting out a stall hold back reclamation
     and a same-name recreate indefinitely, so `DBDescriptor::flush()` instead retries without the
-    generations whose physical drop has been attempted (`ColumnFamilyLifetime::isDropAttempted`,
-    published by `reclaimColumnFamily` before it calls `DropColumnFamily` and never cleared, since a
-    drop that fails past the MANIFEST still removed the family). A generation retired but still
-    waiting on an admitted commit stays in the flush. A `ColumnFamilyDropped` that no attempted drop
-    explains is surfaced.
+    generations whose physical removal RocksDB has confirmed (`ColumnFamilyLifetime::isDropConfirmed`,
+    published by `reclaimColumnFamily` after `DropColumnFamily` succeeds or reports already dropped).
+    Starting a drop is insufficient: it may still be live or fail before removal. A generation
+    awaiting an admitted commit or an unconfirmed drop stays in the flush. A `ColumnFamilyDropped`
+    with no confirmed removal is surfaced, including when a native drop has not returned yet or
+    fails after removal without confirming it. That error must not become a successful flush that
+    skips live data and advances the transaction-log recovery position past unflushed writes.
 
     A staging call reserves its touched-set entry before calling RocksDB so allocation can never
     leave an untracked write in the batch, but removes that new entry again when `Put`/`Delete`

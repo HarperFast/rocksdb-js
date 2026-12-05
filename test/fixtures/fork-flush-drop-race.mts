@@ -1,5 +1,7 @@
 import { RocksDatabase, Transaction } from '../../src/index.ts';
 import {
+	forceDropFailureForTesting,
+	isDropBeforeNativeDelayedForTesting,
 	isFlushDropLatchParkedForTesting,
 	isFlushDropLatchReleasedByDropForTesting,
 	isTransactionCommitExecuteDelayedForTesting,
@@ -18,7 +20,9 @@ const mode = process.argv[3];
 
 const live = RocksDatabase.open(path, { name: 'live' });
 const doomed = RocksDatabase.open(path, { name: 'doomed' });
-const held = mode === 'deferred' ? RocksDatabase.open(path, { name: 'held' }) : undefined;
+const held = ['deferred', 'attempted', 'failed-attempt'].includes(mode)
+	? RocksDatabase.open(path, { name: 'held' })
+	: undefined;
 const heldReader = held ? RocksDatabase.open(path, { name: 'held' }) : undefined;
 for (let i = 0; i < 100; i++) {
 	live.putSync(`key-${i}`, `value-${i}`);
@@ -51,6 +55,20 @@ if (mode === 'async') {
 	await waitFor(isFlushDropLatchParkedForTesting, 'the flush to park after its column snapshot');
 	doomed.dropSync();
 	await flushed;
+} else if (mode === 'post-drop-failure') {
+	const flushed = captureFlush();
+	await waitFor(isFlushDropLatchParkedForTesting, 'the flush to park after its column snapshot');
+	forceDropFailureForTesting(2);
+	try {
+		doomed.dropSync();
+		throw new Error('Expected a post-removal drop failure');
+	} catch (error) {
+		if (!(error instanceof Error) || !error.message.includes('forced post-drop failure'))
+			throw error;
+	} finally {
+		forceDropFailureForTesting(0);
+	}
+	await flushed;
 } else if (mode === 'deferred') {
 	const txn = new Transaction(held!.store);
 	txn.putSync('in-flight', 'value');
@@ -71,6 +89,43 @@ if (mode === 'async') {
 		throw new Error(`Flush skipped "held", still on disk, leaving ${heldEntries} entries`);
 	await committed;
 	await waitFor(() => live.getStat('columnFamily.pendingReclaims') === 0, 'the deferred drop');
+	heldReader!.close();
+} else if (mode === 'attempted' || mode === 'failed-attempt') {
+	const worker = new Worker(createWorkerBootstrapScript('./test/workers/flush-drop-worker.mts'), {
+		eval: true,
+		workerData: { path, name: 'held' },
+	});
+	const message = (): Promise<any> =>
+		new Promise((resolve, reject) => {
+			worker.once('message', resolve);
+			worker.once('error', reject);
+		});
+	const ready = await message();
+	if (!ready.ready) throw new Error(`Drop worker failed to initialize: ${JSON.stringify(ready)}`);
+	if (mode === 'failed-attempt') forceDropFailureForTesting(1);
+	const flushed = captureFlush();
+	await waitFor(isFlushDropLatchParkedForTesting, 'the flush to park after its column snapshot');
+	const dropped = message();
+	worker.postMessage({ drop: true });
+	await waitFor(isDropBeforeNativeDelayedForTesting, 'the physical drop to pause before RocksDB');
+	forceDropFailureForTesting(0);
+	doomed.dropSync();
+	await flushed;
+	const heldEntries = activeEntries(heldReader);
+	if (!isDropBeforeNativeDelayedForTesting())
+		throw new Error('The physical drop resumed before the flush was checked; raise its delay');
+	if (!flushError && heldEntries !== 0)
+		throw new Error(`Flush skipped "held" before its native drop, leaving ${heldEntries} entries`);
+	const result = await dropped;
+	if (mode === 'failed-attempt') {
+		if (!result.error?.includes('forced drop failure'))
+			throw new Error(`Expected a pre-removal drop failure: ${JSON.stringify(result)}`);
+		if (heldReader!.getSync('key-99') !== 'value-99')
+			throw new Error('The failed drop lost held data');
+	} else if (!result.dropped) {
+		throw new Error(`Drop worker failed: ${JSON.stringify(result)}`);
+	}
+	await worker.terminate();
 	heldReader!.close();
 } else if (mode === 'sync') {
 	const worker = new Worker(createWorkerBootstrapScript('./test/workers/flush-drop-worker.mts'), {

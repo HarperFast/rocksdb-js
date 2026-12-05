@@ -85,18 +85,19 @@ TEST(ColumnFamilyLifetime, ReclaimIsClaimedExactlyOnceUntilUnclaimed) {
 	EXPECT_TRUE(lifetime.claimReclaim());
 }
 
-TEST(ColumnFamilyLifetime, RetirementAloneIsNotADropAttemptAndAnAttemptOutlivesItsClaim) {
+TEST(ColumnFamilyLifetime, ReclaimClaimDoesNotConfirmRemovalAndConfirmationOutlivesItsClaim) {
 	ColumnFamilyLifetime lifetime;
 	bool reclaimNow = false;
 	ASSERT_TRUE(lifetime.admit(reclaimNow));
 	ASSERT_TRUE(lifetime.retire(reclaimNow));
-	EXPECT_FALSE(lifetime.isDropAttempted());
+	EXPECT_FALSE(lifetime.isDropConfirmed());
 
 	ASSERT_TRUE(lifetime.release());
 	ASSERT_TRUE(lifetime.claimReclaim());
-	lifetime.markDropAttempted();
+	EXPECT_FALSE(lifetime.isDropConfirmed());
+	lifetime.markDropConfirmed();
 	lifetime.unclaimReclaim();
-	EXPECT_TRUE(lifetime.isDropAttempted());
+	EXPECT_TRUE(lifetime.isDropConfirmed());
 }
 
 // Many committers racing one retirer: exactly one side ends up owning the
