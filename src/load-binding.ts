@@ -256,7 +256,7 @@ export type TransactionLogStats = {
 	lastCommittedPosition: TransactionLogPosition | null;
 	/**
 	 * Where the last transaction a query returns before `lastCommittedPosition` starts, and its
-	 * timestamp. Absent until `lastCommittedPosition` passes one logged since the log was opened, and
+	 * timestamp. Absent until `lastCommittedPosition` passes one logged since the process opened the log, and
 	 * once retention removes its segment. It follows `lastCommittedPosition`, so it stays behind while an earlier
 	 * transaction is still committing. Without `transactionLogAbortMarkers` it can name a logged
 	 * transaction that failed to commit, since a query returns that one too.

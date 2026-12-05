@@ -1912,11 +1912,18 @@ void TransactionLogStore::writeBatch(
 		if (batchStart.logSequenceNumber == 0) {
 			// Nothing of this batch is in the log, and the next append can be handed the same tail
 			// position as its key: give the key up, or this transaction's close would release that
-			// append's batch. The head stays where it is: nothing was added for it to pass, and after
-			// a reopen it can be below a kept unclosed prefix that only a commit may pass.
+			// append's batch. A head below the key stays where it is: nothing was added for it to
+			// pass, and after a reopen it can be below a kept unclosed prefix that only a commit may
+			// pass. A head at the key follows the tail, which a failed partial append rotated to the
+			// next segment; nothing else would move it on an idle log.
 			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+			const bool headAtKey = this->lastCommittedPosition->logSequenceNumber != 0 &&
+				!(*this->lastCommittedPosition < logPosition) && !(logPosition < *this->lastCommittedPosition);
 			this->positionErase(logPosition, /*readable=*/false);
 			this->positionInsert(this->nextLogPosition);
+			if (headAtKey) {
+				*this->lastCommittedPosition = this->fullyCommittedPosition();
+			}
 			if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
 				this->positionReleased.notify_all();
 			}
