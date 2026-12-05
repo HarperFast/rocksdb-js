@@ -33,7 +33,6 @@ export function loadManifest(url: URL = new URL('../manifest.json', import.meta.
 	return JSON.parse(readFileSync(url, 'utf8'));
 }
 
-/** The benchmarks a run in `mode` executes: `essential` is a subset of `full`. */
 export function benchmarksForMode(manifest: Manifest, mode: BenchmarkMode): ManifestBenchmark[] {
 	return manifest.benchmarks.filter(
 		(benchmark) => mode === 'full' || benchmark.mode === 'essential'

@@ -1,6 +1,6 @@
+import { runChild } from './child.ts';
 import { childEnv, type Paths } from './config.ts';
 import type { Machine } from './machine.ts';
-import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import semver from 'semver';
@@ -27,6 +27,11 @@ export interface InstalledRelease {
 	prebuild: { name: string; version: string; integrity: string };
 	/** Absolute path of the release's ESM entry point. */
 	modulePath: string;
+	/**
+	 * Every other package npm resolved, keyed by its path under `node_modules`. A release's own
+	 * dependencies float within its semver ranges, so this is what the run actually loaded.
+	 */
+	dependencies: Record<string, LockedPackage>;
 	/** The private install directory; remove it once nothing loads from it. */
 	dir: string;
 }
@@ -66,7 +71,6 @@ export async function fetchPackument(
 	return (await response.json()) as Packument;
 }
 
-/** Stable releases, oldest first. */
 export function releaseVersions(packument: Packument): string[] {
 	return Object.keys(packument.versions)
 		.filter((version) => /^\d+\.\d+\.\d+$/.test(version))
@@ -100,12 +104,32 @@ function moduleEntry(packageDir: string): string {
 	return join(packageDir, relative);
 }
 
-/** The integrity npm recorded for each package it installed into `dir`. */
-function lockIntegrities(dir: string): Record<string, string | undefined> {
-	const packages = readJson(join(dir, 'node_modules', '.package-lock.json')).packages ?? {};
-	return Object.fromEntries(
-		Object.entries(packages).map(([path, entry]) => [path, (entry as any)?.integrity])
-	);
+export interface LockedPackage {
+	version: string;
+	integrity: string;
+}
+
+/** What npm recorded for each package it installed into `dir`, keyed by its `node_modules/...` path. */
+function readLock(dir: string): Record<string, Partial<LockedPackage>> {
+	return readJson(join(dir, 'node_modules', '.package-lock.json')).packages ?? {};
+}
+
+function lockedDependencies(
+	locked: Record<string, Partial<LockedPackage>>,
+	exclude: readonly string[]
+): Record<string, LockedPackage> {
+	const dependencies: Record<string, LockedPackage> = {};
+	for (const [path, entry] of Object.entries(locked)) {
+		const name = path.replace(/^node_modules\//, '');
+		if (path === name || exclude.includes(name)) {
+			continue;
+		}
+		if (typeof entry.version !== 'string' || typeof entry.integrity !== 'string') {
+			throw new Error(`npm recorded no version or integrity for ${path}`);
+		}
+		dependencies[name] = { version: entry.version, integrity: entry.integrity };
+	}
+	return dependencies;
 }
 
 function hasNativeBinary(packageDir: string): boolean {
@@ -114,22 +138,23 @@ function hasNativeBinary(packageDir: string): boolean {
 	);
 }
 
-function runNpm(args: string[], cwd: string): void {
+/** Runs asynchronously so a signal handler can stop it (`stopActiveChild`). */
+async function runNpm(args: string[], cwd: string): Promise<void> {
 	const windows = process.platform === 'win32';
-	const result = spawnSync(windows ? 'npm.cmd' : 'npm', args, {
-		cwd,
-		encoding: 'utf8',
-		env: childEnv(),
-		shell: windows,
-		timeout: INSTALL_TIMEOUT_MS,
-	});
-	if (result.error) {
-		throw new Error(`Could not run npm: ${result.error.message}`);
-	}
-	if (result.status !== 0) {
-		throw new Error(
-			`npm ${args[0]} failed (exit ${result.status}): ${result.stderr.trim().slice(-2000)}`
+	let outcome;
+	try {
+		outcome = await runChild(
+			windows ? 'npm.cmd' : 'npm',
+			args,
+			{ cwd, env: childEnv(), shell: windows, stdio: ['ignore', 'ignore', 'pipe'] },
+			INSTALL_TIMEOUT_MS
 		);
+	} catch (error) {
+		throw new Error(`Could not run npm: ${(error as Error).message}`);
+	}
+	if (outcome.code !== 0) {
+		const status = outcome.timedOut ? 'timed out' : `exit ${outcome.code ?? outcome.signal}`;
+		throw new Error(`npm ${args[0]} failed (${status}): ${outcome.stderr.trim()}`);
 	}
 }
 
@@ -155,7 +180,7 @@ export async function installRelease(
 		packument?: Packument;
 		fetch?: typeof fetch;
 		/** Runs npm in a directory; replaced in tests. */
-		npm?: (args: string[], cwd: string) => void;
+		npm?: (args: string[], cwd: string) => void | Promise<void>;
 	} = {}
 ): Promise<InstalledRelease> {
 	assertStableVersion(version);
@@ -184,7 +209,7 @@ export async function installRelease(
 			join(dir, 'package.json'),
 			JSON.stringify({ name: 'rocksdb-js-bench-release', private: true })
 		);
-		(options.npm ?? runNpm)(
+		await (options.npm ?? runNpm)(
 			[
 				'install',
 				`${PACKAGE_NAME}@${version}`,
@@ -196,12 +221,12 @@ export async function installRelease(
 			],
 			dir
 		);
-		const locked = lockIntegrities(dir);
-		const rootIntegrity = locked[`node_modules/${PACKAGE_NAME}`];
+		const locked = readLock(dir);
+		const rootIntegrity = locked[`node_modules/${PACKAGE_NAME}`]?.integrity;
 		if (rootIntegrity !== release.dist.integrity) {
 			throw new IntegrityError(PACKAGE_NAME, release.dist.integrity, rootIntegrity);
 		}
-		const installedPrebuild = locked[`node_modules/${prebuild}`];
+		const installedPrebuild = locked[`node_modules/${prebuild}`]?.integrity;
 		if (installedPrebuild !== prebuildIntegrity) {
 			throw new IntegrityError(prebuild, prebuildIntegrity, installedPrebuild);
 		}
@@ -213,6 +238,7 @@ export async function installRelease(
 			integrity: release.dist.integrity,
 			prebuild: { name: prebuild, version: prebuildVersion, integrity: prebuildIntegrity },
 			modulePath: moduleEntry(join(dir, 'node_modules', PACKAGE_NAME)),
+			dependencies: lockedDependencies(locked, [PACKAGE_NAME, prebuild]),
 			dir,
 		};
 	} catch (error) {

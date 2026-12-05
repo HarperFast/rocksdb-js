@@ -30,7 +30,6 @@ export async function skipReason(entry: RegisteredBenchmark): Promise<string | u
 	}
 }
 
-/** Runs a benchmark on the Vitest thread against its own database, then always closes and removes it. */
 export async function runSingle(
 	ctx: VitestBenchContext,
 	entry: RegisteredBenchmark
@@ -41,6 +40,7 @@ export async function runSingle(
 	ctx.signal?.throwIfAborted();
 	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
 	try {
+		ctx.signal?.throwIfAborted();
 		await definition.setup?.(benchCtx);
 		ctx.signal?.throwIfAborted();
 		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
@@ -119,7 +119,6 @@ class BenchmarkWorker {
 		pending?.reject(this.#failure);
 	}
 
-	/** Waits for the reply to the phase in flight; `message` sends the next phase first. */
 	request(message?: 'bench' | 'teardown'): Promise<void> {
 		if (this.#gone || (message !== 'teardown' && (this.#failure || this.#stopping))) {
 			return Promise.reject(this.#failure ?? new Error('Benchmark worker is shutting down'));
@@ -174,6 +173,7 @@ export async function runWorkers(
 	ctx: VitestBenchContext,
 	entry: RegisteredBenchmark
 ): Promise<void> {
+	ctx.signal?.throwIfAborted();
 	const numWorkers = Math.max(entry.definition.numWorkers ?? 1, 1);
 	const timeoutMs = entry.definition.timeout ?? DEFAULT_TIMEOUT_MS;
 	const path = createDbPath();

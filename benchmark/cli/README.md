@@ -63,7 +63,9 @@ processes it starts. In-progress installs and benchmark data live under
 
 ## What a result contains
 
-The rocksdb-js version and the integrity of the package and its prebuilt binary; the features that
+The rocksdb-js version and the integrity of the package and its prebuilt binary; the version and
+integrity of every dependency npm resolved for it (a release's dependencies float within their
+semver ranges, so two runs of one release can load different dependency code); the features that
 release has; the CLI version and mode; the runtime; a hardware profile (CPU, cores, memory, OS, libc,
 filesystem and whether the disk is internal, plus power state); and Tinybench's latency and
 throughput statistics for every benchmark, or why it was skipped. The full shape is the JSON Schema

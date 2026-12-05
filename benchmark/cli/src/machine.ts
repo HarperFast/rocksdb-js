@@ -69,9 +69,7 @@ function detectLibc(): Machine['libc'] {
 		} finally {
 			closeSync(fd);
 		}
-	} catch {
-		// An unreadable executable: fall through to the default.
-	}
+	} catch {}
 	// glibc is the common case; a musl loader alone is no proof, since glibc hosts can install one.
 	return 'glibc';
 }

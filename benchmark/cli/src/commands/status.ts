@@ -63,7 +63,6 @@ function runMatches(
 	);
 }
 
-/** Compares every stable release with the submitted runs, newest release first. */
 export function computeStatus(
 	manifest: Manifest,
 	packument: Packument,

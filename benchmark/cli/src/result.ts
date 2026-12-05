@@ -61,6 +61,7 @@ export interface ResultDocument {
 		version: string;
 		integrity: string;
 		prebuild: { name: string; version: string; integrity: string };
+		dependencies: Record<string, { version: string; integrity: string }>;
 		rocksdb: string;
 		features: string[];
 	};
@@ -186,7 +187,7 @@ export const resultDocumentSchema: Record<string, unknown> = {
 		rocksdbJs: {
 			type: 'object',
 			additionalProperties: false,
-			required: ['version', 'integrity', 'prebuild', 'rocksdb', 'features'],
+			required: ['version', 'integrity', 'prebuild', 'dependencies', 'rocksdb', 'features'],
 			properties: {
 				version: stableVersion,
 				integrity,
@@ -198,6 +199,17 @@ export const resultDocumentSchema: Record<string, unknown> = {
 						name: { type: 'string', pattern: '^@harperfast/rocksdb-js-[a-z0-9-]+$' },
 						version: stableVersion,
 						integrity,
+					},
+				},
+				dependencies: {
+					type: 'object',
+					maxProperties: 256,
+					propertyNames: { maxLength: 256 },
+					additionalProperties: {
+						type: 'object',
+						additionalProperties: false,
+						required: ['version', 'integrity'],
+						properties: { version: { type: 'string', maxLength: 64 }, integrity },
 					},
 				},
 				rocksdb: { type: 'string', maxLength: 32 },

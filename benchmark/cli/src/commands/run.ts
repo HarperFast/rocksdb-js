@@ -1,4 +1,5 @@
 import { submitResult, whoami } from '../api.ts';
+import { runChild, stopActiveChild } from '../child.ts';
 import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
 import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
@@ -19,7 +20,6 @@ import { detectMachine, detectPower, type Machine, mergePower } from '../machine
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
 import { pendingVersions } from './status.ts';
-import { type ChildProcess, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -28,6 +28,7 @@ import { fileURLToPath } from 'node:url';
 import semver from 'semver';
 
 const POWER_SAMPLE_MS = 60_000;
+const CHILD_EXIT_WAIT_MS = 10_000;
 
 export interface RunOptions {
 	version?: string;
@@ -41,39 +42,13 @@ export interface RunOptions {
 	timeoutMinutes: number;
 }
 
-interface ChildOutcome {
-	code: number | null;
-	signal: NodeJS.Signals | null;
-	timedOut: boolean;
-}
-
-let activeChild: ChildProcess | undefined;
-
-function runChild(
-	command: string,
-	args: string[],
-	env: NodeJS.ProcessEnv,
-	timeoutMs: number
-): Promise<ChildOutcome> {
-	return new Promise((resolveOutcome, reject) => {
-		const child = spawn(command, args, { env, stdio: 'inherit' });
-		activeChild = child;
-		let timedOut = false;
-		const timer = setTimeout(() => {
-			timedOut = true;
-			child.kill('SIGKILL');
-		}, timeoutMs);
-		child.on('error', (error) => {
-			activeChild = undefined;
-			clearTimeout(timer);
-			reject(error);
-		});
-		child.on('exit', (code, signal) => {
-			activeChild = undefined;
-			clearTimeout(timer);
-			resolveOutcome({ code, signal, timedOut });
-		});
-	});
+/** A failed cleanup must not discard a finished result; the next run removes what is left. */
+function removeQuietly(path: string): void {
+	try {
+		rmSync(path, { recursive: true, force: true, maxRetries: 3 });
+	} catch (error) {
+		console.warn(`Could not remove ${path}: ${(error as Error).message}`);
+	}
 }
 
 function runtimeCommand(runtime: 'node' | 'bun', runner: string): [string, string[]] {
@@ -93,7 +68,6 @@ export function powerRefusal(machine: Pick<Machine, 'power'>): string | undefine
 	}
 }
 
-/** Runs the suite against one installed release in a child process and builds its result document. */
 async function benchmarkRelease(
 	installed: InstalledRelease,
 	manifest: Manifest,
@@ -117,12 +91,15 @@ async function benchmarkRelease(
 			command,
 			args,
 			{
-				...env,
-				BENCHMARK_MODE: options.mode,
-				ROCKSDB_JS_BENCH_DATA_DIR: dataDir,
-				ROCKSDB_JS_BENCH_FEATURES: features.join(','),
-				ROCKSDB_JS_BENCH_RAW_OUT: rawOut,
-				ROCKSDB_JS_BENCH_TARGET: installed.modulePath,
+				stdio: 'inherit',
+				env: {
+					...env,
+					BENCHMARK_MODE: options.mode,
+					ROCKSDB_JS_BENCH_DATA_DIR: dataDir,
+					ROCKSDB_JS_BENCH_FEATURES: features.join(','),
+					ROCKSDB_JS_BENCH_RAW_OUT: rawOut,
+					ROCKSDB_JS_BENCH_TARGET: installed.modulePath,
+				},
 			},
 			options.timeoutMinutes * 60_000
 		);
@@ -158,6 +135,7 @@ async function benchmarkRelease(
 				version: installed.version,
 				integrity: installed.integrity,
 				prebuild: installed.prebuild,
+				dependencies: installed.dependencies,
 				rocksdb: raw.versions.rocksdb ?? 'unknown',
 				features,
 			},
@@ -169,16 +147,15 @@ async function benchmarkRelease(
 			durationMs: Math.round(performance.now() - startedMs),
 		};
 	} finally {
-		rmSync(rawOut, { force: true });
+		removeQuietly(rawOut);
 		if (succeeded) {
-			rmSync(dataDir, { recursive: true, force: true });
+			removeQuietly(dataDir);
 		} else if (existsSync(dataDir)) {
 			console.warn(`Kept the benchmark databases for inspection: ${dataDir}`);
 		}
 	}
 }
 
-/** The releases `--version` or `--versions` selects. */
 export function selectVersions(
 	options: Pick<RunOptions, 'version' | 'versions'>,
 	packument: Packument
@@ -214,10 +191,16 @@ export async function runCommand(
 	}
 	const releaseLock = acquireRunLock(paths.cacheDir);
 	// A signal's default exit skips `finally`, which would leave the lock for the next run to refuse.
+	// The lock is released only once the child has exited: released earlier, a second run could start
+	// beside it and delete the install it still has loaded. A child that outlives the wait keeps the
+	// lock, which the next run then refuses with the path to delete.
 	const onSignal = (signal: NodeJS.Signals) => {
-		activeChild?.kill('SIGKILL');
-		releaseLock();
-		process.exit(signal === 'SIGINT' ? 130 : 143);
+		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
+			if (stopped) {
+				releaseLock();
+			}
+			process.exit(signal === 'SIGINT' ? 130 : 143);
+		});
 	};
 	process.once('SIGINT', onSignal);
 	process.once('SIGTERM', onSignal);
@@ -297,7 +280,7 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 				clearInterval(sampler);
 				// The benchmark process has exited by now, so nothing still loads from the install.
 				if (installed) {
-					rmSync(installed.dir, { recursive: true, force: true });
+					removeQuietly(installed.dir);
 				}
 			}
 			power = mergePower(power, detectPower());

@@ -20,7 +20,7 @@ export {
 	random,
 	randomString,
 } from './data.ts';
-export type { BenchmarkContext, BenchmarkDefinition, BenchmarkMode, Store } from './registry.ts';
+export type { BenchmarkContext, BenchmarkDefinition, Store } from './registry.ts';
 
 const TEST_TIMEOUT_MARGIN_MS = 30_000;
 
@@ -71,7 +71,6 @@ export function defineBenchmark(
 	);
 }
 
-/** A rocksdb-js benchmark measured on the Vitest thread against its own database. */
 export function benchmark(
 	definition: BenchmarkDefinition<RocksDatabase, RocksDatabaseOptions>
 ): void {

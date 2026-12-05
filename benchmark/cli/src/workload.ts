@@ -5,7 +5,6 @@ import { dirname, relative, resolve, sep } from 'node:path';
 const RELATIVE_IMPORT =
 	/(?:import|export)\s[^'"]*?from\s*['"](\.{1,2}\/[^'"]+)['"]|import\s*\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)|import\s*['"](\.{1,2}\/[^'"]+)['"]/g;
 
-/** Every module reachable from `roots` through relative static or dynamic imports, sorted. */
 export function moduleClosure(roots: readonly string[]): string[] {
 	const seen = new Set<string>();
 	const queue = [...roots];
@@ -26,7 +25,6 @@ function sha256(value: string): string {
 	return createHash('sha256').update(value).digest('hex');
 }
 
-/** Hash of the files' paths (relative to `base`) and contents. */
 export function filesHash(base: string, files: readonly string[]): string {
 	return sha256(
 		files

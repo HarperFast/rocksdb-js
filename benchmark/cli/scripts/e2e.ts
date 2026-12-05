@@ -107,6 +107,10 @@ try {
 			`${version}: root and prebuild integrity recorded`
 		);
 		check(
+			document.rocksdbJs.dependencies.msgpackr?.integrity?.startsWith('sha512-'),
+			`${version}: resolved dependencies recorded`
+		);
+		check(
 			document.results.every((result: any) => !/lmdb/i.test(result.id)),
 			`${version}: no LMDB benchmarks`
 		);

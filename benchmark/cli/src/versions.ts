@@ -15,9 +15,7 @@ function packageVersion(entry: string, name: string): string {
 			if (candidate.name === name) {
 				return candidate.version;
 			}
-		} catch {
-			// No readable package.json here; keep walking up.
-		}
+		} catch {}
 	}
 	throw new Error(`Cannot find the version of ${name}`);
 }

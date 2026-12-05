@@ -32,8 +32,8 @@ function publish(path: string, pid: string): boolean {
 }
 
 /**
- * Allows one benchmark run per machine: two would share the release cache and, worse, measure each
- * other. A lock whose holder is gone is not taken over automatically, because concurrent takeovers
+ * Allows one benchmark run per machine: two would measure each other, and a run removes installs
+ * left in the cache directory on the assumption that no other run owns them. A lock whose holder is gone is not taken over automatically, because concurrent takeovers
  * can leave two runs holding it; the error names the file to delete. Returns the release.
  */
 export function acquireRunLock(dir: string): () => void {
@@ -47,13 +47,17 @@ export function acquireRunLock(dir: string): () => void {
 				if (released) {
 					return;
 				}
-				released = true;
 				try {
 					if (readFileSync(path, 'utf8') === pid) {
-						rmSync(path, { force: true });
+						rmSync(path);
 					}
-				} catch {
-					// Removed by hand; nothing of ours to release.
+					released = true;
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						released = true;
+					} else {
+						console.warn(`Could not release ${path}: ${(error as Error).message}`);
+					}
 				}
 			};
 		}

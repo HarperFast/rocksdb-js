@@ -117,7 +117,8 @@ describe('installRelease', () => {
 				JSON.stringify({
 					packages: {
 						'node_modules/@harperfast/rocksdb-js': { integrity: rootIntegrity },
-						[`node_modules/${prebuild}`]: { integrity: 'sha512-prebuild' },
+						[`node_modules/${prebuild}`]: { version, integrity: 'sha512-prebuild' },
+						'node_modules/msgpackr': { version: '2.1.4', integrity: 'sha512-msgpackr' },
 					},
 				})
 			);
@@ -144,6 +145,7 @@ describe('installRelease', () => {
 			version,
 			integrity: 'sha512-root',
 			prebuild: { name: prebuild, version, integrity: 'sha512-prebuild' },
+			dependencies: { msgpackr: { version: '2.1.4', integrity: 'sha512-msgpackr' } },
 		});
 		expect(second.dir).not.toBe(first.dir);
 		expect(first.modulePath).toBe(
