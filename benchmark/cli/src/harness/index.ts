@@ -107,6 +107,10 @@ export function concurrent<DB, Options>(
 			throw failure.error;
 		}
 	};
+	const settled = () => {};
+	const record = (error: unknown) => {
+		failure ??= { error };
+	};
 	return {
 		...definition,
 		async bench(ctx: BenchmarkContext<DB>) {
@@ -114,12 +118,7 @@ export function concurrent<DB, Options>(
 			rethrow();
 			// The handler keeps a failed invocation from surfacing as an unhandled rejection; the
 			// next call into this slot, or teardown, reports it.
-			inFlight[index] = Promise.resolve(definition.bench(ctx)).then(
-				() => {},
-				(error) => {
-					failure ??= { error };
-				}
-			);
+			inFlight[index] = Promise.resolve(definition.bench(ctx)).then(settled, record);
 			if (process.platform === 'win32') {
 				await inFlight[index];
 				rethrow();

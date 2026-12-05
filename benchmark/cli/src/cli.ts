@@ -77,7 +77,7 @@ async function main(argv: string[]): Promise<number> {
 			const timeoutMinutes = Number(values.timeout);
 			// setTimeout clamps a delay above 2^31-1 ms (about 24.8 days) to 1 ms.
 			if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0 || timeoutMinutes > 35_000) {
-				throw new Error('--timeout must be a number of minutes between 0 and 35000');
+				throw new Error('--timeout must be more than 0 and at most 35000 minutes');
 			}
 			return runCommand(
 				{

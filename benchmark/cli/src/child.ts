@@ -71,15 +71,15 @@ async function reapGroup(pid: number | undefined): Promise<void> {
 	if (process.platform === 'win32' || pid === undefined || !groupAlive(pid)) {
 		return;
 	}
-	try {
-		process.kill(-pid, 'SIGKILL');
-	} catch {}
 	const deadline = Date.now() + KILL_TIMEOUT_MS;
 	while (groupAlive(pid)) {
 		if (Date.now() >= deadline) {
 			orphaned = true;
 			return;
 		}
+		try {
+			process.kill(-pid, 'SIGKILL');
+		} catch {}
 		await delay(GROUP_POLL_MS);
 	}
 }

@@ -29,6 +29,8 @@ import semver from 'semver';
 
 const POWER_SAMPLE_MS = 60_000;
 const CHILD_EXIT_WAIT_MS = 10_000;
+/** Set by a signal; the release loop stops at the next step rather than starting more work. */
+let interrupted = false;
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
 	SIGHUP: 129,
 	SIGINT: 130,
@@ -127,6 +129,12 @@ async function benchmarkRelease(
 				`Measured with Vitest ${vitest} and Tinybench ${tinybench}, but the workload hashes are for Vitest ${manifest.vitest} and Tinybench ${manifest.tinybench}; reinstall the CLI`
 			);
 		}
+		if (interrupted) {
+			throw new Error('Interrupted');
+		}
+		if (childMayBeRunning()) {
+			throw new Error('The benchmark process left a process that could not be confirmed stopped');
+		}
 		// assembleResults names the failed benchmarks, which is more useful than the exit code.
 		const results = assembleResults(manifest, options.mode, features, raw.results);
 		if (outcome.code !== 0) {
@@ -152,7 +160,9 @@ async function benchmarkRelease(
 		};
 	} finally {
 		removeQuietly(rawOut);
-		if (succeeded) {
+		if (childMayBeRunning()) {
+			console.warn(`A benchmark process may still be using ${dataDir}; it was kept`);
+		} else if (succeeded || interrupted) {
 			removeQuietly(dataDir);
 		} else if (existsSync(dataDir)) {
 			console.warn(`Kept the benchmark databases for inspection: ${dataDir}`);
@@ -204,6 +214,7 @@ export async function runCommand(
 			return;
 		}
 		stopping = true;
+		interrupted = true;
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
 			if (stopped && !childMayBeRunning()) {
 				releaseLock();
@@ -264,6 +275,9 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 	mkdirSync(outDir, { recursive: true });
 	let failures = 0;
 	for (const version of versions) {
+		if (interrupted) {
+			break;
+		}
 		if (childMayBeRunning()) {
 			console.error('Stopping: a timed-out child process could not be confirmed stopped.');
 			failures++;
@@ -308,6 +322,9 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 					removeQuietly(installed.dir);
 				}
 			}
+			if (interrupted) {
+				break;
+			}
 			power = mergePower(power, detectPower());
 			document = { ...document, machine: { ...document.machine, power } };
 			const file = join(
@@ -329,6 +346,9 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 				);
 			}
 		} catch (error) {
+			if (interrupted) {
+				break;
+			}
 			failures++;
 			console.error(`${version}: failed: ${(error as Error).message}`);
 		}
