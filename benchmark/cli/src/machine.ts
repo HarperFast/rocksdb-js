@@ -113,9 +113,7 @@ export function detectPower(): Machine['power'] {
 		let names: string[] = [];
 		try {
 			names = readdirSync(supplies);
-		} catch {
-			// No power-supply class: a server or VM.
-		}
+		} catch {}
 		let sawMains = false;
 		for (const name of names) {
 			try {
@@ -126,9 +124,7 @@ export function detectPower(): Machine['power'] {
 						return { onAC: true, lowPowerMode: null };
 					}
 				}
-			} catch {
-				// An unreadable supply says nothing about the others.
-			}
+			} catch {}
 		}
 		if (sawMains) {
 			return { onAC: false, lowPowerMode: null };
@@ -173,9 +169,7 @@ export function loadMachineId(configDir: string): string {
 		if (UUID.test(id)) {
 			return id;
 		}
-	} catch {
-		// First run on this machine.
-	}
+	} catch {}
 	const id = randomUUID();
 	mkdirSync(configDir, { recursive: true, mode: 0o700 });
 	// Written to a temporary file and linked into place, so a concurrent first run never reads

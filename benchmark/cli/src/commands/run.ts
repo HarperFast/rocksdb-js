@@ -194,7 +194,12 @@ export async function runCommand(
 	// The lock is released only once the child has exited: released earlier, a second run could start
 	// beside it and delete the install it still has loaded. A child that outlives the wait keeps the
 	// lock, which the next run then refuses with the path to delete.
+	let stopping = false;
 	const onSignal = (signal: NodeJS.Signals) => {
+		if (stopping) {
+			return;
+		}
+		stopping = true;
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
 			if (stopped) {
 				releaseLock();
@@ -202,8 +207,8 @@ export async function runCommand(
 			process.exit(signal === 'SIGINT' ? 130 : 143);
 		});
 	};
-	process.once('SIGINT', onSignal);
-	process.once('SIGTERM', onSignal);
+	process.on('SIGINT', onSignal);
+	process.on('SIGTERM', onSignal);
 	try {
 		return await runReleases(options, manifest, paths);
 	} finally {

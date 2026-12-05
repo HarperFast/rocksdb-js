@@ -1,14 +1,40 @@
 import { randomBytes } from 'node:crypto';
-import { renameSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, fsyncSync, openSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
 
-/** Writes `path` through a temporary sibling and a rename, so a reader never sees a partial file. */
+/**
+ * Writes `path` through a synced temporary sibling and a rename, so a reader never sees a partial
+ * file and a result survives power loss once this returns.
+ */
 export function writeFileAtomic(path: string, contents: string, mode: number = 0o644): void {
 	const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
 	try {
-		writeFileSync(temp, contents, { mode, flag: 'wx' });
+		const fd = openSync(temp, 'wx', mode);
+		try {
+			writeFileSync(fd, contents);
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
 		renameSync(temp, path);
 	} catch (error) {
-		rmSync(temp, { force: true });
+		try {
+			rmSync(temp, { force: true });
+		} catch {}
 		throw error;
+	}
+	syncDirectory(dirname(path));
+}
+
+/** Windows cannot open a directory to sync it; there the rename is as durable as it gets. */
+function syncDirectory(dir: string): void {
+	if (process.platform === 'win32') {
+		return;
+	}
+	const fd = openSync(dir, 'r');
+	try {
+		fsyncSync(fd);
+	} finally {
+		closeSync(fd);
 	}
 }

@@ -74,6 +74,43 @@ describe('runSingle', () => {
 		expect(recorder.calls).toEqual([{ async: false, inFlightAtStart: 0 }]);
 	});
 
+	it('does not run setup when the test is aborted while the database opens', async () => {
+		const recorder = recordingContext();
+		const controller = new AbortController();
+		let setupRan = false;
+		let closed = false;
+		const abortingStore: Store = {
+			name: 'aborting',
+			open: () => {
+				controller.abort(new Error('test cancelled'));
+				return {};
+			},
+			close: () => {
+				closed = true;
+			},
+		};
+		const entry = register(
+			{
+				name: 'aborted during open',
+				setup() {
+					setupRan = true;
+				},
+				bench() {},
+			},
+			abortingStore,
+			'single',
+			['runSingle']
+		);
+		await expect(runSingle({ ...recorder.ctx, signal: controller.signal }, entry)).rejects.toThrow(
+			'test cancelled'
+		);
+		expect({ setupRan, closed, calls: recorder.calls }).toEqual({
+			setupRan: false,
+			closed: true,
+			calls: [],
+		});
+	});
+
 	it('does not measure once the test is aborted', async () => {
 		const recorder = recordingContext();
 		const controller = new AbortController();

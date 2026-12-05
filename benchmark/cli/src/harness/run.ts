@@ -34,10 +34,10 @@ export async function runSingle(
 	ctx: VitestBenchContext,
 	entry: RegisteredBenchmark
 ): Promise<void> {
+	ctx.signal?.throwIfAborted();
 	const { definition, store } = entry;
 	seedRandom(entry.id);
 	const path = createDbPath();
-	ctx.signal?.throwIfAborted();
 	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
 	try {
 		ctx.signal?.throwIfAborted();
@@ -155,9 +155,7 @@ class BenchmarkWorker {
 				await this.request('teardown');
 			}
 			await this.exited;
-		} catch {
-			// terminate() handles it.
-		}
+		} catch {}
 	}
 
 	terminate(): Promise<number> {
@@ -165,10 +163,7 @@ class BenchmarkWorker {
 	}
 }
 
-/**
- * Runs a benchmark in `numWorkers` threads that share one database path. Teardown waits for every
- * worker to exit; the data directory is kept for inspection if any worker failed to close cleanly.
- */
+/** The data directory is kept for inspection if any worker failed to close cleanly. */
 export async function runWorkers(
 	ctx: VitestBenchContext,
 	entry: RegisteredBenchmark

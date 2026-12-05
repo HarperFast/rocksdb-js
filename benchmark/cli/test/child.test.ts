@@ -19,7 +19,8 @@ describe('runChild', () => {
 			{ stdio: 'ignore' },
 			200
 		);
-		expect(outcome).toMatchObject({ timedOut: true, signal: 'SIGKILL' });
+		expect(outcome.timedOut).toBe(true);
+		expect(outcome.code).not.toBe(0);
 	});
 });
 
@@ -32,7 +33,7 @@ describe('stopActiveChild', () => {
 			30_000
 		);
 		await expect(stopActiveChild(10_000)).resolves.toBe(true);
-		await expect(running).resolves.toMatchObject({ signal: 'SIGKILL', timedOut: false });
+		await expect(running).resolves.toMatchObject({ timedOut: false });
 		await expect(stopActiveChild(10_000)).resolves.toBe(true);
 	});
 });

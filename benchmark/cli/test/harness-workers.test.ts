@@ -109,6 +109,16 @@ describe('runWorkers', () => {
 		).rejects.toThrow();
 	});
 
+	it('starts no workers when the test is already aborted', async () => {
+		const controller = new AbortController();
+		controller.abort(new Error('test cancelled'));
+		const before = readdirSync(dataDir);
+		await expect(
+			runWorkers(fakeContext(3, controller.signal), entry('already aborted', 2))
+		).rejects.toThrow('test cancelled');
+		expect(readdirSync(dataDir)).toEqual(before);
+	});
+
 	it('stops when Vitest aborts the test', async () => {
 		const controller = new AbortController();
 		const run = runWorkers(

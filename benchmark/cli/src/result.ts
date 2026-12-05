@@ -164,6 +164,8 @@ const statisticsSchema = {
 };
 
 const integrity = { type: 'string', pattern: '^sha512-[A-Za-z0-9+/]+={0,2}$' };
+// npm records older packages with weaker digests.
+const anyIntegrity = { type: 'string', pattern: '^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}$' };
 const stableVersion = { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+$' };
 
 /** JSON Schema (draft 2020-12) for `ResultDocument`. The site keeps a synced copy. */
@@ -209,7 +211,7 @@ export const resultDocumentSchema: Record<string, unknown> = {
 						type: 'object',
 						additionalProperties: false,
 						required: ['version', 'integrity'],
-						properties: { version: { type: 'string', maxLength: 64 }, integrity },
+						properties: { version: { type: 'string', maxLength: 64 }, integrity: anyIntegrity },
 					},
 				},
 				rocksdb: { type: 'string', maxLength: 32 },

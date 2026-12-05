@@ -242,7 +242,9 @@ export async function installRelease(
 			dir,
 		};
 	} catch (error) {
-		rmSync(dir, { recursive: true, force: true });
+		try {
+			rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+		} catch {}
 		throw error;
 	}
 }

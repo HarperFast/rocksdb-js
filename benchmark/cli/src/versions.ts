@@ -20,7 +20,6 @@ function packageVersion(entry: string, name: string): string {
 	throw new Error(`Cannot find the version of ${name}`);
 }
 
-/** The Vitest and Tinybench versions that resolve from `from` (a file path or URL). */
 export function measurementVersions(from: string | URL): MeasurementVersions {
 	const vitestEntry = createRequire(from).resolve('vitest/package.json');
 	return {
