@@ -29,6 +29,11 @@ import semver from 'semver';
 
 const POWER_SAMPLE_MS = 60_000;
 const CHILD_EXIT_WAIT_MS = 10_000;
+const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
+	SIGHUP: 129,
+	SIGINT: 130,
+	SIGTERM: 143,
+};
 
 export interface RunOptions {
 	version?: string;
@@ -203,16 +208,22 @@ export async function runCommand(
 			if (stopped && !childMayBeRunning()) {
 				releaseLock();
 			}
-			process.exit(signal === 'SIGINT' ? 130 : 143);
+			process.exit(SIGNAL_EXIT_CODES[signal] ?? 1);
 		});
 	};
-	process.on('SIGINT', onSignal);
-	process.on('SIGTERM', onSignal);
+	// Children run in their own process group, so a closed terminal reaches only this process.
+	const signals = Object.keys(SIGNAL_EXIT_CODES).filter(
+		(signal) => process.platform !== 'win32' || signal !== 'SIGHUP'
+	) as NodeJS.Signals[];
+	for (const signal of signals) {
+		process.on(signal, onSignal);
+	}
 	try {
 		return await runReleases(options, manifest, paths);
 	} finally {
-		process.off('SIGINT', onSignal);
-		process.off('SIGTERM', onSignal);
+		for (const signal of signals) {
+			process.off(signal, onSignal);
+		}
 		if (childMayBeRunning()) {
 			console.error(
 				`A child process may still be running; keeping the run lock in ${paths.cacheDir} until you confirm it has exited.`

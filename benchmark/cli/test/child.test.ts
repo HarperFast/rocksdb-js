@@ -69,10 +69,10 @@ describe('stopActiveChild', () => {
 		async () => {
 			const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-child-'));
 			const pidFile = join(dir, 'grandchild.pid');
+			let grandchild = 0;
 			const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); setInterval(() => {}, 1000);`;
 			try {
 				const running = runChild(process.execPath, ['-e', script], { stdio: 'ignore' }, 30_000);
-				let grandchild = 0;
 				for (let i = 0; i < 100 && !grandchild; i++) {
 					await delay(50);
 					try {
@@ -87,6 +87,35 @@ describe('stopActiveChild', () => {
 				}
 				expect(isAlive(grandchild)).toBe(false);
 			} finally {
+				if (grandchild && isAlive(grandchild)) {
+					process.kill(grandchild, 'SIGKILL');
+				}
+				rmSync(dir, { recursive: true, force: true });
+			}
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'kills what is left of the group when the child exits on its own',
+		async () => {
+			const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-child-'));
+			const pidFile = join(dir, 'grandchild.pid');
+			const script = `const c = require('child_process').spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' }); require('fs').writeFileSync(${JSON.stringify(pidFile)}, String(c.pid)); process.exit(0);`;
+			let grandchild = 0;
+			try {
+				const outcome = await runChild(
+					process.execPath,
+					['-e', script],
+					{ stdio: 'ignore' },
+					30_000
+				);
+				expect(outcome.code).toBe(0);
+				grandchild = Number(readFileSync(pidFile, 'utf8'));
+				expect(isAlive(grandchild)).toBe(false);
+			} finally {
+				if (grandchild && isAlive(grandchild)) {
+					process.kill(grandchild, 'SIGKILL');
+				}
 				rmSync(dir, { recursive: true, force: true });
 			}
 		}

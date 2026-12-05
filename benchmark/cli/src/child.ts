@@ -1,4 +1,5 @@
 import { type ChildProcess, spawn, spawnSync, type SpawnOptions } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 
 export interface ChildOutcome {
 	code: number | null;
@@ -7,45 +8,55 @@ export interface ChildOutcome {
 }
 
 const KILL_TIMEOUT_MS = 10_000;
+const GROUP_POLL_MS = 50;
 
-let activeChild: ChildProcess | undefined;
+interface Active {
+	child: ChildProcess;
+	/** Settles once the child, and on POSIX its whole process group, is gone or given up on. */
+	done: Promise<void>;
+}
+
+let active: Active | undefined;
 let orphaned = false;
 
 /**
- * True once a kill could not be confirmed to reach a child's whole process tree. Nothing that child
- * may still be using (the run lock, its install) may then be released or deleted.
+ * True once a kill could not be confirmed to reach a child's whole tree. Nothing that child may still
+ * be using (the run lock, its install) may then be released or deleted.
  */
 export function childMayBeRunning(): boolean {
 	return orphaned;
 }
 
-function hasExited(child: ChildProcess): boolean {
-	return child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
+function groupAlive(pid: number): boolean {
+	try {
+		process.kill(-pid, 0);
+		return true;
+	} catch (error) {
+		return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+	}
 }
 
 /**
  * Kills the child and everything it started: `npm` may be a shim or wrapper that starts the real
  * process, and on Windows a `shell: true` child is `cmd.exe`. On POSIX the child leads its own
- * process group (`runChild` spawns it detached), so the group is killed. Returns false when the
- * tree may still be running.
+ * process group (`runChild` spawns it detached), so the group is killed; `reapGroup` confirms it is
+ * gone. Returns false when the tree may still be running.
  */
 function killTree(child: ChildProcess, timeoutMs: number): boolean {
-	let killed = false;
-	if (process.platform !== 'win32' && child.pid !== undefined) {
-		try {
-			process.kill(-child.pid, 'SIGKILL');
-			killed = true;
-		} catch (error) {
-			// ESRCH: the whole group has already exited.
-			killed = (error as NodeJS.ErrnoException).code === 'ESRCH';
+	let killed = true;
+	if (child.pid !== undefined) {
+		if (process.platform === 'win32') {
+			const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+				stdio: 'ignore',
+				timeout: timeoutMs,
+			});
+			// Fails closed: a nonzero status, even "not found", cannot show the tree is gone.
+			killed = result.status === 0;
+		} else {
+			try {
+				process.kill(-child.pid, 'SIGKILL');
+			} catch {}
 		}
-	} else if (child.pid !== undefined) {
-		const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
-			stdio: 'ignore',
-			timeout: timeoutMs,
-		});
-		// Fails closed: a nonzero status, even "not found", cannot show the tree is gone.
-		killed = result.status === 0;
 	}
 	child.kill('SIGKILL');
 	orphaned ||= !killed;
@@ -53,9 +64,30 @@ function killTree(child: ChildProcess, timeoutMs: number): boolean {
 }
 
 /**
+ * After the leader exits, any process left in its group (a wrapper's real npm, say) is killed and
+ * waited for, so ownership never ends while one is still running.
+ */
+async function reapGroup(pid: number | undefined): Promise<void> {
+	if (process.platform === 'win32' || pid === undefined || !groupAlive(pid)) {
+		return;
+	}
+	try {
+		process.kill(-pid, 'SIGKILL');
+	} catch {}
+	const deadline = Date.now() + KILL_TIMEOUT_MS;
+	while (groupAlive(pid)) {
+		if (Date.now() >= deadline) {
+			orphaned = true;
+			return;
+		}
+		await delay(GROUP_POLL_MS);
+	}
+}
+
+/**
  * Spawns a child the run waits on, killing it at `timeoutMs`. Only one runs at a time, so a signal
- * handler can find it with `stopActiveChild()`. Resolves on `exit`: a process the child started may
- * hold its stdio open, so waiting for `close` could wait forever.
+ * handler can find it with `stopActiveChild()`. Resolves once the child and its process group are
+ * gone, not on `close`: a process the child started may hold its stdio open indefinitely.
  */
 export function runChild(
 	command: string,
@@ -63,57 +95,59 @@ export function runChild(
 	options: SpawnOptions,
 	timeoutMs: number
 ): Promise<ChildOutcome> {
-	return new Promise((resolveOutcome, reject) => {
-		const child = spawn(command, args, {
-			...options,
-			detached: process.platform !== 'win32',
-		});
-		activeChild = child;
-		let timedOut = false;
-		const timer = setTimeout(() => {
-			timedOut = true;
-			killTree(child, KILL_TIMEOUT_MS);
-		}, timeoutMs);
-		const release = () => {
-			clearTimeout(timer);
-			if (activeChild === child) {
-				activeChild = undefined;
-			}
-		};
+	const child = spawn(command, args, {
+		...options,
+		detached: process.platform !== 'win32',
+	});
+	let timedOut = false;
+	const timer = setTimeout(() => {
+		timedOut = true;
+		killTree(child, KILL_TIMEOUT_MS);
+	}, timeoutMs);
+	const outcome = new Promise<ChildOutcome>((resolveOutcome, reject) => {
 		// A failed kill also emits `error`; only a failed spawn means there is no child to wait for.
 		child.on('error', (error) => {
 			if (child.pid === undefined) {
-				release();
 				reject(error);
 			}
 		});
 		child.on('exit', (code, signal) => {
-			release();
-			resolveOutcome({ code, signal, timedOut });
+			void reapGroup(child.pid).then(() => resolveOutcome({ code, signal, timedOut }));
 		});
 	});
+	const entry: Active = {
+		child,
+		done: outcome.then(
+			() => {},
+			() => {}
+		),
+	};
+	active = entry;
+	void entry.done.then(() => {
+		clearTimeout(timer);
+		if (active === entry) {
+			active = undefined;
+		}
+	});
+	return outcome;
 }
 
 /**
  * Kills the running child and resolves `true` once it and anything it started are gone, or `false`
  * if that cannot be confirmed within `waitMs` or an earlier kill already could not be.
  */
-export function stopActiveChild(waitMs: number): Promise<boolean> {
-	const child = activeChild;
-	if (!child || hasExited(child)) {
-		return Promise.resolve(!orphaned);
-	}
-	return new Promise((resolveStopped) => {
+export async function stopActiveChild(waitMs: number): Promise<boolean> {
+	const entry = active;
+	if (entry) {
 		const deadline = Date.now() + waitMs;
-		const treeKilled = killTree(child, waitMs);
-		const timer = setTimeout(() => resolveStopped(false), Math.max(0, deadline - Date.now()));
-		child.once('exit', () => {
-			clearTimeout(timer);
-			resolveStopped(treeKilled && !orphaned);
-		});
-		if (hasExited(child)) {
-			clearTimeout(timer);
-			resolveStopped(treeKilled && !orphaned);
+		killTree(entry.child, waitMs);
+		const finished = await Promise.race([
+			entry.done.then(() => true),
+			delay(Math.max(0, deadline - Date.now()), false, { ref: false }),
+		]);
+		if (!finished) {
+			return false;
 		}
-	});
+	}
+	return !orphaned;
 }

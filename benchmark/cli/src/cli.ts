@@ -75,8 +75,9 @@ async function main(argv: string[]): Promise<number> {
 	switch (command) {
 		case 'run': {
 			const timeoutMinutes = Number(values.timeout);
-			if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0) {
-				throw new Error('--timeout must be a positive number of minutes');
+			// setTimeout clamps a delay above 2^31-1 ms (about 24.8 days) to 1 ms.
+			if (!Number.isFinite(timeoutMinutes) || timeoutMinutes <= 0 || timeoutMinutes > 35_000) {
+				throw new Error('--timeout must be a number of minutes between 0 and 35000');
 			}
 			return runCommand(
 				{
