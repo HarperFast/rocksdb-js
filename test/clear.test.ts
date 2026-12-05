@@ -1,5 +1,69 @@
-import { dbRunner } from './lib/util.ts';
+import { RocksDatabase } from '../src/index.ts';
+import { dbRunner, generateDBPath } from './lib/util.ts';
+import { rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
+
+/**
+ * Clears column families while a bottommost-files compaction may hold their
+ * files, which `DeleteFilesInRange()` then skips (HarperFast/harper#5223).
+ * Releasing a snapshot after a later write makes the files eligible for that
+ * compaction; clearing several databases at once queues it on the process's one
+ * default compaction thread, so the manual compaction moves the file first and
+ * the race is likely. Returns each round whose clear kept entries or SST files.
+ */
+async function clearWhileCompactionsQueue(
+	clear: (stores: RocksDatabase[]) => Promise<void>,
+	{ pessimistic = false, rounds = 30, databaseCount = 4 } = {}
+): Promise<{ round: number; kept: number[]; sstBytes: number[] }[]> {
+	const databases = Array.from({ length: databaseCount }, () => {
+		const path = generateDBPath();
+		return {
+			path,
+			root: RocksDatabase.open(path, { pessimistic }),
+			stores: ['primary', 'tagA', 'tagB'].map((name) =>
+				RocksDatabase.open(path, { name, pessimistic })
+			),
+		};
+	});
+	const failures: { round: number; kept: number[]; sstBytes: number[] }[] = [];
+	try {
+		for (let round = 0; round < rounds; round++) {
+			await Promise.all(
+				databases.map(async ({ root, stores }) => {
+					for (const store of stores) {
+						for (let i = 0; i < 30; i++) {
+							store.putSync(`k${i}`, `v${i}`);
+						}
+					}
+					root.putSync('marker', round);
+					for (const store of stores) {
+						await store.transaction(async (txn) => {
+							await txn.get('k0');
+						});
+					}
+					await clear(stores);
+					const kept = stores.map((store) => Array.from(store.getRange({})).length);
+					const sstBytes = stores.map(
+						(store) =>
+							store.getDBIntProperty('rocksdb.live-sst-files-size') ?? Number.POSITIVE_INFINITY
+					);
+					if ([...kept, ...sstBytes].some((value) => value > 0)) {
+						failures.push({ round, kept, sstBytes });
+					}
+				})
+			);
+		}
+	} finally {
+		for (const { path, root, stores } of databases) {
+			for (const store of stores) {
+				store.close();
+			}
+			root.close();
+			rmSync(path, { recursive: true, force: true });
+		}
+	}
+	return failures;
+}
 
 describe('Clear', () => {
 	describe('clear()', () => {
@@ -50,6 +114,38 @@ describe('Clear', () => {
 				await expect(db.clear()).resolves.toBeUndefined();
 			}));
 
+		it('should leave no entries when a background compaction holds the files', async () => {
+			expect(
+				await clearWhileCompactionsQueue(async (stores) => {
+					for (const store of stores) {
+						await store.clear();
+					}
+				})
+			).toEqual([]);
+		}, 60_000);
+
+		it('should leave no entries when concurrent clears race a background compaction', async () => {
+			expect(
+				await clearWhileCompactionsQueue((stores) =>
+					Promise.all(stores.map((store) => store.clear())).then(() => {})
+				)
+			).toEqual([]);
+		}, 60_000);
+
+		it('should leave no entries in a pessimistic database when a background compaction holds the files', async () => {
+			// TransactionDB refuses DeleteRange() just as OptimisticTransactionDB does
+			expect(
+				await clearWhileCompactionsQueue(
+					async (stores) => {
+						for (const store of stores) {
+							await store.clear();
+						}
+					},
+					{ pessimistic: true }
+				)
+			).toEqual([]);
+		}, 60_000);
+
 		it('should only remove entries in one column family', () =>
 			dbRunner({ dbOptions: [{}, { name: 'second' }] }, async ({ db }, { db: db2 }) => {
 				for (let i = 0; i < 10; i++) {
@@ -88,5 +184,15 @@ describe('Clear', () => {
 				db.clearSync();
 				expect(Array.from(db.getRange({})).length).toBe(0);
 			}));
+
+		it('should leave no entries when a background compaction holds the files', async () => {
+			expect(
+				await clearWhileCompactionsQueue(async (stores) => {
+					for (const store of stores) {
+						store.clearSync();
+					}
+				})
+			).toEqual([]);
+		}, 60_000);
 	});
 });

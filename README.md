@@ -679,14 +679,15 @@ async form unless the caller is already blocking.
 follower.catchUpWithPrimarySync();
 ```
 
-### `db.clear(options?): Promise<number>`
+### `db.clear(): Promise<void>`
 
-Asychronously removes all data in the current database.
+Asynchronously removes all data in the current database (column family). The space it used is
+normally freed before the promise resolves; files an open reader still holds, or a clear cancelled by
+a close, are freed by a later compaction.
 
-- `options: object`
-  - `batchSize?: number` The number of records to remove at once. Defaults to `10000`.
-
-Returns the number of entries that were removed.
+Every write that finished before `clear()` was called is removed, and a write made after it resolves
+is kept. A write that races the clear may or may not survive. Transactions are not aborted, and a
+transaction that read a cleared key can still commit.
 
 Note: This does not remove data from other column families within the same database path.
 
@@ -694,23 +695,16 @@ Note: This does not remove data from other column families within the same datab
 for (let i = 0; i < 10; i++) {
 	db.putSync(`key${i}`, `value${i}`);
 }
-const entriesRemoved = await db.clear();
-console.log(entriesRemoved); // 10
+await db.clear();
+console.log(db.getSync('key0')); // undefined
 ```
 
-### `db.clearSync(options?): number`
+### `db.clearSync(): void`
 
 Synchronous version of `db.clear()`.
 
-- `options: object`
-  - `batchSize?: number` The number of records to remove at once. Defaults to `10000`.
-
 ```typescript
-for (let i = 0; i < 10; i++) {
-	db.putSync(`key${i}`, `value${i}`);
-}
-const entriesRemoved = db.clearSync();
-console.log(entriesRemoved); // 10
+db.clearSync();
 ```
 
 ### `db.compact(options?): Promise<void>`

@@ -375,3 +375,53 @@ reclamation still use the descriptor's `operationsInFlight` (`OperationGuard`), 
 on the transaction itself.
 `test/fixtures/fork-sync-operation-destroy.mts` holds calls on two handles open in getters while a
 third worker destroys the database, and covers the refusals and the callback case.
+
+# Clear deletes files, then range-deletes what they kept
+
+`DBHandle::clear()` compacts the column family to its last level and calls `DeleteFilesInRange`,
+which frees the space at once without writing anything. That call skips every L0 file, the
+memtable, and any file a compaction is reading, so it cannot promise an empty family on its own.
+From RocksDB 11.14 every version install reconciles the oldest snapshot, so the trivial move that
+ends the manual compaction can schedule a bottommost-files compaction of the file it just moved;
+when that compaction starts first, the clear kept every entry (HarperFast/harper#5223).
+
+So the clear ends with `deleteRemainingKeys()`: one iterator seeks the first and last key and, if
+any remain, a single `DeleteRange` from the first key to the last key's bytewise successor covers
+them. A family that `DeleteFilesInRange` emptied pays one seek and writes nothing. When the tombstone
+was needed, a manual compaction of that range then frees the skipped files' space, after waiting out
+the compaction that held them.
+
+- **The tombstone goes to the root database.** `OptimisticTransactionDB` returns `NotSupported` for
+  any range deletion, and `TransactionDB` allows one only without concurrency control, because
+  transaction conflict checks cannot see range tombstones. A clear never took part in those checks:
+  the files it deletes carry no new sequence number either. A transaction that read a cleared key can
+  still commit, as before.
+- **The tombstone is always logged and synced.** A `disableWAL` handle still writes it to the WAL,
+  and the write syncs it: the files it covers are durable, so a tombstone held only in the memtable
+  or the page cache would let a crash bring every cleared key back, where `DeleteFilesInRange` was
+  durable through the MANIFEST. The sync is paid only when keys remained.
+- **The post-pass runs even when `DeleteFilesInRange` fails.** That call can fail after deleting some
+  files; the clear still reports its error (the first error wins), but leaves the family empty
+  rather than half-cleared.
+- **Reclaiming is best effort.** Once the tombstone is written the keys are gone, so a failed or
+  cancelled reclaim compaction still returns success and a later compaction frees the space. It takes
+  the same cancel token as the clear's first compaction, so a close does not wait it out.
+- **Concurrent writes.** A write that finished before `clear()` started is always removed: the
+  compaction flushed it, and if its file survived, the iterator sees it. A write that lands after the
+  clear resolves always survives. A write racing the clear may go either way, as it did with
+  `DeleteFilesInRange` alone: inside the first-to-last range and before the tombstone it is deleted;
+  after the tombstone or outside that range it survives.
+- **Not the other way round.** Writing the tombstone first and keeping `DeleteFilesInRange` only to
+  free space still needs the last key, because bytewise order has no largest key, and it writes a
+  tombstone on every clear. It also breaks the cancellation contract: a close that cancels the
+  compaction reports "Database closed during clear operation", which today means nothing was deleted.
+- **Not by stopping the compaction.** `PauseBackgroundWork()` around `DeleteFilesInRange` is
+  database-wide: it waits for every running compaction and pauses flushes on every family.
+  `AbortCompactions(cf)` is per family, but until `ResumeCompactions(cf)` it rejects every
+  `CompactRange()` on that family, so a concurrent `compact()` or `clear()` there would fail as
+  paused. Per-family `disable_auto_compactions` persists to the OPTIONS file and cannot stop a
+  compaction that already started, which is the failing case. The tombstone needs none of these and
+  does not depend on how a RocksDB release schedules compactions.
+- **Drop is not affected.** `drop()` of a named family uses `DropColumnFamily`; only `drop()` of the
+  default family runs `clear()`, and gets this fix with it. `clear()` is the binding's only
+  `DeleteFilesInRange` caller.

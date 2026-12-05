@@ -38,7 +38,7 @@ Why each rule holds, and where it is enforced:
   files outright, unseen by an iterator that pinned them), must not serve old rows. Weak, because a
   strong pin can destroy a column-family handle after its database (invariant 24's crash).
   `clear()` counts itself as running in `clearEpoch` _before_ `DeleteFilesInRange` installs the
-  post-delete version, and finishes after: a range on another thread that already sees the
+  post-delete version, and finishes after that and the range deletion of whatever those files kept: a range on another thread that already sees the
   deletion through a fresh iterator must not then reuse an older one
   (`test/fixtures/fork-pooled-iterator-clear-race.mts`, which uses `ROCKSDB_JS_CLEAR_DELAY_MS` to
   hold that window open). An iterator built while a clear runs is never reused. A `dropSync()` on

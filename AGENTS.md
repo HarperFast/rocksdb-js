@@ -446,7 +446,7 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
   `getRange()` calls (see `src/binding/iterator/DESIGN.md`). Read once per process, so it must be
   set in the environment a process is started with
 - `ROCKSDB_JS_CLEAR_DELAY_MS` - Test-only: delay inside `clear()` after it deletes the column
-  family's files and before it returns (`test/fixtures/fork-pooled-iterator-clear-race.mts`).
+  family's files and any keys they kept, and before it returns (`test/fixtures/fork-pooled-iterator-clear-race.mts`).
   Snapshotted in `initializeTestSeams()`, so it must be set in the environment that starts the
   process
 - `ROCKSDB_JS_MEMORY_MAP_BUFFER_DELAY_MS` - Test-only: delay inside a transaction log's

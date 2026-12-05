@@ -1,6 +1,7 @@
 /**
  * Run with ROCKSDB_JS_CLEAR_DELAY_MS: an async clear() on a libuv worker has
- * deleted the column family's files but not yet returned while this thread
+ * deleted the column family's contents (its files, then any keys they kept)
+ * but not yet returned while this thread
  * reads in a transaction. A pooled range must return what a fresh one does.
  * Prints both row counts as JSON.
  */
