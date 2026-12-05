@@ -90,7 +90,7 @@ async function benchmarkRelease(
 			command,
 			args,
 			{
-				stdio: 'inherit',
+				stdio: ['ignore', 'inherit', 'inherit'],
 				env: {
 					...env,
 					BENCHMARK_MODE: options.mode,

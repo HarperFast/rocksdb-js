@@ -151,7 +151,7 @@ async function runNpm(args: string[], cwd: string): Promise<void> {
 	} catch (error) {
 		throw new Error(`Could not run npm: ${(error as Error).message}`);
 	}
-	if (outcome.code !== 0) {
+	if (outcome.timedOut || outcome.code !== 0) {
 		const status = outcome.timedOut ? 'timed out' : `exit ${outcome.code ?? outcome.signal}`;
 		throw new Error(`npm ${args[0]} failed (${status}); its errors are above`);
 	}

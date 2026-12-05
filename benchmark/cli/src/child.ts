@@ -24,12 +24,22 @@ function hasExited(child: ChildProcess): boolean {
 }
 
 /**
- * On Windows a `shell: true` child is `cmd.exe`, and killing it leaves the program it started running,
- * so the whole tree is killed. Returns false when the tree may still be running.
+ * Kills the child and everything it started: `npm` may be a shim or wrapper that starts the real
+ * process, and on Windows a `shell: true` child is `cmd.exe`. On POSIX the child leads its own
+ * process group (`runChild` spawns it detached), so the group is killed. Returns false when the
+ * tree may still be running.
  */
 function killTree(child: ChildProcess, timeoutMs: number): boolean {
-	let killed = process.platform !== 'win32';
-	if (!killed && child.pid !== undefined) {
+	let killed = false;
+	if (process.platform !== 'win32' && child.pid !== undefined) {
+		try {
+			process.kill(-child.pid, 'SIGKILL');
+			killed = true;
+		} catch (error) {
+			// ESRCH: the whole group has already exited.
+			killed = (error as NodeJS.ErrnoException).code === 'ESRCH';
+		}
+	} else if (child.pid !== undefined) {
 		const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
 			stdio: 'ignore',
 			timeout: timeoutMs,
@@ -54,7 +64,10 @@ export function runChild(
 	timeoutMs: number
 ): Promise<ChildOutcome> {
 	return new Promise((resolveOutcome, reject) => {
-		const child = spawn(command, args, options);
+		const child = spawn(command, args, {
+			...options,
+			detached: process.platform !== 'win32',
+		});
 		activeChild = child;
 		let timedOut = false;
 		const timer = setTimeout(() => {
