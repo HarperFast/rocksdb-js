@@ -34,8 +34,8 @@ function killTree(child: ChildProcess, timeoutMs: number): boolean {
 			stdio: 'ignore',
 			timeout: timeoutMs,
 		});
-		// 128: the process had already exited.
-		killed = result.status === 0 || result.status === 128;
+		// Fails closed: a nonzero status, even "not found", cannot show the tree is gone.
+		killed = result.status === 0;
 	}
 	child.kill('SIGKILL');
 	orphaned ||= !killed;
@@ -83,12 +83,12 @@ export function runChild(
 
 /**
  * Kills the running child and resolves `true` once it and anything it started are gone, or `false`
- * if that cannot be confirmed within `waitMs`. Resolves `true` at once when there is no child.
+ * if that cannot be confirmed within `waitMs` or an earlier kill already could not be.
  */
 export function stopActiveChild(waitMs: number): Promise<boolean> {
 	const child = activeChild;
 	if (!child || hasExited(child)) {
-		return Promise.resolve(true);
+		return Promise.resolve(!orphaned);
 	}
 	return new Promise((resolveStopped) => {
 		const deadline = Date.now() + waitMs;
@@ -96,11 +96,11 @@ export function stopActiveChild(waitMs: number): Promise<boolean> {
 		const timer = setTimeout(() => resolveStopped(false), Math.max(0, deadline - Date.now()));
 		child.once('exit', () => {
 			clearTimeout(timer);
-			resolveStopped(treeKilled);
+			resolveStopped(treeKilled && !orphaned);
 		});
 		if (hasExited(child)) {
 			clearTimeout(timer);
-			resolveStopped(treeKilled);
+			resolveStopped(treeKilled && !orphaned);
 		}
 	});
 }

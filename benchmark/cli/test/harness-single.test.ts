@@ -114,8 +114,12 @@ describe('runSingle', () => {
 	it('keeps the database directory when close fails', async () => {
 		const recorder = recordingContext();
 		let opened = '';
+		let afterCloseRan = false;
 		const failingStore: Store = {
 			name: 'close-fails',
+			afterClose: () => {
+				afterCloseRan = true;
+			},
 			open: (path: string) => {
 				mkdirSync(path, { recursive: true });
 				opened = path;
@@ -130,6 +134,7 @@ describe('runSingle', () => {
 		]);
 		await expect(runSingle(recorder.ctx, entry)).rejects.toThrow('close failed');
 		expect(existsSync(opened)).toBe(true);
+		expect(afterCloseRan).toBe(true);
 	});
 
 	it('does not measure once the test is aborted', async () => {

@@ -200,7 +200,7 @@ export async function runCommand(
 		}
 		stopping = true;
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
-			if (stopped) {
+			if (stopped && !childMayBeRunning()) {
 				releaseLock();
 			}
 			process.exit(signal === 'SIGINT' ? 130 : 143);

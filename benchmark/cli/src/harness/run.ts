@@ -66,10 +66,13 @@ export async function runSingle(
 			}
 		} finally {
 			try {
-				if (benchCtx) {
-					await store.close(benchCtx.db);
+				try {
+					if (benchCtx) {
+						await store.close(benchCtx.db);
+					}
+				} finally {
+					await store.afterClose?.();
 				}
-				await store.afterClose?.();
 				closed = true;
 			} finally {
 				// A database that failed to close may still be open; keep it for inspection.
