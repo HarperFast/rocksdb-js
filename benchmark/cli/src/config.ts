@@ -13,7 +13,7 @@ export interface Paths {
 	configDir: string;
 	configFile: string;
 	cacheDir: string;
-	versionsDir: string;
+	installsDir: string;
 	dataDir: string;
 }
 
@@ -37,7 +37,7 @@ export function resolvePaths(
 		configDir,
 		configFile: join(configDir, '.env'),
 		cacheDir,
-		versionsDir: join(cacheDir, 'versions'),
+		installsDir: join(cacheDir, 'installs'),
 		dataDir: env.ROCKSDB_JS_BENCH_DATA_DIR || join(cacheDir, 'data'),
 	};
 }

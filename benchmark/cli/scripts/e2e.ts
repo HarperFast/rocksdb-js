@@ -2,7 +2,15 @@
 // node_modules, as they do for users), benchmarks two published releases that differ in a
 // feature, and checks the result documents. Needs network access and takes several minutes.
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -76,6 +84,11 @@ try {
 	);
 	const byVersion = new Map(documents.map((document) => [document.rocksdbJs.version, document]));
 	check(byVersion.size === 2, `one result document for each of ${OLD} and ${NEW}`);
+	const installs = join(work, 'cache', 'rocksdb-js-bench', 'installs');
+	check(
+		!existsSync(installs) || readdirSync(installs).length === 0,
+		'every release install was removed after its run'
+	);
 	const getMany = manifest.benchmarks.filter(
 		(benchmark: any) => benchmark.mode === 'essential' && benchmark.requires.includes('getMany')
 	);

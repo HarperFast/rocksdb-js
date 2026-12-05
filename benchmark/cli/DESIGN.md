@@ -44,7 +44,9 @@ The benchmark process gets an allowlisted environment (`runnerEnv` in `src/confi
 user's: rocksdb-js reads tuning and test switches from `ROCKSDB_JS_*` variables and Node.js reads
 `NODE_OPTIONS`, and an inherited one would change what is measured while the result claims the
 release's defaults. For the same reason `acquireRunLock` (`src/lock.ts`) allows one run per
-machine: two would measure each other, and share the release cache.
+machine: two would measure each other. The lock also makes every install under the cache
+directory belong to the run holding it, so a run removes whatever an earlier, killed run left
+there (`removeLeftoverInstalls` in `src/install.ts`).
 
 ## A failed worker fails the benchmark
 

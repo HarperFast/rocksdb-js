@@ -1,19 +1,8 @@
 import { childEnv, type Paths } from './config.ts';
 import type { Machine } from './machine.ts';
 import { spawnSync } from 'node:child_process';
-import { createHash } from 'node:crypto';
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	renameSync,
-	rmSync,
-	statSync,
-	writeFileSync,
-} from 'node:fs';
-import { join, sep } from 'node:path';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import semver from 'semver';
 
 export const PACKAGE_NAME = '@harperfast/rocksdb-js';
@@ -38,6 +27,8 @@ export interface InstalledRelease {
 	prebuild: { name: string; version: string; integrity: string };
 	/** Absolute path of the release's ESM entry point. */
 	modulePath: string;
+	/** The private install directory; remove it once nothing loads from it. */
+	dir: string;
 }
 
 export class NoPrebuildError extends Error {
@@ -123,55 +114,6 @@ function hasNativeBinary(packageDir: string): boolean {
 	);
 }
 
-/** SHA-256 of every file in the release's own packages (the JS and the native binary). */
-function hashPackages(dir: string, packages: readonly string[]): Record<string, string> {
-	const hashes: Record<string, string> = {};
-	for (const name of packages) {
-		const packageDir = join(dir, 'node_modules', name);
-		for (const file of readdirSync(packageDir, { recursive: true }).map(String).sort()) {
-			const path = join(packageDir, file);
-			if (statSync(path).isFile()) {
-				const key = `${name}/${file.split(sep).join('/')}`;
-				hashes[key] = createHash('sha256').update(readFileSync(path)).digest('hex');
-			}
-		}
-	}
-	return hashes;
-}
-
-function sameHashes(a: Record<string, string> | undefined, b: Record<string, string>): boolean {
-	const keys = Object.keys(b);
-	return (
-		a !== undefined &&
-		Object.keys(a).length === keys.length &&
-		keys.every((key) => a[key] === b[key])
-	);
-}
-
-/**
- * A cached install is reused only when its record, npm's lockfile entries and the files on disk all
- * still match the registry: the record alone would not notice an edited or half-deleted cache.
- */
-function isValidInstall(dir: string, expected: Omit<InstalledRelease, 'modulePath'>): boolean {
-	try {
-		const record = readJson(join(dir, 'install.json'));
-		const locked = lockIntegrities(dir);
-		const prebuild = expected.prebuild.name;
-		return (
-			record.version === expected.version &&
-			record.integrity === expected.integrity &&
-			record.prebuild?.integrity === expected.prebuild.integrity &&
-			locked[`node_modules/${PACKAGE_NAME}`] === expected.integrity &&
-			locked[`node_modules/${prebuild}`] === expected.prebuild.integrity &&
-			existsSync(moduleEntry(join(dir, 'node_modules', PACKAGE_NAME))) &&
-			hasNativeBinary(join(dir, 'node_modules', prebuild)) &&
-			sameHashes(record.files, hashPackages(dir, [PACKAGE_NAME, prebuild]))
-		);
-	} catch {
-		return false;
-	}
-}
-
 function runNpm(args: string[], cwd: string): void {
 	const windows = process.platform === 'win32';
 	const result = spawnSync(windows ? 'npm.cmd' : 'npm', args, {
@@ -192,33 +134,18 @@ function runNpm(args: string[], cwd: string): void {
 }
 
 /**
- * Removes staging directories a crashed or killed install left behind. One younger than the install
- * timeout may belong to an install still running in another process, so it is kept.
+ * Removes installs a crashed or killed run left behind. Call it only while holding the run lock
+ * (`acquireRunLock`): every install belongs to the run that holds it, so any found then is stale.
  */
-export function removeStaleStaging(versionsDir: string, now: number = Date.now()): void {
-	let entries: string[];
-	try {
-		entries = readdirSync(versionsDir);
-	} catch {
-		return;
-	}
-	for (const name of entries.filter((entry) => entry.startsWith('.staging-'))) {
-		const path = join(versionsDir, name);
-		try {
-			if (now - statSync(path).mtimeMs > INSTALL_TIMEOUT_MS) {
-				rmSync(path, { recursive: true, force: true });
-			}
-		} catch {
-			// Removed by another process meanwhile.
-		}
-	}
+export function removeLeftoverInstalls(installsDir: string): void {
+	rmSync(installsDir, { recursive: true, force: true });
 }
 
 /**
- * Installs a published release into the version cache. The install runs with scripts disabled in a
- * private staging directory; the root package and its platform prebuild are checked against the
- * registry's integrity before the directory is renamed into place, so an interrupted or tampered
- * install is never reused.
+ * Installs a published release into a fresh private directory, with scripts disabled, and checks the
+ * root package and its platform prebuild against the registry's integrity. Nothing is reused between
+ * runs, so there is no cache to validate; the caller removes `dir` once the benchmark process that
+ * loads it has exited.
  */
 export async function installRelease(
 	version: string,
@@ -249,28 +176,12 @@ export async function installRelease(
 	if (!prebuildIntegrity) {
 		throw new Error(`${prebuild}@${prebuildVersion} is not published`);
 	}
-	const expected = {
-		version,
-		integrity: release.dist.integrity,
-		prebuild: { name: prebuild, version: prebuildVersion, integrity: prebuildIntegrity },
-	};
 
-	const dir = join(paths.versionsDir, version);
-	const installed = () => ({
-		...expected,
-		modulePath: moduleEntry(join(dir, 'node_modules', PACKAGE_NAME)),
-	});
-	if (isValidInstall(dir, expected)) {
-		return installed();
-	}
-	rmSync(dir, { recursive: true, force: true });
-
-	mkdirSync(paths.versionsDir, { recursive: true });
-	removeStaleStaging(paths.versionsDir);
-	const staging = mkdtempSync(join(paths.versionsDir, `.staging-${version}-`));
+	mkdirSync(paths.installsDir, { recursive: true });
+	const dir = mkdtempSync(join(paths.installsDir, `${version}-`));
 	try {
 		writeFileSync(
-			join(staging, 'package.json'),
+			join(dir, 'package.json'),
 			JSON.stringify({ name: 'rocksdb-js-bench-release', private: true })
 		);
 		(options.npm ?? runNpm)(
@@ -283,38 +194,29 @@ export async function installRelease(
 				'--omit=dev',
 				`--registry=${REGISTRY}`,
 			],
-			staging
+			dir
 		);
-		const locked = lockIntegrities(staging);
+		const locked = lockIntegrities(dir);
 		const rootIntegrity = locked[`node_modules/${PACKAGE_NAME}`];
-		if (rootIntegrity !== expected.integrity) {
-			throw new IntegrityError(PACKAGE_NAME, expected.integrity, rootIntegrity);
+		if (rootIntegrity !== release.dist.integrity) {
+			throw new IntegrityError(PACKAGE_NAME, release.dist.integrity, rootIntegrity);
 		}
 		const installedPrebuild = locked[`node_modules/${prebuild}`];
 		if (installedPrebuild !== prebuildIntegrity) {
 			throw new IntegrityError(prebuild, prebuildIntegrity, installedPrebuild);
 		}
-		if (!hasNativeBinary(join(staging, 'node_modules', prebuild))) {
+		if (!hasNativeBinary(join(dir, 'node_modules', prebuild))) {
 			throw new Error(`${prebuild}@${prebuildVersion} installed without a native binary`);
 		}
-		writeFileSync(
-			join(staging, 'install.json'),
-			JSON.stringify(
-				{ ...expected, files: hashPackages(staging, [PACKAGE_NAME, prebuild]) },
-				null,
-				'\t'
-			)
-		);
-		try {
-			renameSync(staging, dir);
-		} catch (error) {
-			// A concurrent install of the same version finished first; use it if it is valid.
-			if (!isValidInstall(dir, expected)) {
-				throw error;
-			}
-		}
-	} finally {
-		rmSync(staging, { recursive: true, force: true });
+		return {
+			version,
+			integrity: release.dist.integrity,
+			prebuild: { name: prebuild, version: prebuildVersion, integrity: prebuildIntegrity },
+			modulePath: moduleEntry(join(dir, 'node_modules', PACKAGE_NAME)),
+			dir,
+		};
+	} catch (error) {
+		rmSync(dir, { recursive: true, force: true });
+		throw error;
 	}
-	return installed();
 }

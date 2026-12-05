@@ -12,6 +12,7 @@ import {
 	type Packument,
 	PACKAGE_NAME,
 	releaseVersions,
+	removeLeftoverInstalls,
 } from '../install.ts';
 import { acquireRunLock } from '../lock.ts';
 import { detectMachine, detectPower, type Machine, mergePower } from '../machine.ts';
@@ -230,6 +231,7 @@ export async function runCommand(
 }
 
 async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths): Promise<number> {
+	removeLeftoverInstalls(paths.installsDir);
 	mkdirSync(paths.dataDir, { recursive: true });
 	let machine = detectMachine(paths.dataDir, paths.configDir);
 	const dropped = runnerEnv().dropped;
@@ -287,11 +289,16 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 				power = mergePower(power, detectPower());
 			}, POWER_SAMPLE_MS);
 			let document: ResultDocument;
+			let installed: InstalledRelease | undefined;
 			try {
-				const installed = await installRelease(version, paths, machine, { packument });
+				installed = await installRelease(version, paths, machine, { packument });
 				document = await benchmarkRelease(installed, manifest, machine, paths, options);
 			} finally {
 				clearInterval(sampler);
+				// The benchmark process has exited by now, so nothing still loads from the install.
+				if (installed) {
+					rmSync(installed.dir, { recursive: true, force: true });
+				}
 			}
 			power = mergePower(power, detectPower());
 			document = { ...document, machine: { ...document.machine, power } };

@@ -9,20 +9,11 @@ import {
 	type Packument,
 	prebuildName,
 	releaseVersions,
-	removeStaleStaging,
+	removeLeftoverInstalls,
 } from '../src/install.ts';
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	utimesSync,
-	writeFileSync,
-} from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 
 const darwin = { os: 'darwin', arch: 'arm64', libc: null } as const;
@@ -134,29 +125,33 @@ describe('installRelease', () => {
 		return { npm, calls };
 	}
 
-	/** Installs the release into the cache through the real path, with npm faked. */
-	async function seedCache(): Promise<string> {
+	it('installs into a fresh private directory after checking integrity', async () => {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		const { npm } = fakeNpm('sha512-root');
-		return (await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm }))
-			.modulePath;
-	}
-
-	const failingNpm = () => {
-		throw new Error('npm should not run for a valid cached install');
-	};
-
-	it('reuses a cached install whose record matches the registry', async () => {
-		const modulePath = await seedCache();
-		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		await expect(
-			installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm: failingNpm })
-		).resolves.toEqual({
+		const { npm, calls } = fakeNpm('sha512-root');
+		const first = await installRelease(version, paths, darwin, {
+			packument,
+			fetch: prebuildFetch,
+			npm,
+		});
+		const second = await installRelease(version, paths, darwin, {
+			packument,
+			fetch: prebuildFetch,
+			npm,
+		});
+		expect(calls).toHaveLength(2);
+		expect(calls[0]).toContain('--ignore-scripts');
+		expect(first).toMatchObject({
 			version,
 			integrity: 'sha512-root',
 			prebuild: { name: prebuild, version, integrity: 'sha512-prebuild' },
-			modulePath,
 		});
+		expect(second.dir).not.toBe(first.dir);
+		expect(first.modulePath).toBe(
+			join(first.dir, 'node_modules', '@harperfast', 'rocksdb-js', 'dist', 'index.mjs')
+		);
+		expect(readdirSync(paths.installsDir).sort()).toEqual(
+			[first.dir, second.dir].map((path) => basename(path)).sort()
+		);
 	});
 
 	it('refuses a release without a prebuild for the platform', async () => {
@@ -173,81 +168,37 @@ describe('installRelease', () => {
 		);
 	});
 
-	it('replaces an interrupted install instead of reusing it', async () => {
-		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		const releaseDir = join(paths.versionsDir, version);
-		mkdirSync(join(releaseDir, 'node_modules'), { recursive: true });
-		writeFileSync(join(releaseDir, 'partial'), '');
-		const { npm, calls } = fakeNpm('sha512-root');
-		const installed = await installRelease(version, paths, darwin, {
-			packument,
-			fetch: prebuildFetch,
-			npm,
-		});
-		expect(calls).toHaveLength(1);
-		expect(calls[0]).toContain('--ignore-scripts');
-		expect(existsSync(join(releaseDir, 'partial'))).toBe(false);
-		expect(JSON.parse(readFileSync(join(releaseDir, 'install.json'), 'utf8'))).toMatchObject({
-			integrity: 'sha512-root',
-		});
-		expect(installed.modulePath).toBe(
-			join(releaseDir, 'node_modules', '@harperfast', 'rocksdb-js', 'dist', 'index.mjs')
-		);
-		expect(readdirSync(paths.versionsDir)).toEqual([version]);
-	});
-
-	it('publishes nothing when the installed integrity differs from the registry', async () => {
+	it('removes the install when the installed integrity differs from the registry', async () => {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
 		const { npm } = fakeNpm('sha512-tampered');
 		await expect(
 			installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm })
 		).rejects.toBeInstanceOf(IntegrityError);
-		expect(readdirSync(paths.versionsDir)).toEqual([]);
+		expect(readdirSync(paths.installsDir)).toEqual([]);
 	});
 
-	it('removes staging directories older than an install can run', () => {
+	it('removes the install when the prebuild has no native binary', async () => {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		const stale = join(paths.versionsDir, '.staging-2.14.0-old');
-		const fresh = join(paths.versionsDir, '.staging-2.14.0-new');
-		mkdirSync(stale, { recursive: true });
-		mkdirSync(fresh, { recursive: true });
-		const hourAgo = new Date(Date.now() - 60 * 60_000);
-		utimesSync(stale, hourAgo, hourAgo);
-		removeStaleStaging(paths.versionsDir);
-		expect(readdirSync(paths.versionsDir)).toEqual(['.staging-2.14.0-new']);
+		const { npm } = fakeNpm('sha512-root');
+		const withoutBinary = (args: string[], cwd: string) => {
+			npm(args, cwd);
+			rmSync(join(cwd, 'node_modules', prebuild, 'rocksdb-js.node'));
+		};
+		await expect(
+			installRelease(version, paths, darwin, {
+				packument,
+				fetch: prebuildFetch,
+				npm: withoutBinary,
+			})
+		).rejects.toThrow(/native binary/);
+		expect(readdirSync(paths.installsDir)).toEqual([]);
 	});
 
-	it('reinstalls a cached release whose native binary is missing', async () => {
-		await seedCache();
+	it('removes installs a killed run left behind', () => {
 		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		rmSync(join(paths.versionsDir, version, 'node_modules', prebuild, 'rocksdb-js.node'));
-		const { npm, calls } = fakeNpm('sha512-root');
-		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
-		expect(calls).toHaveLength(1);
-		expect(
-			existsSync(join(paths.versionsDir, version, 'node_modules', prebuild, 'rocksdb-js.node'))
-		).toBe(true);
-	});
-
-	it('reinstalls a cached release whose lockfile disagrees with its record', async () => {
-		await seedCache();
-		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		writeFileSync(
-			join(paths.versionsDir, version, 'node_modules', '.package-lock.json'),
-			JSON.stringify({ packages: {} })
-		);
-		const { npm, calls } = fakeNpm('sha512-root');
-		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
-		expect(calls).toHaveLength(1);
-	});
-
-	it('reinstalls a cached release whose files were changed', async () => {
-		const modulePath = await seedCache();
-		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		writeFileSync(modulePath, 'export const edited = true;\n');
-		const { npm, calls } = fakeNpm('sha512-root');
-		await installRelease(version, paths, darwin, { packument, fetch: prebuildFetch, npm });
-		expect(calls).toHaveLength(1);
-		expect(readFileSync(modulePath, 'utf8')).toBe('');
+		mkdirSync(join(paths.installsDir, '2.14.0-abc', 'node_modules'), { recursive: true });
+		removeLeftoverInstalls(paths.installsDir);
+		expect(existsSync(paths.installsDir)).toBe(false);
+		expect(() => removeLeftoverInstalls(paths.installsDir)).not.toThrow();
 	});
 });

@@ -4,9 +4,9 @@ Benchmarks published [`@harperfast/rocksdb-js`](https://www.npmjs.com/package/@h
 releases on your machine and submits the results to the rocksdb-js benchmark site, which tracks
 performance by release for each hardware profile.
 
-It only benchmarks **published releases**: each one is installed from npm, and the rocksdb-js
-package and its prebuilt binary are verified against the registry when installed and when the
-cache is reused. To benchmark your own build of rocksdb-js, run `pnpm bench` in the
+It only benchmarks **published releases**: each run installs the release from npm into a private
+directory, verifies the rocksdb-js package and its prebuilt binary against the registry, and deletes
+the install once the release's benchmarks finish. To benchmark your own build of rocksdb-js, run `pnpm bench` in the
 repository instead.
 
 ## Requirements
@@ -58,7 +58,7 @@ lists any it left out.
 The token is saved in `$XDG_CONFIG_HOME/rocksdb-js-bench/.env` (`~/.config/...` by default,
 `%APPDATA%\rocksdb-js-bench\.env` on Windows), readable only by you. The CLI never reads a `.env`
 from the current directory, never accepts the token as an argument, and never passes it to the
-processes it starts. Installed releases and benchmark data live under
+processes it starts. In-progress installs and benchmark data live under
 `$XDG_CACHE_HOME/rocksdb-js-bench` (`~/.cache/...` by default).
 
 ## What a result contains
