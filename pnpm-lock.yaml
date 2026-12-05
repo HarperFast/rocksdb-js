@@ -74,29 +74,29 @@ importers:
         version: 4.1.11(@types/node@26.6.11)(@vitest/coverage-v8@4.1.11)(vite@8.4.1(@types/node@26.6.11))
     optionalDependencies:
       '@harperfast/rocksdb-js-darwin-arm64':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-darwin-x64':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-linux-arm64-glibc':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-linux-arm64-musl':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-linux-x64-glibc':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-linux-x64-musl':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-win32-arm64':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
       '@harperfast/rocksdb-js-win32-x64':
-        specifier: 2.16.0
-        version: 2.16.0
+        specifier: 2.16.1
+        version: 2.16.1
 
 packages:
 
@@ -127,54 +127,54 @@ packages:
   '@harperfast/extended-iterable@1.0.5':
     resolution: {integrity: sha512-4ScXlphaKEa49RpHmqwATq9QI9aUTdWVYDlJkzxhsD7ShJP+pHCYLznMO9n/wREY8jPjRZ59wLJY6HM5yB5Gkw==}
 
-  '@harperfast/rocksdb-js-darwin-arm64@2.16.0':
-    resolution: {integrity: sha512-a5e1bgEcoJq2Uw/ezkC3T07uYR5yo772hvLU3dzEahkO0o09/giBkSKwEGjkvSSzXQPGktjf6QdscI/r+J1wcQ==}
+  '@harperfast/rocksdb-js-darwin-arm64@2.16.1':
+    resolution: {integrity: sha512-sR576sn/bKZFMveesLnrao0Bn4h+upcvcGsMPecWFktBYWX+qF/CpfmZDYsJ9mAjzxuJJKr10SVbmhyadM1tXQ==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [darwin]
 
-  '@harperfast/rocksdb-js-darwin-x64@2.16.0':
-    resolution: {integrity: sha512-7Grl9VE8hGJ7+koApqZkzejIbsRbhZhOV2h33f2Okun+Qu1GXOEdAcXKci3KqZ2xgsml9DFoOpN0NxRnM/WftA==}
+  '@harperfast/rocksdb-js-darwin-x64@2.16.1':
+    resolution: {integrity: sha512-FBrt+XN6wu25W3BcvOa9S+6qsDpgWS84ToXtvYpygVreyQ/u8g9cIqzzx87tO+FNdMACoam4UcBJR6yXNQFrYg==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [darwin]
 
-  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.0':
-    resolution: {integrity: sha512-VdtDhoUnxeodr2Y/y/DVIivX82Z0KaxV7fNueqp+WoHpSoUOkCeDIuaaxfIDDCd7j1C2e/JGIHy5WcmNwOl55w==}
+  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.1':
+    resolution: {integrity: sha512-DGyWl3MNqeGOfRHqffMESlnEoVQySp+Wart1XkyPU9ACgYX6GS/InSTBlt+pR4nlQ01THaA7uA8rXdigoSr3MQ==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.0':
-    resolution: {integrity: sha512-4jXAMk1/9GOd3sXAwwq87Zdelpa32VOlPpef7VPARUKn2TvOdhYXP3dOCt+Vh8Ur72LoBmu0vUsAimW8vOIJlg==}
+  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.1':
+    resolution: {integrity: sha512-cqRKOc7SRc8cjdRR9YBwX1dvDohXamdWhZALpgHoKn0HSB73siTek3+6SKwaB9x7+BB3G9TT4PL1bRglfnzJTA==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.0':
-    resolution: {integrity: sha512-0tHDN2BGaRJCAt+MplKWalsyBbfE3RDmL4fnFyzxxLNus1mleIXVnmmw4mPAgRxEt6hPAJSpW9D/v1qcEtj9jA==}
+  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.1':
+    resolution: {integrity: sha512-VOEk9CSEYOGGBZ1SYlcXYl+oa4vMYisdVazIhZtCtraIfILKBIMuXccRfjVkr+wxOHQsWRd5R7aqGcAyABR9wQ==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@harperfast/rocksdb-js-linux-x64-musl@2.16.0':
-    resolution: {integrity: sha512-MwtsViPnHRV2yXfW3X8bbLl3FiYQO2BSOqXb6HfuXL9qBVbTO2sx4VkF6DnyK0WeT4ZyCtpvs+KVOTdbrb2KMA==}
+  '@harperfast/rocksdb-js-linux-x64-musl@2.16.1':
+    resolution: {integrity: sha512-RzlDhvMwn8GSfSmJO3dUdY3FevPhMncuYNE9TE9YspRJ5Z4RgujjsU22HGSTSR25Bkq/5Nmu3rEXvOmyY9D8Pg==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@harperfast/rocksdb-js-win32-arm64@2.16.0':
-    resolution: {integrity: sha512-fcuIe+VhXzY2diqHMZFeS03u9jmtOfRym8wjTC47+RuP8P8ihng/7gfeTvB7esY6mepVxeb+JJTRIwk1TSVJmg==}
+  '@harperfast/rocksdb-js-win32-arm64@2.16.1':
+    resolution: {integrity: sha512-ft0sMZewCFkKDPocKr1T5S0lJuTXDWgSmS3TPo8HGzImnrrIcY7nuX9spVpRjae2mYK1Z1TaQp2PsVb6ti+SDg==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [win32]
 
-  '@harperfast/rocksdb-js-win32-x64@2.16.0':
-    resolution: {integrity: sha512-fYyhGEBo2UXnAcvyAFqkIWdU+7C9VgOFKOaKU4Vt8l5DZYTTpYoK428ahk9YOqFyuk7LqG2pTU1IzTK3wAGHaw==}
+  '@harperfast/rocksdb-js-win32-x64@2.16.1':
+    resolution: {integrity: sha512-wi2wSBKVDYTfKVYKLYlRe4QbgACpHoi7AUHaVMoo3+X4VIx59pzHFVuoXQqalJgiggtpoibO6AUri0oNyZd18Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [win32]
@@ -1586,28 +1586,28 @@ snapshots:
 
   '@harperfast/extended-iterable@1.0.5': {}
 
-  '@harperfast/rocksdb-js-darwin-arm64@2.16.0':
+  '@harperfast/rocksdb-js-darwin-arm64@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-darwin-x64@2.16.0':
+  '@harperfast/rocksdb-js-darwin-x64@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.0':
+  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.0':
+  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.0':
+  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-x64-musl@2.16.0':
+  '@harperfast/rocksdb-js-linux-x64-musl@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-win32-arm64@2.16.0':
+  '@harperfast/rocksdb-js-win32-arm64@2.16.1':
     optional: true
 
-  '@harperfast/rocksdb-js-win32-x64@2.16.0':
+  '@harperfast/rocksdb-js-win32-x64@2.16.1':
     optional: true
 
   '@isaacs/fs-minipass@4.0.1':
