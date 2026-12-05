@@ -222,6 +222,37 @@ inline std::atomic<int>& flushCompletedDelayActive() {
 	return active;
 }
 
+// One-shot upper bound, in milliseconds, that the first DBDescriptor::flush()
+// parks between its column snapshot and RocksDB's Flush(). It returns as soon as
+// a snapshotted family has been physically dropped, so a fixture can land a drop
+// inside that window without timing it.
+inline std::atomic<int>& flushDropLatchMsFlag() {
+	static std::atomic<int> boundMs{ 0 };
+	return boundMs;
+}
+
+enum FlushDropLatchState : int {
+	FlushDropLatchIdle = 0,
+	FlushDropLatchParked,
+	FlushDropLatchDropped,
+	FlushDropLatchTimedOut,
+};
+
+inline std::atomic<int>& flushDropLatchState() {
+	static std::atomic<int> state{ FlushDropLatchIdle };
+	return state;
+}
+
+inline std::atomic<int>& dropBeforeNativeDelayMsFlag() {
+	static std::atomic<int> delayMs{ 0 };
+	return delayMs;
+}
+
+inline std::atomic<bool>& dropBeforeNativeDelayActive() {
+	static std::atomic<bool> active{ false };
+	return active;
+}
+
 // One-shot close failure injected after finishClose() has cancelled background
 // work, so a retry has to complete without flushing again.
 inline std::atomic<bool>& closeFailureAfterCancelFlag() {
@@ -421,6 +452,12 @@ inline void initializeTestSeams() {
 		);
 		flushCompletedDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_FLUSH_COMPLETED_DELAY_MS"), std::memory_order_relaxed
+		);
+		flushDropLatchMsFlag().store(
+			testDelayMs("ROCKSDB_JS_FLUSH_DROP_LATCH_MS"), std::memory_order_relaxed
+		);
+		dropBeforeNativeDelayMsFlag().store(
+			testDelayMs("ROCKSDB_JS_DROP_BEFORE_NATIVE_DELAY_MS"), std::memory_order_relaxed
 		);
 		openAttachDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_OPEN_ATTACH_DELAY_MS"), std::memory_order_relaxed
