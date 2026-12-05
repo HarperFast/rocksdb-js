@@ -146,7 +146,7 @@ async function runNpm(args: string[], cwd: string): Promise<void> {
 		outcome = await runChild(
 			windows ? 'npm.cmd' : 'npm',
 			args,
-			{ cwd, env: childEnv(), shell: windows, stdio: ['ignore', 'ignore', 'pipe'] },
+			{ cwd, env: childEnv(), shell: windows, stdio: ['ignore', 'ignore', 'inherit'] },
 			INSTALL_TIMEOUT_MS
 		);
 	} catch (error) {
@@ -154,7 +154,7 @@ async function runNpm(args: string[], cwd: string): Promise<void> {
 	}
 	if (outcome.code !== 0) {
 		const status = outcome.timedOut ? 'timed out' : `exit ${outcome.code ?? outcome.signal}`;
-		throw new Error(`npm ${args[0]} failed (${status}): ${outcome.stderr.trim()}`);
+		throw new Error(`npm ${args[0]} failed (${status}); its errors are above`);
 	}
 }
 

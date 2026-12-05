@@ -121,6 +121,12 @@ describe('credentials', () => {
 		expect(other.serverUrl.origin).toBe('https://attacker.example');
 	});
 
+	it('withholds a token saved for a URL that no longer validates', () => {
+		saveCredentials(paths, 'secret', 'http://bench.example/');
+		const credentials = resolveCredentials(paths, { [URL_KEY]: 'https://bench.example' });
+		expect(credentials).toMatchObject({ token: undefined, tokenWithheld: true });
+	});
+
 	it('prefers an environment token and reports it', () => {
 		saveCredentials(paths, 'saved', 'https://bench.example/');
 		const credentials = resolveCredentials(paths, { [TOKEN_KEY]: 'from-env' });

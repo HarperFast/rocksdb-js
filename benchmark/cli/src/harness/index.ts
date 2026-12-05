@@ -77,7 +77,6 @@ export function benchmark(
 	defineBenchmark(definition, rocksdbStore, 'single');
 }
 
-/** A rocksdb-js benchmark whose `setup`/`bench`/`teardown` run in `numWorkers` worker threads. */
 export function workerBenchmark(
 	definition: BenchmarkDefinition<RocksDatabase, RocksDatabaseOptions>
 ): void {

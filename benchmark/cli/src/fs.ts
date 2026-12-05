@@ -26,15 +26,20 @@ export function writeFileAtomic(path: string, contents: string, mode: number = 0
 	syncDirectory(dirname(path));
 }
 
-/** Windows cannot open a directory to sync it; there the rename is as durable as it gets. */
+/**
+ * Best effort: Windows cannot open a directory, and some filesystems (exFAT, FUSE, network mounts)
+ * reject syncing one. The file is already in place, so neither is a reason to report failure.
+ */
 function syncDirectory(dir: string): void {
 	if (process.platform === 'win32') {
 		return;
 	}
-	const fd = openSync(dir, 'r');
 	try {
-		fsyncSync(fd);
-	} finally {
-		closeSync(fd);
-	}
+		const fd = openSync(dir, 'r');
+		try {
+			fsyncSync(fd);
+		} finally {
+			closeSync(fd);
+		}
+	} catch {}
 }

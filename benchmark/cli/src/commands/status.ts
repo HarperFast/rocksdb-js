@@ -95,7 +95,7 @@ export function computeStatus(
 		});
 }
 
-/** Releases `run --missing` benchmarks: missing or stale for this machine, oldest first. */
+/** Missing or stale for this machine, oldest first. */
 export async function pendingVersions(
 	credentials: Credentials,
 	manifest: Manifest,

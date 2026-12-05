@@ -2,14 +2,28 @@ import { runChild, stopActiveChild } from '../src/child.ts';
 import { describe, expect, it } from 'vitest';
 
 describe('runChild', () => {
-	it('captures piped stderr and reports the exit code', async () => {
+	it('reports the exit code', async () => {
 		const outcome = await runChild(
 			process.execPath,
-			['-e', 'process.stderr.write("boom"); process.exit(3)'],
+			['-e', 'process.exit(3)'],
+			{ stdio: 'ignore' },
+			30_000
+		);
+		expect(outcome).toEqual({ code: 3, signal: null, timedOut: false });
+	});
+
+	it('resolves when the child exits even if a process it started holds its stdio open', async () => {
+		const script =
+			"require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 3000)'], { stdio: 'inherit' }).unref()";
+		const started = Date.now();
+		const outcome = await runChild(
+			process.execPath,
+			['-e', script],
 			{ stdio: ['ignore', 'ignore', 'pipe'] },
 			30_000
 		);
-		expect(outcome).toMatchObject({ code: 3, timedOut: false, stderr: 'boom' });
+		expect(outcome.code).toBe(0);
+		expect(Date.now() - started).toBeLessThan(2500);
 	});
 
 	it('kills a child that outlives its deadline', async () => {

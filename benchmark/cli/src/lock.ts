@@ -27,7 +27,9 @@ function publish(path: string, pid: string): boolean {
 		}
 		throw error;
 	} finally {
-		rmSync(temp, { force: true });
+		try {
+			rmSync(temp, { force: true });
+		} catch {}
 	}
 }
 

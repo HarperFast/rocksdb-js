@@ -5,6 +5,7 @@ import { isAbsolute, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 
 const TMPFS_MAGIC = 0x01021994;
+const RAMFS_MAGIC = 0x858458f6;
 
 let targetPromise: Promise<any> | undefined;
 
@@ -33,9 +34,12 @@ function dataDir(): string {
 	const dir = process.env.ROCKSDB_JS_BENCH_DATA_DIR || join('benchmark', 'data');
 	const absolute = isAbsolute(dir) ? dir : resolve(dir);
 	mkdirSync(absolute, { recursive: true });
-	if (process.platform === 'linux' && statfsSync(absolute).type === TMPFS_MAGIC) {
+	if (
+		process.platform === 'linux' &&
+		[TMPFS_MAGIC, RAMFS_MAGIC].includes(statfsSync(absolute).type)
+	) {
 		throw new Error(
-			`Benchmark data directory ${absolute} is on tmpfs; results would measure RAM, not disk`
+			`Benchmark data directory ${absolute} is in memory (tmpfs or ramfs); results would measure RAM, not disk`
 		);
 	}
 	return absolute;

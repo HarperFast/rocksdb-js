@@ -153,11 +153,23 @@ export function resolveCredentials(
 		return { serverUrl, token: env[TOKEN_KEY], tokenWithheld: false, tokenFromEnv: true };
 	}
 	const savedToken = saved[TOKEN_KEY];
-	const savedOrigin = saved[URL_KEY] ? validateServerUrl(saved[URL_KEY]).origin : undefined;
+	const savedOrigin = savedServerOrigin(saved[URL_KEY]);
 	if (savedToken && savedOrigin === serverUrl.origin) {
 		return { serverUrl, token: savedToken, tokenWithheld: false, tokenFromEnv: false };
 	}
 	return { serverUrl, token: undefined, tokenWithheld: Boolean(savedToken), tokenFromEnv: false };
+}
+
+/** A saved URL that no longer validates binds the saved token to nothing, so `setup` can replace it. */
+function savedServerOrigin(url: string | undefined): string | undefined {
+	if (!url) {
+		return undefined;
+	}
+	try {
+		return validateServerUrl(url).origin;
+	} catch {
+		return undefined;
+	}
 }
 
 /** The environment for the npm install: the user's, minus the token (any case on Windows). */

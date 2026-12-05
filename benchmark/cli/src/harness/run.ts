@@ -39,8 +39,10 @@ export async function runSingle(
 	seedRandom(entry.id);
 	const path = createDbPath();
 	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
+	let setupStarted = false;
 	try {
 		ctx.signal?.throwIfAborted();
+		setupStarted = true;
 		await definition.setup?.(benchCtx);
 		ctx.signal?.throwIfAborted();
 		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
@@ -56,11 +58,19 @@ export async function runSingle(
 			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true, signal: ctx.signal });
 	} finally {
 		try {
-			await definition.teardown?.(benchCtx);
+			if (setupStarted) {
+				await definition.teardown?.(benchCtx);
+			}
 		} finally {
-			await store.close(benchCtx.db);
-			await store.afterClose?.();
-			removeDbPath(path);
+			try {
+				await store.close(benchCtx.db);
+			} finally {
+				try {
+					await store.afterClose?.();
+				} finally {
+					removeDbPath(path);
+				}
+			}
 		}
 	}
 }

@@ -4,8 +4,6 @@ export interface ChildOutcome {
 	code: number | null;
 	signal: NodeJS.Signals | null;
 	timedOut: boolean;
-	/** Captured only when `stdio` pipes stderr. */
-	stderr: string;
 }
 
 let activeChild: ChildProcess | undefined;
@@ -16,19 +14,26 @@ function hasExited(child: ChildProcess): boolean {
 
 /**
  * On Windows a `shell: true` child is `cmd.exe`, and killing it leaves the program it started running,
- * so the whole tree is killed.
+ * so the whole tree is killed. Returns false when the tree may still be running.
  */
-function killTree(child: ChildProcess): void {
+function killTree(child: ChildProcess): boolean {
 	if (process.platform === 'win32' && child.pid !== undefined) {
-		spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], { stdio: 'ignore' });
-	} else {
-		child.kill('SIGKILL');
+		const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
+			stdio: 'ignore',
+			timeout: 10_000,
+		});
+		if (result.status === 0) {
+			return true;
+		}
 	}
+	child.kill('SIGKILL');
+	return process.platform !== 'win32';
 }
 
 /**
  * Spawns a child the run waits on, killing it at `timeoutMs`. Only one runs at a time, so a signal
- * handler can find it with `stopActiveChild()`. Resolves on `close`, once piped stderr is complete.
+ * handler can find it with `stopActiveChild()`. Resolves on `exit`: a process the child started may
+ * hold its stdio open, so waiting for `close` could wait forever.
  */
 export function runChild(
 	command: string,
@@ -39,10 +44,6 @@ export function runChild(
 	return new Promise((resolveOutcome, reject) => {
 		const child = spawn(command, args, options);
 		activeChild = child;
-		let stderr = '';
-		child.stderr?.setEncoding('utf8').on('data', (chunk: string) => {
-			stderr = (stderr + chunk).slice(-4000);
-		});
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
@@ -61,17 +62,16 @@ export function runChild(
 				reject(error);
 			}
 		});
-		child.on('exit', release);
-		child.on('close', (code, signal) => {
+		child.on('exit', (code, signal) => {
 			release();
-			resolveOutcome({ code, signal, timedOut, stderr });
+			resolveOutcome({ code, signal, timedOut });
 		});
 	});
 }
 
 /**
- * Kills the running child and resolves `true` once it has exited, or `false` if it is still running
- * after `waitMs`. Resolves `true` at once when there is no child.
+ * Kills the running child and resolves `true` once it and anything it started are gone, or `false`
+ * if that cannot be confirmed within `waitMs`. Resolves `true` at once when there is no child.
  */
 export function stopActiveChild(waitMs: number): Promise<boolean> {
 	const child = activeChild;
@@ -79,11 +79,15 @@ export function stopActiveChild(waitMs: number): Promise<boolean> {
 		return Promise.resolve(true);
 	}
 	return new Promise((resolveStopped) => {
-		const timer = setTimeout(() => resolveStopped(hasExited(child)), waitMs);
+		const timer = setTimeout(() => resolveStopped(false), waitMs);
+		const treeKilled = killTree(child);
 		child.once('exit', () => {
 			clearTimeout(timer);
-			resolveStopped(true);
+			resolveStopped(treeKilled);
 		});
-		killTree(child);
+		if (hasExited(child)) {
+			clearTimeout(timer);
+			resolveStopped(treeKilled);
+		}
 	});
 }

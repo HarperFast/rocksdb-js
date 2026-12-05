@@ -58,7 +58,6 @@ function runtimeCommand(runtime: 'node' | 'bun', runner: string): [string, strin
 	return [process.versions.bun ? 'node' : process.execPath, ['--expose-gc', runner]];
 }
 
-/** Why results measured on this machine right now must not be submitted, if they must not. */
 export function powerRefusal(machine: Pick<Machine, 'power'>): string | undefined {
 	if (machine.power.onAC === false) {
 		return 'on battery power';

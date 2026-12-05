@@ -184,7 +184,9 @@ export function loadMachineId(configDir: string): string {
 			throw error;
 		}
 	} finally {
-		rmSync(temp, { force: true });
+		try {
+			rmSync(temp, { force: true });
+		} catch {}
 	}
 	const existing = readFileSync(file, 'utf8').trim();
 	if (!UUID.test(existing)) {

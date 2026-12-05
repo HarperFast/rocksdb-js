@@ -39,8 +39,9 @@ describe('Realistic write load with workers', () => {
 								}
 							})
 							.catch((error) => {
+								// Conflicts are part of this workload; anything else fails the benchmark.
 								if (error.code !== 'ERR_BUSY' && error.code !== 'ERR_TRANSACTION_ABANDONED') {
-									console.error('Error occurred during transaction:', error);
+									throw error;
 								}
 							});
 					}
