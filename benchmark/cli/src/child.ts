@@ -6,7 +6,18 @@ export interface ChildOutcome {
 	timedOut: boolean;
 }
 
+const KILL_TIMEOUT_MS = 10_000;
+
 let activeChild: ChildProcess | undefined;
+let orphaned = false;
+
+/**
+ * True once a kill could not be confirmed to reach a child's whole process tree. Nothing that child
+ * may still be using (the run lock, its install) may then be released or deleted.
+ */
+export function childMayBeRunning(): boolean {
+	return orphaned;
+}
 
 function hasExited(child: ChildProcess): boolean {
 	return child.pid === undefined || child.exitCode !== null || child.signalCode !== null;
@@ -16,18 +27,19 @@ function hasExited(child: ChildProcess): boolean {
  * On Windows a `shell: true` child is `cmd.exe`, and killing it leaves the program it started running,
  * so the whole tree is killed. Returns false when the tree may still be running.
  */
-function killTree(child: ChildProcess): boolean {
-	if (process.platform === 'win32' && child.pid !== undefined) {
+function killTree(child: ChildProcess, timeoutMs: number): boolean {
+	let killed = process.platform !== 'win32';
+	if (!killed && child.pid !== undefined) {
 		const result = spawnSync('taskkill', ['/T', '/F', '/PID', String(child.pid)], {
 			stdio: 'ignore',
-			timeout: 10_000,
+			timeout: timeoutMs,
 		});
-		if (result.status === 0) {
-			return true;
-		}
+		// 128: the process had already exited.
+		killed = result.status === 0 || result.status === 128;
 	}
 	child.kill('SIGKILL');
-	return process.platform !== 'win32';
+	orphaned ||= !killed;
+	return killed;
 }
 
 /**
@@ -47,7 +59,7 @@ export function runChild(
 		let timedOut = false;
 		const timer = setTimeout(() => {
 			timedOut = true;
-			killTree(child);
+			killTree(child, KILL_TIMEOUT_MS);
 		}, timeoutMs);
 		const release = () => {
 			clearTimeout(timer);
@@ -79,8 +91,9 @@ export function stopActiveChild(waitMs: number): Promise<boolean> {
 		return Promise.resolve(true);
 	}
 	return new Promise((resolveStopped) => {
-		const timer = setTimeout(() => resolveStopped(false), waitMs);
-		const treeKilled = killTree(child);
+		const deadline = Date.now() + waitMs;
+		const treeKilled = killTree(child, waitMs);
+		const timer = setTimeout(() => resolveStopped(false), Math.max(0, deadline - Date.now()));
 		child.once('exit', () => {
 			clearTimeout(timer);
 			resolveStopped(treeKilled);

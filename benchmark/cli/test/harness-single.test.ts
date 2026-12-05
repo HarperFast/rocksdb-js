@@ -1,6 +1,6 @@
 import { register, type Store } from '../src/harness/registry.ts';
 import { runSingle } from '../src/harness/run.ts';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -109,6 +109,27 @@ describe('runSingle', () => {
 			closed: true,
 			calls: [],
 		});
+	});
+
+	it('keeps the database directory when close fails', async () => {
+		const recorder = recordingContext();
+		let opened = '';
+		const failingStore: Store = {
+			name: 'close-fails',
+			open: (path: string) => {
+				mkdirSync(path, { recursive: true });
+				opened = path;
+				return {};
+			},
+			close: () => {
+				throw new Error('close failed');
+			},
+		};
+		const entry = register({ name: 'close fails', bench() {} }, failingStore, 'single', [
+			'runSingle',
+		]);
+		await expect(runSingle(recorder.ctx, entry)).rejects.toThrow('close failed');
+		expect(existsSync(opened)).toBe(true);
 	});
 
 	it('does not measure once the test is aborted', async () => {

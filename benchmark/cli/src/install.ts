@@ -1,4 +1,4 @@
-import { runChild } from './child.ts';
+import { childMayBeRunning, runChild } from './child.ts';
 import { childEnv, type Paths } from './config.ts';
 import type { Machine } from './machine.ts';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -109,7 +109,6 @@ export interface LockedPackage {
 	integrity: string;
 }
 
-/** What npm recorded for each package it installed into `dir`, keyed by its `node_modules/...` path. */
 function readLock(dir: string): Record<string, Partial<LockedPackage>> {
 	return readJson(join(dir, 'node_modules', '.package-lock.json')).packages ?? {};
 }
@@ -242,9 +241,11 @@ export async function installRelease(
 			dir,
 		};
 	} catch (error) {
-		try {
-			rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
-		} catch {}
+		if (!childMayBeRunning()) {
+			try {
+				rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+			} catch {}
+		}
 		throw error;
 	}
 }

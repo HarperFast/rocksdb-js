@@ -38,37 +38,45 @@ export async function runSingle(
 	const { definition, store } = entry;
 	seedRandom(entry.id);
 	const path = createDbPath();
-	const benchCtx: BenchmarkContext = { db: await store.open(path, definition.dbOptions) };
+	let benchCtx: BenchmarkContext | undefined;
 	let setupStarted = false;
+	let closed = false;
 	try {
+		benchCtx = { db: await store.open(path, definition.dbOptions) };
 		ctx.signal?.throwIfAborted();
 		setupStarted = true;
 		await definition.setup?.(benchCtx);
 		ctx.signal?.throwIfAborted();
 		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
 		// which would leave that call running into the warmup. Run the probe here and await it.
-		const probe = definition.bench(benchCtx);
+		const context = benchCtx;
+		const probe = definition.bench(context);
 		const isAsync = typeof (probe as PromiseLike<unknown> | undefined)?.then === 'function';
 		if (isAsync) {
 			await probe;
 		}
 		ctx.signal?.throwIfAborted();
 		await ctx
-			.bench(entry.name, { async: isAsync }, () => definition.bench(benchCtx))
+			.bench(entry.name, { async: isAsync }, () => definition.bench(context))
 			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true, signal: ctx.signal });
 	} finally {
 		try {
-			if (setupStarted) {
+			if (setupStarted && benchCtx) {
 				await definition.teardown?.(benchCtx);
 			}
 		} finally {
 			try {
-				await store.close(benchCtx.db);
+				if (benchCtx) {
+					await store.close(benchCtx.db);
+				}
+				await store.afterClose?.();
+				closed = true;
 			} finally {
-				try {
-					await store.afterClose?.();
-				} finally {
+				// A database that failed to close may still be open; keep it for inspection.
+				if (closed) {
 					removeDbPath(path);
+				} else {
+					console.warn(`Benchmark "${entry.id}" did not close cleanly; keeping ${path}`);
 				}
 			}
 		}

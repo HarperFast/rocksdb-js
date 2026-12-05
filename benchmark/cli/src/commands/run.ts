@@ -1,5 +1,5 @@
 import { submitResult, whoami } from '../api.ts';
-import { runChild, stopActiveChild } from '../child.ts';
+import { childMayBeRunning, runChild, stopActiveChild } from '../child.ts';
 import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
 import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
@@ -213,7 +213,13 @@ export async function runCommand(
 	} finally {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);
-		releaseLock();
+		if (childMayBeRunning()) {
+			console.error(
+				`A child process may still be running; keeping the run lock in ${paths.cacheDir} until you confirm it has exited.`
+			);
+		} else {
+			releaseLock();
+		}
 	}
 }
 
@@ -247,6 +253,11 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 	mkdirSync(outDir, { recursive: true });
 	let failures = 0;
 	for (const version of versions) {
+		if (childMayBeRunning()) {
+			console.error('Stopping: a timed-out child process could not be confirmed stopped.');
+			failures++;
+			break;
+		}
 		if (semver.lt(version, manifest.minimumVersion)) {
 			console.log(`${version}: skipped, below the suite minimum ${manifest.minimumVersion}`);
 			continue;
@@ -282,8 +293,7 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 				document = await benchmarkRelease(installed, manifest, machine, paths, options);
 			} finally {
 				clearInterval(sampler);
-				// The benchmark process has exited by now, so nothing still loads from the install.
-				if (installed) {
+				if (installed && !childMayBeRunning()) {
 					removeQuietly(installed.dir);
 				}
 			}
