@@ -50,6 +50,11 @@ another `XDG_CACHE_HOME`. The lock also makes every install under the cache
 directory belong to the run holding it, so a run removes whatever an earlier, killed run left
 there (`removeLeftoverInstalls` in `src/install.ts`).
 
+That depends on every process a run started being gone before it releases the lock or deletes an
+install (`src/child.ts`). POSIX children lead their own process group, which is killed and polled
+until empty. Windows has no equivalent check after a normal exit, so `run` refuses Windows
+(`platformRefusal` in `src/commands/run.ts`) until #1232 adds one.
+
 ## A failed worker fails the benchmark
 
 `BenchmarkWorker` in `src/harness/run.ts` rejects the phase in flight when a worker posts an error,

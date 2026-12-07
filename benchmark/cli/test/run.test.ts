@@ -1,4 +1,9 @@
-import { measurementMismatch, powerRefusal, selectVersions } from '../src/commands/run.ts';
+import {
+	measurementMismatch,
+	platformRefusal,
+	powerRefusal,
+	selectVersions,
+} from '../src/commands/run.ts';
 import type { Packument } from '../src/install.ts';
 import { describe, expect, it } from 'vitest';
 
@@ -39,5 +44,13 @@ describe('measurementMismatch', () => {
 		expect(measurementMismatch({ vitest: '5.1.1', tinybench: '6.3.0' }, manifest)).toMatch(
 			/Tinybench 6\.3\.0.*Tinybench 6\.2\.5; reinstall/
 		);
+	});
+});
+
+describe('platformRefusal', () => {
+	it('refuses Windows only', () => {
+		expect(platformRefusal('win32')).toMatch(/Windows is not supported/);
+		expect(platformRefusal('darwin')).toBeUndefined();
+		expect(platformRefusal('linux')).toBeUndefined();
 	});
 });

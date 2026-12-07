@@ -188,11 +188,26 @@ export function selectVersions(
 	return releaseVersions(packument).filter((version) => semver.satisfies(version, range));
 }
 
+/**
+ * Windows is refused because a run cannot confirm that a child's descendants are gone after a
+ * normal exit, so it could release the lock and delete an install a survivor still uses (#1232).
+ */
+export function platformRefusal(platform: NodeJS.Platform): string | undefined {
+	if (platform === 'win32') {
+		return 'Benchmarking on Windows is not supported yet (https://github.com/HarperFast/rocksdb-js/issues/1232); status, submit, setup and whoami still work.';
+	}
+}
+
 export async function runCommand(
 	options: RunOptions,
 	manifest: Manifest,
 	paths: Paths
 ): Promise<number> {
+	const refusal = platformRefusal(process.platform);
+	if (refusal) {
+		console.error(refusal);
+		return 1;
+	}
 	const selectors = [
 		options.version !== undefined,
 		options.versions !== undefined,
@@ -207,6 +222,7 @@ export async function runCommand(
 	// The lock is released only once the child has exited: released earlier, a second run could start
 	// beside it and delete the install it still has loaded. A child that outlives the wait keeps the
 	// lock, which the next run then refuses with the path to delete.
+	const keptLockMessage = `A child process may still be running; keeping the run lock in ${paths.cacheDir} until you confirm it has exited.`;
 	let stopping = false;
 	const onSignal = (signal: NodeJS.Signals) => {
 		if (stopping) {
@@ -218,6 +234,8 @@ export async function runCommand(
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
 			if (stopped && !childMayBeRunning()) {
 				releaseLock();
+			} else {
+				console.error(keptLockMessage);
 			}
 			process.exit(SIGNAL_EXIT_CODES[signal] ?? 1);
 		});
@@ -236,9 +254,7 @@ export async function runCommand(
 			process.off(signal, onSignal);
 		}
 		if (childMayBeRunning()) {
-			console.error(
-				`A child process may still be running; keeping the run lock in ${paths.cacheDir} until you confirm it has exited.`
-			);
+			console.error(keptLockMessage);
 		} else {
 			releaseLock();
 		}

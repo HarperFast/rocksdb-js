@@ -73,7 +73,7 @@ export function acquireRunLock(dir: string): () => void {
 			throw error;
 		}
 		if (isAlive(Number(holder))) {
-			throw new Error(`Another rocksdb-js-bench run (pid ${holder}) is using this machine`);
+			throw new Error(`Another rocksdb-js-bench run (pid ${holder}) holds ${path}`);
 		}
 		throw new Error(
 			`A rocksdb-js-bench run (pid ${holder}) exited without releasing ${path}; delete it if no other run is in progress`

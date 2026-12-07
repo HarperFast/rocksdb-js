@@ -12,7 +12,9 @@ repository instead.
 ## Requirements
 
 - Node.js 22.18+ or 24+, with `npm` on the `PATH` (used to install releases)
-- A prebuilt binary for your platform (darwin, linux glibc/musl, or win32; x64 or arm64)
+- macOS or Linux (glibc or musl), x64 or arm64, with a prebuilt binary for it. `run` refuses Windows
+  until it can confirm a release's processes are gone
+  ([#1232](https://github.com/HarperFast/rocksdb-js/issues/1232)); the other commands work there.
 - To submit: membership in the HarperFast GitHub organization
 
 ## Quick start

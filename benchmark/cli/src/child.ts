@@ -107,6 +107,10 @@ export function runChild(
 	if (stopRequested) {
 		return Promise.reject(new Error('Stopping; not starting another process'));
 	}
+	// stopActiveChild tracks one child.
+	if (active) {
+		return Promise.reject(new Error('Another child process is still running'));
+	}
 	const child = spawn(command, args, {
 		...options,
 		detached: process.platform !== 'win32',
@@ -114,7 +118,24 @@ export function runChild(
 	let timedOut = false;
 	let timer: NodeJS.Timeout | undefined;
 	let giveUp: NodeJS.Timeout | undefined;
-	const outcome = new Promise<ChildOutcome>((resolveOutcome, reject) => {
+	let finish!: () => void;
+	const entry: Active = { child, done: new Promise<void>((resolve) => (finish = resolve)) };
+	active = entry;
+	const outcome = new Promise<ChildOutcome>((resolveOutcome, rejectOutcome) => {
+		// Ownership ends before the caller resumes, so it can start its next child straight away.
+		const settle = (result: ChildOutcome | Error) => {
+			clearTimeout(timer);
+			clearTimeout(giveUp);
+			if (active === entry) {
+				active = undefined;
+			}
+			finish();
+			if (result instanceof Error) {
+				rejectOutcome(result);
+			} else {
+				resolveOutcome(result);
+			}
+		};
 		timer = setTimeout(() => {
 			timedOut = true;
 			killTree(child, KILL_TIMEOUT_MS);
@@ -126,36 +147,21 @@ export function runChild(
 				for (const stream of child.stdio) {
 					(stream as { unref?: () => void } | null)?.unref?.();
 				}
-				reject(unconfirmed());
+				settle(unconfirmed());
 			}, KILL_TIMEOUT_MS);
 		}, timeoutMs);
 		// A failed kill also emits `error`; only a failed spawn means there is no child to wait for.
 		child.on('error', (error) => {
 			if (child.pid === undefined) {
-				reject(error);
+				settle(error);
 			}
 		});
 		child.on('exit', (code, signal) => {
 			clearTimeout(giveUp);
 			void reapGroup(child.pid).then((reaped) =>
-				reaped ? resolveOutcome({ code, signal, timedOut }) : reject(unconfirmed())
+				settle(reaped ? { code, signal, timedOut } : unconfirmed())
 			);
 		});
-	});
-	const entry: Active = {
-		child,
-		done: outcome.then(
-			() => {},
-			() => {}
-		),
-	};
-	active = entry;
-	void entry.done.then(() => {
-		clearTimeout(timer);
-		clearTimeout(giveUp);
-		if (active === entry) {
-			active = undefined;
-		}
 	});
 	return outcome;
 }

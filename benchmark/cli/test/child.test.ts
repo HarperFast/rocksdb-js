@@ -15,6 +15,17 @@ function isAlive(pid: number): boolean {
 }
 
 describe('runChild', () => {
+	it('runs one child at a time and frees the slot before the caller resumes', async () => {
+		const first = runChild(process.execPath, ['-e', ''], { stdio: 'ignore' }, 30_000);
+		await expect(
+			runChild(process.execPath, ['-e', ''], { stdio: 'ignore' }, 30_000)
+		).rejects.toThrow(/still running/);
+		await first;
+		await expect(
+			runChild(process.execPath, ['-e', ''], { stdio: 'ignore' }, 30_000)
+		).resolves.toMatchObject({ code: 0 });
+	});
+
 	it('reports the exit code', async () => {
 		const outcome = await runChild(
 			process.execPath,
