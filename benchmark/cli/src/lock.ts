@@ -34,7 +34,7 @@ function publish(path: string, pid: string): boolean {
 }
 
 /**
- * Allows one benchmark run per machine: two would measure each other, and a run removes installs
+ * Allows one benchmark run per cache directory: two would measure each other, and a run removes installs
  * left in the cache directory on the assumption that no other run owns them. A lock whose holder is gone is not taken over automatically, because concurrent takeovers
  * can leave two runs holding it; the error names the file to delete. Returns the release.
  */

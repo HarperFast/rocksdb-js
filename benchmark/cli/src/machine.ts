@@ -204,7 +204,7 @@ export function detectMachine(dataDir: string, configDir: string): Machine {
 		arch: process.arch,
 		libc: detectLibc(),
 		cpuModel: cpus[0]?.model ?? 'unknown',
-		cpuCores: cpus.length,
+		cpuCores: cpus.length || os.availableParallelism(),
 		memoryBytes: os.totalmem(),
 		storage: detectStorage(dataDir),
 		power: detectPower(),

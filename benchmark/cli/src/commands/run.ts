@@ -19,6 +19,7 @@ import { acquireRunLock } from '../lock.ts';
 import { detectMachine, detectPower, type Machine, mergePower } from '../machine.ts';
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
+import { type MeasurementVersions, measurementVersions } from '../versions.ts';
 import { pendingVersions } from './status.ts';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
@@ -123,11 +124,9 @@ async function benchmarkRelease(
 		if (raw.versions.rocksdbJs !== installed.version) {
 			throw new Error(`Loaded rocksdb-js ${raw.versions.rocksdbJs}, expected ${installed.version}`);
 		}
-		const { vitest, tinybench } = raw.measurement;
-		if (vitest !== manifest.vitest || tinybench !== manifest.tinybench) {
-			throw new Error(
-				`Measured with Vitest ${vitest} and Tinybench ${tinybench}, but the workload hashes are for Vitest ${manifest.vitest} and Tinybench ${manifest.tinybench}; reinstall the CLI`
-			);
+		const mismatch = measurementMismatch(raw.measurement, manifest);
+		if (mismatch) {
+			throw new Error(mismatch);
 		}
 		if (interrupted) {
 			throw new Error('Interrupted');
@@ -246,7 +245,22 @@ export async function runCommand(
 	}
 }
 
+export function measurementMismatch(
+	{ vitest, tinybench }: MeasurementVersions,
+	manifest: Pick<Manifest, 'vitest' | 'tinybench'>
+): string | undefined {
+	if (vitest !== manifest.vitest || tinybench !== manifest.tinybench) {
+		return `Measured with Vitest ${vitest} and Tinybench ${tinybench}, but the workload hashes are for Vitest ${manifest.vitest} and Tinybench ${manifest.tinybench}; reinstall the CLI`;
+	}
+}
+
 async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths): Promise<number> {
+	// Checked again per release against what the runner loaded; this refuses before any install.
+	const mismatch = measurementMismatch(measurementVersions(import.meta.url), manifest);
+	if (mismatch) {
+		console.error(mismatch);
+		return 1;
+	}
 	removeLeftoverInstalls(paths.installsDir);
 	mkdirSync(paths.dataDir, { recursive: true });
 	let machine = detectMachine(paths.dataDir, paths.configDir);

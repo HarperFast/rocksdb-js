@@ -121,6 +121,11 @@ export function runChild(
 			// A child SIGKILL cannot end (uninterruptible I/O) may never exit.
 			giveUp = setTimeout(() => {
 				orphaned = true;
+				// Keeps the unkillable child from holding the CLI open; the lock stays held.
+				child.unref();
+				for (const stream of child.stdio) {
+					(stream as { unref?: () => void } | null)?.unref?.();
+				}
 				reject(unconfirmed());
 			}, KILL_TIMEOUT_MS);
 		}, timeoutMs);
@@ -169,6 +174,7 @@ export async function stopActiveChild(waitMs: number): Promise<boolean> {
 			delay(Math.max(0, deadline - Date.now()), false, { ref: false }),
 		]);
 		if (!finished) {
+			orphaned = true;
 			return false;
 		}
 	}

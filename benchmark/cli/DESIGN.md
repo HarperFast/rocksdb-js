@@ -29,9 +29,10 @@ feature the release lacks. The CLI passes the resolved list to the harness in
 `workloadHash` (`src/workload.ts`) covers the built suite file and every module it reaches through
 relative imports, plus the two modules started by path rather than imported: the runner, which
 holds the Vitest options, and the worker entry. It also covers the Vitest and Tinybench versions
-the manifest was built with, and `benchmarkRelease` (`src/commands/run.ts`) refuses a run whose
-resolved versions differ, since an installed CLI resolves Tinybench through a range. Trend lines
-connect only equal hashes. Two consequences:
+the manifest was built with. Tinybench is pinned, but an installed CLI can still resolve another
+copy, so `runReleases` (`src/commands/run.ts`) refuses to start when the resolved versions differ,
+and `benchmarkRelease` checks again against what the runner loaded. Trend lines connect only equal
+hashes. Two consequences:
 
 - Anything a benchmark's behavior depends on must be reachable that way, and its test data must
   come from the harness's seeded `random()` (seeded from the id), not `Math.random()` in setup.
@@ -44,7 +45,8 @@ The benchmark process gets an allowlisted environment (`runnerEnv` in `src/confi
 user's: rocksdb-js reads tuning and test switches from `ROCKSDB_JS_*` variables and Node.js reads
 `NODE_OPTIONS`, and an inherited one would change what is measured while the result claims the
 release's defaults. For the same reason `acquireRunLock` (`src/lock.ts`) allows one run per
-machine: two would measure each other. The lock also makes every install under the cache
+cache directory: two would measure each other. It does not exclude a run by another user or with
+another `XDG_CACHE_HOME`. The lock also makes every install under the cache
 directory belong to the run holding it, so a run removes whatever an earlier, killed run left
 there (`removeLeftoverInstalls` in `src/install.ts`).
 

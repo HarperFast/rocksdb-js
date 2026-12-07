@@ -1,4 +1,4 @@
-import { powerRefusal, selectVersions } from '../src/commands/run.ts';
+import { measurementMismatch, powerRefusal, selectVersions } from '../src/commands/run.ts';
 import type { Packument } from '../src/install.ts';
 import { describe, expect, it } from 'vitest';
 
@@ -29,5 +29,15 @@ describe('powerRefusal', () => {
 		expect(powerRefusal({ power: { onAC: true, lowPowerMode: true } })).toMatch(/low-power/);
 		expect(powerRefusal({ power: { onAC: true, lowPowerMode: false } })).toBeUndefined();
 		expect(powerRefusal({ power: { onAC: null, lowPowerMode: null } })).toBeUndefined();
+	});
+});
+
+describe('measurementMismatch', () => {
+	it('accepts the manifest versions and names a mismatch', () => {
+		const manifest = { vitest: '5.1.1', tinybench: '6.2.5' };
+		expect(measurementMismatch(manifest, manifest)).toBeUndefined();
+		expect(measurementMismatch({ vitest: '5.1.1', tinybench: '6.3.0' }, manifest)).toMatch(
+			/Tinybench 6\.3\.0.*Tinybench 6\.2\.5; reinstall/
+		);
 	});
 });

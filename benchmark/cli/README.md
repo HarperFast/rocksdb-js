@@ -41,7 +41,8 @@ pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
 | `whoami`                | Shows the GitHub account and org membership of the saved token.                                                                                                                                                                                    |
 
 Each release runs in its own process with a deadline (`--timeout`, minutes, default 120). Only one
-run can use a machine at a time.
+run at a time can use a cache directory (one per user by default), so don't run two as
+different users on one machine.
 
 The benchmark process gets a minimal environment. `ROCKSDB_JS_*` tuning and test variables and
 `NODE_OPTIONS` are not passed to it, so a result always measures the release's defaults; the CLI
