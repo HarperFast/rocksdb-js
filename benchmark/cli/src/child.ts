@@ -72,9 +72,9 @@ async function reapGroup(pid: number | undefined): Promise<boolean> {
 	if (process.platform === 'win32' || pid === undefined || !groupAlive(pid)) {
 		return true;
 	}
-	const deadline = Date.now() + KILL_TIMEOUT_MS;
+	const deadline = performance.now() + KILL_TIMEOUT_MS;
 	while (groupAlive(pid)) {
-		if (Date.now() >= deadline) {
+		if (performance.now() >= deadline) {
 			orphaned = true;
 			return false;
 		}
@@ -173,11 +173,11 @@ export function runChild(
 export async function stopActiveChild(waitMs: number): Promise<boolean> {
 	const entry = active;
 	if (entry) {
-		const deadline = Date.now() + waitMs;
+		const deadline = performance.now() + waitMs;
 		killTree(entry.child, waitMs);
 		const finished = await Promise.race([
 			entry.done.then(() => true),
-			delay(Math.max(0, deadline - Date.now()), false, { ref: false }),
+			delay(Math.max(0, deadline - performance.now()), false, { ref: false }),
 		]);
 		if (!finished) {
 			orphaned = true;

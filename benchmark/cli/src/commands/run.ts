@@ -49,13 +49,13 @@ export interface RunOptions {
 	timeoutMinutes: number;
 }
 
-/** A failed cleanup must not discard a finished result, so it only warns. */
 /**
  * What this run created and still owns. A signal exits without running `finally`, so the handler
  * removes these itself once the child is confirmed stopped.
  */
 const ownedPaths = new Set<string>();
 
+/** A failed cleanup must not discard a finished result, so it only warns. */
 function removeQuietly(path: string): void {
 	try {
 		rmSync(path, { recursive: true, force: true, maxRetries: 3 });
@@ -93,6 +93,7 @@ async function benchmarkRelease(
 	const rawOut = join(tmpdir(), `rocksdb-js-bench-${runId}.json`);
 	mkdirSync(dataDir, { recursive: true });
 	ownedPaths.add(dataDir);
+	ownedPaths.add(rawOut);
 	const runner = fileURLToPath(new URL('../runner.mjs', import.meta.url));
 	const [command, args] = runtimeCommand(options.runtime, runner);
 	const { env } = runnerEnv();
@@ -165,6 +166,7 @@ async function benchmarkRelease(
 		};
 	} finally {
 		removeQuietly(rawOut);
+		ownedPaths.delete(rawOut);
 		ownedPaths.delete(dataDir);
 		if (childMayBeRunning()) {
 			console.warn(`A benchmark process may still be using ${dataDir}; it was kept`);
@@ -287,14 +289,16 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 		console.error(mismatch);
 		return 1;
 	}
-	// Installs left by a run that did not finish are not removed: the lock proves only that its parent
+	// What a run that did not finish left is not removed: the lock proves only that its parent
 	// exited, and a process it started may still be using one (#1232).
-	mkdirSync(paths.installsDir, { recursive: true });
-	const leftovers = readdirSync(paths.installsDir);
-	if (leftovers.length > 0) {
-		console.warn(
-			`${leftovers.length} install(s) from a run that did not finish are in ${paths.installsDir}; delete them once no rocksdb-js-bench process is running.`
-		);
+	for (const dir of [paths.installsDir, paths.dataDir]) {
+		mkdirSync(dir, { recursive: true });
+		const leftovers = readdirSync(dir);
+		if (leftovers.length > 0) {
+			console.warn(
+				`${leftovers.length} entries from a run that did not finish are in ${dir}; delete them once no rocksdb-js-bench process is running.`
+			);
+		}
 	}
 	const runInstalls = mkdtempSync(join(paths.installsDir, 'run-'));
 	ownedPaths.add(runInstalls);
