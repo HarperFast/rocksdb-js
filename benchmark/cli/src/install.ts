@@ -161,14 +161,6 @@ async function runNpm(args: string[], cwd: string): Promise<void> {
 }
 
 /**
- * Removes installs a crashed or killed run left behind. Call it only while holding the run lock
- * (`acquireRunLock`): every install belongs to the run that holds it, so any found then is stale.
- */
-export function removeLeftoverInstalls(installsDir: string): void {
-	rmSync(installsDir, { recursive: true, force: true });
-}
-
-/**
  * Installs a published release into a fresh private directory, with scripts disabled, and checks the
  * root package and its platform prebuild against the registry's integrity. Nothing is reused between
  * runs, so there is no cache to validate; the caller removes `dir` once the benchmark process that

@@ -13,7 +13,6 @@ import {
 	type Packument,
 	PACKAGE_NAME,
 	releaseVersions,
-	removeLeftoverInstalls,
 } from '../install.ts';
 import { acquireRunLock } from '../lock.ts';
 import { detectMachine, detectPower, type Machine, mergePower } from '../machine.ts';
@@ -22,7 +21,7 @@ import { assembleResults, type RawRun, type ResultDocument } from '../result.ts'
 import { type MeasurementVersions, measurementVersions } from '../versions.ts';
 import { pendingVersions } from './status.ts';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -50,7 +49,13 @@ export interface RunOptions {
 	timeoutMinutes: number;
 }
 
-/** A failed cleanup must not discard a finished result; the next run removes what is left. */
+/** A failed cleanup must not discard a finished result, so it only warns. */
+/**
+ * What this run created and still owns. A signal exits without running `finally`, so the handler
+ * removes these itself once the child is confirmed stopped.
+ */
+const ownedPaths = new Set<string>();
+
 function removeQuietly(path: string): void {
 	try {
 		rmSync(path, { recursive: true, force: true, maxRetries: 3 });
@@ -87,6 +92,7 @@ async function benchmarkRelease(
 	const dataDir = join(paths.dataDir, runId);
 	const rawOut = join(tmpdir(), `rocksdb-js-bench-${runId}.json`);
 	mkdirSync(dataDir, { recursive: true });
+	ownedPaths.add(dataDir);
 	const runner = fileURLToPath(new URL('../runner.mjs', import.meta.url));
 	const [command, args] = runtimeCommand(options.runtime, runner);
 	const { env } = runnerEnv();
@@ -159,6 +165,7 @@ async function benchmarkRelease(
 		};
 	} finally {
 		removeQuietly(rawOut);
+		ownedPaths.delete(dataDir);
 		if (childMayBeRunning()) {
 			console.warn(`A benchmark process may still be using ${dataDir}; it was kept`);
 		} else if (succeeded || interrupted) {
@@ -233,6 +240,9 @@ export async function runCommand(
 		refuseNewChildren();
 		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
 			if (stopped && !childMayBeRunning()) {
+				for (const path of ownedPaths) {
+					removeQuietly(path);
+				}
 				releaseLock();
 			} else {
 				console.error(keptLockMessage);
@@ -277,7 +287,32 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 		console.error(mismatch);
 		return 1;
 	}
-	removeLeftoverInstalls(paths.installsDir);
+	// Installs left by a run that did not finish are not removed: the lock proves only that its parent
+	// exited, and a process it started may still be using one (#1232).
+	mkdirSync(paths.installsDir, { recursive: true });
+	const leftovers = readdirSync(paths.installsDir);
+	if (leftovers.length > 0) {
+		console.warn(
+			`${leftovers.length} install(s) from a run that did not finish are in ${paths.installsDir}; delete them once no rocksdb-js-bench process is running.`
+		);
+	}
+	const runInstalls = mkdtempSync(join(paths.installsDir, 'run-'));
+	ownedPaths.add(runInstalls);
+	try {
+		return await benchmarkReleases(options, manifest, { ...paths, installsDir: runInstalls });
+	} finally {
+		if (!childMayBeRunning()) {
+			removeQuietly(runInstalls);
+			ownedPaths.delete(runInstalls);
+		}
+	}
+}
+
+async function benchmarkReleases(
+	options: RunOptions,
+	manifest: Manifest,
+	paths: Paths
+): Promise<number> {
 	mkdirSync(paths.dataDir, { recursive: true });
 	let machine = detectMachine(paths.dataDir, paths.configDir);
 	const dropped = runnerEnv().dropped;

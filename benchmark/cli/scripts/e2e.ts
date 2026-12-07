@@ -63,6 +63,9 @@ try {
 		'cli.mjs'
 	);
 	const manifest = JSON.parse(readFileSync(join(cli, '..', '..', 'manifest.json'), 'utf8'));
+	// An unfinished run's install: its owner is unproven, so the run must leave it alone.
+	const installs = join(work, 'cache', 'rocksdb-js-bench', 'installs');
+	mkdirSync(join(installs, 'unfinished'), { recursive: true });
 	execFileSync(
 		process.execPath,
 		[cli, 'run', '--versions', `${OLD} || ${NEW}`, '--mode', 'essential', '--out', out],
@@ -84,10 +87,9 @@ try {
 	);
 	const byVersion = new Map(documents.map((document) => [document.rocksdbJs.version, document]));
 	check(byVersion.size === 2, `one result document for each of ${OLD} and ${NEW}`);
-	const installs = join(work, 'cache', 'rocksdb-js-bench', 'installs');
 	check(
-		!existsSync(installs) || readdirSync(installs).length === 0,
-		'every release install was removed after its run'
+		readdirSync(installs).join() === 'unfinished',
+		"every release install was removed after its run, and an earlier run's install was kept"
 	);
 	const getMany = manifest.benchmarks.filter(
 		(benchmark: any) => benchmark.mode === 'essential' && benchmark.requires.includes('getMany')

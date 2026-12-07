@@ -9,7 +9,6 @@ import {
 	type Packument,
 	prebuildName,
 	releaseVersions,
-	removeLeftoverInstalls,
 } from '../src/install.ts';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -194,13 +193,5 @@ describe('installRelease', () => {
 			})
 		).rejects.toThrow(/native binary/);
 		expect(readdirSync(paths.installsDir)).toEqual([]);
-	});
-
-	it('removes installs a killed run left behind', () => {
-		const paths = resolvePaths({ XDG_CACHE_HOME: dir }, 'linux', dir);
-		mkdirSync(join(paths.installsDir, '2.14.0-abc', 'node_modules'), { recursive: true });
-		removeLeftoverInstalls(paths.installsDir);
-		expect(existsSync(paths.installsDir)).toBe(false);
-		expect(() => removeLeftoverInstalls(paths.installsDir)).not.toThrow();
 	});
 });
