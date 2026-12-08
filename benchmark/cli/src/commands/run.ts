@@ -89,7 +89,8 @@ async function benchmarkRelease(
 ): Promise<ResultDocument> {
 	const features = featuresFor(installed.version);
 	const runId = randomBytes(6).toString('hex');
-	const dataDir = join(paths.dataDir, runId);
+	// The `run-` prefix marks what this CLI created in a data directory the user may share.
+	const dataDir = join(paths.dataDir, `run-${runId}`);
 	const rawOut = join(tmpdir(), `rocksdb-js-bench-${runId}.json`);
 	mkdirSync(dataDir, { recursive: true });
 	ownedPaths.add(dataDir);
@@ -293,10 +294,10 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 	// exited, and a process it started may still be using one (#1232).
 	for (const dir of [paths.installsDir, paths.dataDir]) {
 		mkdirSync(dir, { recursive: true });
-		const leftovers = readdirSync(dir);
-		if (leftovers.length > 0) {
+		const leftovers = readdirSync(dir).filter((name) => name.startsWith('run-')).length;
+		if (leftovers > 0) {
 			console.warn(
-				`${leftovers.length} entries from a run that did not finish are in ${dir}; delete them once no rocksdb-js-bench process is running.`
+				`${leftovers} run-* directories from earlier runs (unfinished, or kept for inspection) are in ${dir}; delete them once no rocksdb-js-bench process is running.`
 			);
 		}
 	}

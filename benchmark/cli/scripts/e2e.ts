@@ -2,15 +2,7 @@
 // node_modules, as they do for users), benchmarks two published releases that differ in a
 // feature, and checks the result documents. Needs network access and takes several minutes.
 import { execFileSync } from 'node:child_process';
-import {
-	existsSync,
-	mkdirSync,
-	mkdtempSync,
-	readdirSync,
-	readFileSync,
-	rmSync,
-	writeFileSync,
-} from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,6 +15,8 @@ const root = fileURLToPath(new URL('..', import.meta.url));
 const work = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-e2e-'));
 const consumer = join(work, 'consumer');
 const out = join(work, 'out');
+// Not under tmpdir(): /tmp is tmpfs on many Linux hosts, which the harness refuses to measure.
+const data = mkdtempSync(join(root, '.e2e-data-'));
 let failed = false;
 
 function check(condition: unknown, message: string): void {
@@ -65,7 +59,7 @@ try {
 	const manifest = JSON.parse(readFileSync(join(cli, '..', '..', 'manifest.json'), 'utf8'));
 	// An unfinished run's install: its owner is unproven, so the run must leave it alone.
 	const installs = join(work, 'cache', 'rocksdb-js-bench', 'installs');
-	mkdirSync(join(installs, 'unfinished'), { recursive: true });
+	mkdirSync(join(installs, 'run-unfinished'), { recursive: true });
 	execFileSync(
 		process.execPath,
 		[cli, 'run', '--versions', `${OLD} || ${NEW}`, '--mode', 'essential', '--out', out],
@@ -78,6 +72,7 @@ try {
 				...process.env,
 				XDG_CACHE_HOME: join(work, 'cache'),
 				XDG_CONFIG_HOME: join(work, 'config'),
+				ROCKSDB_JS_BENCH_DATA_DIR: data,
 			},
 		}
 	);
@@ -88,7 +83,7 @@ try {
 	const byVersion = new Map(documents.map((document) => [document.rocksdbJs.version, document]));
 	check(byVersion.size === 2, `one result document for each of ${OLD} and ${NEW}`);
 	check(
-		readdirSync(installs).join() === 'unfinished',
+		readdirSync(installs).join() === 'run-unfinished',
 		"every release install was removed after its run, and an earlier run's install was kept"
 	);
 	const getMany = manifest.benchmarks.filter(
@@ -134,6 +129,7 @@ try {
 	}
 } finally {
 	rmSync(work, { recursive: true, force: true });
+	rmSync(data, { recursive: true, force: true });
 }
 
 if (failed) {

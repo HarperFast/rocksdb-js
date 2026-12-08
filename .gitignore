@@ -14,3 +14,6 @@ node_modules
 .env
 .pnpm-store
 .vscode
+
+# benchmark CLI e2e data (removed by the script unless it is killed)
+benchmark/cli/.e2e-data-*

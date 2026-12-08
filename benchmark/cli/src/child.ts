@@ -157,6 +157,8 @@ export function runChild(
 			}
 		});
 		child.on('exit', (code, signal) => {
+			// A deadline passing while the group is reaped would discard a run that finished.
+			clearTimeout(timer);
 			clearTimeout(giveUp);
 			void reapGroup(child.pid).then((reaped) =>
 				settle(reaped ? { code, signal, timedOut } : unconfirmed())

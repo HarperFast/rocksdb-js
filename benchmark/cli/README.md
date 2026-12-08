@@ -63,8 +63,8 @@ The token is saved in `$XDG_CONFIG_HOME/rocksdb-js-bench/.env` (`~/.config/...` 
 from the current directory, never accepts the token as an argument, and never passes it to the
 processes it starts. In-progress installs and benchmark data live under
 `$XDG_CACHE_HOME/rocksdb-js-bench` (`~/.cache/...` by default). A run removes its own; if one is
-killed, the next run lists what it left in `installs/` and `data/` for you to delete once no `rocksdb-js-bench`
-process is running.
+killed, the next run lists the `run-*` directories it left in `installs/` and the data directory for
+you to delete once no `rocksdb-js-bench` process is running.
 
 ## What a result contains
 
