@@ -17,3 +17,6 @@ node_modules
 
 # benchmark CLI e2e data (removed by the script unless it is killed)
 benchmark/cli/.e2e-data-*
+
+# `rocksdb-js bench run` results, written to the current directory
+rocksdb-js-bench-*.json

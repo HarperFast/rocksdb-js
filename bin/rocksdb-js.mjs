@@ -1251,11 +1251,17 @@ async function runCommand(def, args) {
 	await emitResult(def, result);
 }
 
+const USAGE_FORMS = [
+	['rocksdb-js [dbpath] [options]', 'Start the interactive REPL'],
+	['rocksdb-js [dbpath] <command> [args...] [options]', 'Run one command and exit'],
+	['rocksdb-js bench [args...]', 'Benchmark published releases'],
+];
+
 function printHelp(log = console.log) {
+	const width = Math.max(...USAGE_FORMS.map(([form]) => form.length));
+	const usage = USAGE_FORMS.map(([form, summary]) => `  ${hl(form.padEnd(width))} ${summary}`);
 	log(`Usage:
-  ${hl('rocksdb-js [dbpath] [options]')}                    Start the interactive REPL
-  ${hl('rocksdb-js [dbpath] <command> [args...] [options]')} Run one command and exit
-  ${hl('rocksdb-js bench [args...]')}                       Benchmark published releases
+${usage.join('\n')}
 
 ${hl('dbpath')} defaults to the current directory. If the first argument is a command name, the
 current directory is used; address a database directory that shares a command's name as

@@ -138,6 +138,14 @@ describe.skipIf(!distBuilt || Boolean(process.versions.deno || process.versions.
 			]) {
 				expect(stdout).toContain(text);
 			}
+			const lines = stdout.split('\n');
+			const columns = [
+				'Start the interactive REPL',
+				'Run one command and exit',
+				'Benchmark published releases',
+			].map((summary) => lines.find((line) => line.endsWith(summary))?.indexOf(summary));
+			expect(new Set(columns)).toEqual(new Set([columns[0]]));
+			expect(columns[0]).toBeGreaterThan(0);
 		});
 
 		it('prints results to stdout and runs read commands read-only alongside a writer', async () => {
