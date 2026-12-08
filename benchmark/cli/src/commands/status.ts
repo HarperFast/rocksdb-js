@@ -136,29 +136,26 @@ export async function statusCommand(
 	paths: Paths
 ): Promise<number> {
 	const credentials = resolveCredentials(paths);
-	mkdirSync(paths.dataDir, { recursive: true });
-	const machine = detectMachine(paths.dataDir, paths.configDir);
+	// Across all profiles the local machine is irrelevant, so nothing is detected or written.
+	let machine: Machine | undefined;
+	if (!options.allProfiles) {
+		mkdirSync(paths.dataDir, { recursive: true });
+		machine = detectMachine(paths.dataDir, paths.configDir);
+	}
 	const login = options.user ?? (await whoami(credentials)).login;
 	const [{ runs }, packument] = await Promise.all([
 		listRuns(credentials, {
 			login,
-			profileHash: options.allProfiles ? undefined : machine.profileHash,
+			profileHash: machine?.profileHash,
 			runtime: options.runtime,
 		}),
 		fetchPackument(PACKAGE_NAME),
 	]);
 	const runtime = runtimeFilter(options.runtime);
-	const statuses = computeStatus(
-		manifest,
-		packument,
-		options.allProfiles ? undefined : machine,
-		runs,
-		options.mode,
-		runtime
-	);
+	const statuses = computeStatus(manifest, packument, machine, runs, options.mode, runtime);
 
 	console.log(
-		`${login} · ${options.allProfiles ? 'all profiles' : `${machine.cpuModel}, ${machine.cpuCores} cores`} · ${runtime.name}${runtime.major === undefined ? '' : ` ${runtime.major}`} · suite ${manifest.version} (${options.mode})\n`
+		`${login} · ${machine ? `${machine.cpuModel}, ${machine.cpuCores} cores` : 'all profiles'} · ${runtime.name}${runtime.major === undefined ? '' : ` ${runtime.major}`} · suite ${manifest.version} (${options.mode})\n`
 	);
 	for (const { version, state, changed } of statuses) {
 		const detail =
@@ -167,7 +164,7 @@ export async function statusCommand(
 				: state === 'below-minimum'
 					? `below suite minimum ${manifest.minimumVersion}`
 					: state === 'no-prebuild'
-						? `no prebuild for ${machine.os}/${machine.arch}`
+						? `no prebuild for ${machine!.os}/${machine!.arch}`
 						: '';
 		console.log(`${version.padEnd(10)}${state.padEnd(15)}${detail}`);
 	}

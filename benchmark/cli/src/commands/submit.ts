@@ -8,7 +8,8 @@ export async function submitCommand(file: string, paths: Paths, force: boolean):
 	const document = JSON.parse(readFileSync(file, 'utf8')) as ResultDocument;
 	if (
 		document?.schemaVersion !== 1 ||
-		typeof document.machine?.power !== 'object' ||
+		!document.machine?.power ||
+		typeof document.machine.power !== 'object' ||
 		typeof document.rocksdbJs?.version !== 'string'
 	) {
 		console.error(`${file} is not a rocksdb-js-bench result document`);
