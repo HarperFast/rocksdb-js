@@ -787,7 +787,6 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
-		// The siblings a store creates with itself belong to that store's open, not to a view of another family.
 		const derived: StoreOptions = {
 			...this.#columnFamilyOptions,
 			createColumnFamilies: undefined,

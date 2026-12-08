@@ -85,7 +85,7 @@ Creates a new database instance.
     family opened for the database rather than only the column family specified by `name`. Requires an explicit
     `compression`. Defaults to `false`. See [Compression](#compression).
   - `createColumnFamilies: string[]` Further column families to create, if missing, together with
-    `name`. RocksDB rewrites its OPTIONS file, listing every column family, on each create, so
+    `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column family, on each create, so
     creating many families one open at a time costs time that grows with the square of their count;
     families created together cost one OPTIONS write. Each is created with this open's column
     family options. Only a handle's first successful open uses the list, so reopening it does not
