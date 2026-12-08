@@ -14,6 +14,63 @@ namespace rocksdb_js {
 
 namespace {
 
+/**
+ * Range-deletes every key `DeleteFilesInRange()` left in the column family and
+ * reports the range in `start`/`end`; `end` stays empty when nothing was
+ * deleted. See "Clear deletes files, then range-deletes what they kept" in
+ * DESIGN.md.
+ */
+rocksdb::Status deleteRemainingKeys(
+	DBDescriptor& descriptor,
+	ColumnFamilyDescriptor& columnDescriptor,
+	std::string& start,
+	std::string& end
+) noexcept {
+	try {
+		rocksdb::ColumnFamilyHandle* column = columnDescriptor.column.get();
+		std::string last;
+		{
+			rocksdb::ReadOptions readOptions;
+			readOptions.fill_cache = false;
+			// only the keys are needed, so never load a blob value
+			readOptions.allow_unprepared_value = true;
+			std::unique_ptr<rocksdb::Iterator> iterator(descriptor.db->NewIterator(readOptions, column));
+			iterator->SeekToFirst();
+			if (!iterator->Valid()) {
+				return iterator->status();
+			}
+			start = iterator->key().ToString();
+			iterator->SeekToLast();
+			if (!iterator->Valid()) {
+				return iterator->status();
+			}
+			last = iterator->key().ToString();
+		}
+		if (columnDescriptor.lifetime.isRetired()) {
+			return rocksdb::Status::OK();
+		}
+		// the end is exclusive; a zero byte appended is the bytewise successor
+		last.push_back('\0');
+		rocksdb::WriteOptions writeOptions;
+		// Logged and synced even for a disableWAL handle: the files it covers are
+		// durable, as DeleteFilesInRange() was through the MANIFEST.
+		writeOptions.disableWAL = false;
+		writeOptions.sync = true;
+		writeOptions.ignore_missing_column_families = true;
+		// Both transaction wrappers refuse range deletions, which their conflict
+		// checks cannot see; clear() never took part in those checks.
+		rocksdb::Status status = descriptor.db->GetRootDB()->DeleteRange(writeOptions, column, start, last);
+		if (status.ok()) {
+			end = std::move(last);
+		}
+		return status;
+	} catch (...) {
+		// clearSync() has no exception boundary; a status without a message
+		// cannot itself fail to allocate
+		return rocksdb::Status::Aborted();
+	}
+}
+
 // Commit-pipeline queue-depth gauges (see docs/stats.md).
 constexpr const char* COMMIT_PIPELINE_LOG_QUEUE_DEPTH_KEY = "commitPipeline.logQueueDepth";
 constexpr const char* COMMIT_PIPELINE_COMMIT_QUEUE_DEPTH_KEY = "commitPipeline.commitQueueDepth";
@@ -141,10 +198,31 @@ rocksdb::Status DBHandle::clear(std::atomic<bool>* compactCanceled) {
 			}
 		}
 	} epilogue{ clearEpoch, this->enableVerificationTable };
-	// it appears we do not need to call WaitForCompact for this to work
+	// skips files a compaction holds; the post-pass runs even if this fails
 	rocksdb::Status clearStatus = rocksdb::DeleteFilesInRange(
 		this->descriptor->db.get(), this->columnDescriptor->column.get(), nullptr, nullptr
 	);
+	std::string start;
+	std::string end;
+	rocksdb::Status remainingStatus = deleteRemainingKeys(*this->descriptor, *this->columnDescriptor, start, end);
+	if (clearStatus.ok()) {
+		clearStatus = remainingStatus;
+	}
+	if (!end.empty()) {
+		// frees the skipped files; best effort, as the keys are already deleted
+		const rocksdb::Slice startSlice(start);
+		const rocksdb::Slice endSlice(end);
+		rocksdb::Status reclaimStatus = this->descriptor->compactRange(
+			this->columnDescriptor->column.get(),
+			&startSlice,
+			&endSlice,
+			false,
+			compactCanceled
+		);
+		if (!reclaimStatus.ok()) {
+			DEBUG_LOG("%p DBHandle::clear Reclaiming the space of skipped files failed: %s\n", this, reclaimStatus.ToString().c_str());
+		}
+	}
 	if (int delayMs = clearDeleteDelayMsFlag().load(std::memory_order_relaxed); delayMs > 0) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
 	}

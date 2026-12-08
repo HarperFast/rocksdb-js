@@ -2349,10 +2349,20 @@ rocksdb::Status DBDescriptor::reclaimColumnFamily(
 			*attempted = true;
 		}
 		const int forced = testForceDropFailureMode();
+		if (dropBeforeNativeDelayMsFlag().load(std::memory_order_relaxed) > 0) {
+			if (const int delayMs = dropBeforeNativeDelayMsFlag().exchange(0, std::memory_order_relaxed); delayMs > 0) {
+				dropBeforeNativeDelayActive().store(true, std::memory_order_release);
+				std::this_thread::sleep_for(std::chrono::milliseconds(delayMs));
+				dropBeforeNativeDelayActive().store(false, std::memory_order_release);
+			}
+		}
 		if (forced == 1) {
 			status = rocksdb::Status::IOError("forced drop failure (test seam)");
 		} else {
 			status = this->db->DropColumnFamily(column->column.get());
+			if (status.ok() || isColumnFamilyAlreadyDropped(status)) {
+				column->lifetime.markDropConfirmed();
+			}
 			if (forced == 2 && status.ok()) {
 				status = rocksdb::Status::IOError("forced post-drop failure (test seam)");
 			}
@@ -3016,6 +3026,27 @@ std::string DBDescriptor::getLastError() {
 	return this->lastError;
 }
 
+void DBDescriptor::parkFlushForDropLatch(
+	const std::vector<std::shared_ptr<ColumnFamilyDescriptor>>& pinnedColumns,
+	int boundMs
+) {
+	flushDropLatchState().store(FlushDropLatchParked, std::memory_order_release);
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(boundMs);
+	const auto anyPhysicallyDropped = [&]() {
+		return std::any_of(pinnedColumns.begin(), pinnedColumns.end(), [](const auto& column) {
+			return column->lifetime.isDropConfirmed();
+		});
+	};
+	while (!anyPhysicallyDropped()) {
+		if (std::chrono::steady_clock::now() >= deadline) {
+			flushDropLatchState().store(FlushDropLatchTimedOut, std::memory_order_release);
+			return;
+		}
+		std::this_thread::sleep_for(std::chrono::milliseconds(1));
+	}
+	flushDropLatchState().store(FlushDropLatchDropped, std::memory_order_release);
+}
+
 rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 	if (this->readOnly) {
 		DEBUG_LOG("%p DBDescriptor::flush Skipping flush for readonly database\n", this);
@@ -3034,18 +3065,38 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 			pinnedColumns.push_back(columnDescriptor);
 		}
 	}
-	std::vector<rocksdb::ColumnFamilyHandle*> columnHandles;
-	columnHandles.reserve(pinnedColumns.size());
-	for (const auto& columnDescriptor : pinnedColumns) {
-		columnHandles.push_back(columnDescriptor->column.get());
+	// A closing descriptor admits no drop, so the latch is left for a user flush.
+	if (flushDropLatchMsFlag().load(std::memory_order_relaxed) > 0 && !this->isClosing()) {
+		if (const int latchMs = flushDropLatchMsFlag().exchange(0, std::memory_order_relaxed); latchMs > 0) {
+			this->parkFlushForDropLatch(pinnedColumns, latchMs);
+		}
 	}
-	// Perform flush
 	rocksdb::FlushOptions flushOptions;
 	flushOptions.allow_write_stall = allowWriteStall;
-	return this->db->Flush(
-		flushOptions,
-		columnHandles
-	);
+	std::vector<rocksdb::ColumnFamilyHandle*> columnHandles;
+	columnHandles.reserve(pinnedColumns.size());
+	for (;;) {
+		columnHandles.clear();
+		for (const auto& columnDescriptor : pinnedColumns) {
+			columnHandles.push_back(columnDescriptor->column.get());
+		}
+		rocksdb::Status status = this->db->Flush(flushOptions, columnHandles);
+		if (!status.IsColumnFamilyDropped()) {
+			return status;
+		}
+		// An atomic flush of explicit handles fails whole when one of them is
+		// dropped (with allow_write_stall=false, before any memtable is switched).
+		// A started drop may still be live or fail before removal. Only a
+		// confirmed removal can be excluded; an unconfirmed error is surfaced.
+		const size_t attempted = pinnedColumns.size();
+		std::erase_if(pinnedColumns, [](const auto& column) { return column->lifetime.isDropConfirmed(); });
+		if (pinnedColumns.size() == attempted) {
+			return status;
+		}
+		if (pinnedColumns.empty()) {
+			return rocksdb::Status::OK();
+		}
+	}
 }
 
 void DBDescriptor::recordFlushedLogPosition(rocksdb::SequenceNumber sequence) {

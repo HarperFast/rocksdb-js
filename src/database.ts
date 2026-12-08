@@ -166,6 +166,11 @@ export class RocksDatabase extends DBI<DBITransactional> {
 	/**
 	 * Removes all data from the database asynchronously.
 	 *
+	 * Every write that finished before the call is removed; a write made after
+	 * the promise resolves is kept, and one racing the clear may go either way.
+	 * Transactions are not aborted, and one that read a cleared key can still
+	 * commit.
+	 *
 	 * @example
 	 * ```typescript
 	 * const db = RocksDatabase.open('/path/to/database');
