@@ -9,13 +9,14 @@ import {
 } from '../dist/index.mjs';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, stat } from 'node:fs/promises';
 import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { stderr, stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import repl from 'node:repl';
+import { fileURLToPath } from 'node:url';
 import { inspect, parseArgs, stripVTControlCharacters, styleText } from 'node:util';
 
 const BACKUP_SUBCOMMANDS = ['backup', 'restore', 'verify', 'delete', 'purge'];
@@ -1262,8 +1263,9 @@ ${hl('./<name>')}. Put ${hl('--')} before arguments that start with "-".
 
 ${hl('bench')} (or ${hl('benchmark')}) runs ${BENCH_BIN} from ${BENCH_PACKAGE} with its arguments
 unchanged; ${hl('rocksdb-js bench --help')} lists them. ${hl('bench run')} without a release benchmarks
-v${versions['rocksdb-js']}, freshly installed from npm. If ${BENCH_BIN} is not installed, it offers to
-run it through npm exec.
+v${versions['rocksdb-js']}, freshly installed from npm, not a working tree (that is ${hl('pnpm bench')}). If
+${BENCH_BIN} is not installed, it offers to run it through npm exec. In a rocksdb-js checkout it
+runs that checkout's build (${hl('pnpm build')}) instead.
 
 A one-shot command prints its result to stdout and errors to stderr, and exits 0 on
 success, 1 on failure, and 2 on a usage error. Commands that only read open the database
@@ -1387,6 +1389,18 @@ function npmExecBinPath() {
 	});
 }
 
+/** This checkout's benchmark CLI entry point; a published rocksdb-js ships no `benchmark/cli`. */
+function checkoutBenchCli() {
+	const dir = fileURLToPath(new URL('../benchmark/cli/', import.meta.url));
+	let pkg;
+	try {
+		pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+	} catch {
+		return undefined;
+	}
+	return pkg.name === BENCH_PACKAGE ? join(dir, pkg.bin[BENCH_BIN]) : undefined;
+}
+
 async function runBench(rawArgs) {
 	if (process.platform === 'win32') {
 		throw new CLIError(
@@ -1394,6 +1408,20 @@ async function runBench(rawArgs) {
 		);
 	}
 	const args = benchArgs(rawArgs);
+	// A checkout runs its own benchmark CLI, never an installed one that may be another version.
+	const checkoutCli = checkoutBenchCli();
+	if (checkoutCli) {
+		if (!existsSync(checkoutCli)) {
+			const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+			throw new CLIError(
+				`This checkout's ${BENCH_BIN} is not built; build it with:\n` +
+					`  pnpm -C ${shellQuote(root)} build:bench-cli`
+			);
+		}
+		const result = await forward(process.execPath, [checkoutCli, ...args]);
+		if (result.error) throw result.error;
+		return result.code;
+	}
 	const installed = await forward(BENCH_BIN, args);
 	if (!installed.error) return installed.code;
 	if (installed.error.code !== 'ENOENT') throw installed.error;

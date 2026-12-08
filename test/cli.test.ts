@@ -5,10 +5,13 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
 	chmodSync,
+	copyFileSync,
 	existsSync,
+	mkdirSync,
 	mkdtempSync,
 	readFileSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -29,18 +32,28 @@ let childMayBeRunning = false;
 
 async function cli(
 	args: string[],
-	options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; nodeArgs?: string[] } = {}
+	options: {
+		bin?: string;
+		cwd?: string;
+		env?: NodeJS.ProcessEnv;
+		input?: string;
+		nodeArgs?: string[];
+	} = {}
 ): Promise<CLIResult> {
 	let result: ChildResult;
 	try {
-		result = await runChild(process.execPath, [...(options.nodeArgs ?? []), cliPath, ...args], {
-			deadlineMs: CLI_TIMEOUT_MS,
-			cwd: options.cwd,
-			env: { ...process.env, NO_COLOR: '1', ...options.env },
-			input: options.input,
-			// Deadline plus close wait must stay under the 30s test timeout.
-			closeTimeoutMs: 5_000,
-		});
+		result = await runChild(
+			process.execPath,
+			[...(options.nodeArgs ?? []), options.bin ?? cliPath, ...args],
+			{
+				deadlineMs: CLI_TIMEOUT_MS,
+				cwd: options.cwd,
+				env: { ...process.env, NO_COLOR: '1', ...options.env },
+				input: options.input,
+				// Deadline plus close wait must stay under the 30s test timeout.
+				closeTimeoutMs: 5_000,
+			}
+		);
 	} catch (error) {
 		childMayBeRunning ||= error instanceof ChildCloseTimeoutError;
 		throw error;
@@ -759,6 +772,31 @@ describe.skipIf(
 		binDirs.length = 0;
 	});
 
+	/**
+	 * A copy of the CLI laid out as installed from npm, without `benchmark/cli`, or as a checkout
+	 * whose benchmark CLI is `checkoutCli` (unbuilt when it is empty). Returns the CLI's path.
+	 */
+	function layout(checkoutCli?: string): string {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-layout-'));
+		binDirs.push(dir);
+		mkdirSync(join(dir, 'bin'));
+		copyFileSync(cliPath, join(dir, 'bin', 'rocksdb-js.mjs'));
+		symlinkSync(join(import.meta.dirname, '..', 'dist'), join(dir, 'dist'));
+		if (checkoutCli !== undefined) {
+			const benchDir = join(dir, 'benchmark', 'cli');
+			mkdirSync(join(benchDir, 'dist', 'src'), { recursive: true });
+			writeFileSync(
+				join(benchDir, 'package.json'),
+				JSON.stringify({
+					name: '@harperfast/rocksdb-js-bench',
+					bin: { 'rocksdb-js-bench': './dist/src/cli.mjs' },
+				})
+			);
+			if (checkoutCli) writeFileSync(join(benchDir, 'dist', 'src', 'cli.mjs'), checkoutCli);
+		}
+		return join(dir, 'bin', 'rocksdb-js.mjs');
+	}
+
 	/** These shell scripts ahead of the system directories only, so no installed CLI or real npm is reached. */
 	function stubPath(scripts: Record<string, string>): string {
 		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-stub-'));
@@ -772,23 +810,25 @@ describe.skipIf(
 
 	it('forwards its arguments and exit code, defaulting run to this release', async () => {
 		const PATH = stubPath({ 'rocksdb-js-bench': `printf '%s\\n' "$@"\nexit 3` });
+		const bin = layout();
 
-		const run = await cli(['bench', 'run', '--mode', 'full'], { env: { PATH } });
+		const run = await cli(['bench', 'run', '--mode', 'full'], { bin, env: { PATH } });
 		expect(run.code).toBe(3);
 		expect(run.stdout.split('\n')).toEqual(['run', '--version', version, '--mode', 'full', '']);
 
 		const range = await cli(['benchmark', 'run', '--versions=>=2.0.0', '--help'], {
+			bin,
 			env: { PATH },
 		});
 		expect(range.stdout.split('\n')).toEqual(['run', '--versions=>=2.0.0', '--help', '']);
 
-		const status = await cli(['bench', 'status', '--all-profiles'], { env: { PATH } });
+		const status = await cli(['bench', 'status', '--all-profiles'], { bin, env: { PATH } });
 		expect(status.stdout.split('\n')).toEqual(['status', '--all-profiles', '']);
 	});
 
 	it('says so when the benchmark CLI is not on npm', async () => {
 		const PATH = stubPath({ npm: `echo 'npm error code E404' >&2\nexit 1` });
-		const result = await cli(['bench', 'run'], { env: { PATH } });
+		const result = await cli(['bench', 'run'], { bin: layout(), env: { PATH } });
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain('@harperfast/rocksdb-js-bench@^0 is not published to npm yet');
 		expect(result.stderr).not.toContain('npm install');
@@ -796,7 +836,10 @@ describe.skipIf(
 
 	it('prints install instructions without prompting when stdin is not a terminal', async () => {
 		const PATH = stubPath({ npm: `echo '"0.1.0"'` });
-		const result = await cli(['bench', 'run', '--versions', '>=2.10.0'], { env: { PATH } });
+		const result = await cli(['bench', 'run', '--versions', '>=2.10.0'], {
+			bin: layout(),
+			env: { PATH },
+		});
 		expect(result.code).toBe(1);
 		expect(result.stderr).toContain("npm install --global '@harperfast/rocksdb-js-bench@^0'");
 		expect(result.stderr).toContain(
@@ -812,7 +855,7 @@ describe.skipIf(
 			const PATH = stubPath({
 				'rocksdb-js-bench': `trap 'echo got ${name}; exit 7' ${name}\necho ready\nwhile :; do sleep 0.05; done`,
 			});
-			const child = spawn(process.execPath, [cliPath, 'bench', 'run'], {
+			const child = spawn(process.execPath, [layout(), 'bench', 'run'], {
 				env: { ...process.env, PATH },
 				stdio: ['ignore', 'pipe', 'pipe'],
 			});
@@ -827,4 +870,23 @@ describe.skipIf(
 			expect(stdout).toContain(`got ${name}`);
 		}
 	);
+
+	it("runs a checkout's own benchmark CLI rather than one on PATH", async () => {
+		const PATH = stubPath({ 'rocksdb-js-bench': 'echo installed\nexit 9' });
+		const bin = layout(
+			'console.log(JSON.stringify(process.argv.slice(2)));\nprocess.exitCode = 4;\n'
+		);
+		const result = await cli(['bench', 'run', '--mode', 'full'], { bin, env: { PATH } });
+		expect(result.code).toBe(4);
+		expect(JSON.parse(result.stdout)).toEqual(['run', '--version', version, '--mode', 'full']);
+	});
+
+	it("asks for a build when the checkout's benchmark CLI is not built", async () => {
+		const PATH = stubPath({ 'rocksdb-js-bench': 'echo installed\nexit 9' });
+		const result = await cli(['bench', 'status'], { bin: layout(''), env: { PATH } });
+		expect(result.code).toBe(1);
+		expect(result.stdout).not.toContain('installed');
+		expect(result.stderr).toContain("This checkout's rocksdb-js-bench is not built");
+		expect(result.stderr).toContain('build:bench-cli');
+	});
 });

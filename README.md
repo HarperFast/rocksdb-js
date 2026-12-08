@@ -3644,8 +3644,10 @@ The REPL and one-shot mode share one command table. Available commands:
 passing its arguments through unchanged and exiting with its exit code. `bench run` without
 `--version`, `--versions` or `--missing` benchmarks the release the CLI came from, freshly installed
 from npm rather than the copy you have. If `rocksdb-js-bench` is not on `PATH`, it prints how to
-install it and, in a terminal, offers to run it once through `npm exec`. It does not run on Windows. A
-database directory named `bench` or `benchmark` is addressed as `./bench` or `./benchmark`.
+install it and, in a terminal, offers to run it once through `npm exec`. Run from a rocksdb-js
+checkout, it runs that checkout's `benchmark/cli` build (`pnpm build`) instead, never an installed
+copy. It does not run on Windows. A database directory named `bench` or `benchmark` is addressed as
+`./bench` or `./benchmark`.
 
 ```bash
 rocksdb-js bench run                       # benchmark this release

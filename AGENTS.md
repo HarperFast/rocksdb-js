@@ -5,7 +5,7 @@ GitHub Copilot, and other AI coding assistants when working with code in this re
 
 ### Building
 
-- `pnpm build` - Full production build (TypeScript bundle + native C++ binding)
+- `pnpm build` - Full production build (TypeScript bundle + native C++ binding + `benchmark/cli`)
 - `pnpm build:binding` - Incremental build C++ binding only (production)
 - `pnpm build:binding:debug` - Incremental build C++ binding only (debug)
 - `pnpm build:bundle` - TypeScript only (unminified)

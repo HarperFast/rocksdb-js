@@ -26,7 +26,8 @@ npx @harperfast/rocksdb-js-bench run --missing --submit
 ```
 
 The `rocksdb-js` CLI forwards to this one too: `rocksdb-js bench run` benchmarks the release it came
-from, and `rocksdb-js bench <command>` runs any other command.
+from, and `rocksdb-js bench <command>` runs any other command. In a rocksdb-js checkout it runs that
+checkout's build of this CLI (`pnpm build` or `pnpm build:bench-cli`), not an installed one.
 
 Plug in a laptop before benchmarking. The CLI checks power before each release and once a minute
 while it runs, and refuses to submit a result measured on battery or in low-power mode unless you
