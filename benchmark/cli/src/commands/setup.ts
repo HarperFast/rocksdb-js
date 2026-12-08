@@ -12,42 +12,14 @@ function promptHidden(question: string): Promise<string> {
 	const { stdin, stdout } = process;
 	return new Promise((resolve, reject) => {
 		let value = '';
-		stdout.write(question);
-		stdin.setRawMode(true);
-		stdin.resume();
-		stdin.setEncoding('utf8');
-		const onData = (chunk: string) => {
-			for (const char of chunk) {
-				if (char === '\r' || char === '\n') {
-					done();
-					resolve(value);
-					return;
-				}
-				// Ctrl-C or Ctrl-D.
-				if (char === '\u0003' || char === '\u0004') {
-					done();
-					reject(new Error('Cancelled'));
-					return;
-				}
-				if (char === '\u007f' || char === '\b') {
-					value = value.slice(0, -1);
-				} else {
-					value += char;
-				}
-			}
-		};
 		let settled = false;
-		const onEnd = () => {
-			done();
-			reject(new Error('Cancelled'));
-		};
-		const done = () => {
+		const finish = (error?: Error) => {
 			if (settled) {
 				return;
 			}
 			settled = true;
-			// Restored while the error listener is still attached: a hung-up terminal reports the
-			// failure as an `error` event, which would otherwise crash the process.
+			// Restored while the error listener is still attached: a hung-up terminal reports a
+			// failed mode change as an `error` event, which would otherwise crash the process.
 			if (!stdin.destroyed && stdin.isRaw) {
 				stdin.setRawMode(false);
 			}
@@ -57,11 +29,43 @@ function promptHidden(question: string): Promise<string> {
 			stdin.off('error', onEnd);
 			stdin.pause();
 			stdout.write('\n');
+			if (error) {
+				reject(error);
+			} else {
+				resolve(value);
+			}
 		};
+		const onEnd = () => finish(new Error('Cancelled'));
+		const onData = (chunk: string) => {
+			for (const char of chunk) {
+				if (char === '\r' || char === '\n') {
+					finish();
+					return;
+				}
+				// Ctrl-C or Ctrl-D.
+				if (char === '\u0003' || char === '\u0004') {
+					onEnd();
+					return;
+				}
+				if (char === '\u007f' || char === '\b') {
+					value = value.slice(0, -1);
+				} else {
+					value += char;
+				}
+			}
+		};
+		// Listening before the first mode change, which can itself fail on a hung-up terminal.
+		stdin.on('end', onEnd);
+		stdin.on('close', onEnd);
+		stdin.on('error', onEnd);
+		stdout.write(question);
+		stdin.setRawMode(true);
+		if (settled) {
+			return;
+		}
+		stdin.setEncoding('utf8');
 		stdin.on('data', onData);
-		stdin.once('end', onEnd);
-		stdin.once('close', onEnd);
-		stdin.once('error', onEnd);
+		stdin.resume();
 	});
 }
 
