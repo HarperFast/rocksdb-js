@@ -1,5 +1,6 @@
+import { writeNewFileSynced } from './fs.ts';
 import { randomBytes } from 'node:crypto';
-import { linkSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { linkSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 
 function isAlive(pid: number): boolean {
@@ -17,15 +18,18 @@ function isAlive(pid: number): boolean {
 /** Creates `path` holding `pid`; the link publishes it complete, so no reader sees it empty. */
 function publish(path: string, pid: string): boolean {
 	const temp = `${path}.${randomBytes(6).toString('hex')}.tmp`;
-	writeFileSync(temp, pid);
 	try {
-		linkSync(temp, path);
-		return true;
-	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
-			return false;
+		// Synced first: a power loss after the link must not leave an empty lock every run refuses.
+		writeNewFileSynced(temp, pid, 0o644);
+		try {
+			linkSync(temp, path);
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+				return false;
+			}
+			throw error;
 		}
-		throw error;
+		return true;
 	} finally {
 		try {
 			rmSync(temp, { force: true });
