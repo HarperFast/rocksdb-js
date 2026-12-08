@@ -606,6 +606,53 @@ static unsigned columnFamilyReclaimWaitMs() {
 }
 
 /**
+ * AGENTS invariant 39: throws when this open's verificationTable choice
+ * conflicts with the handles and writers already on `columnDescriptor`. With no
+ * participant attached, an explicit opt-out ends participation; the next
+ * opt-in's checks settle their slots.
+ */
+static void throwIfVerificationTableConflict(
+	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
+	const DBOptions& options
+) {
+	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
+	if (optsOut && columnDescriptor->verificationTable) {
+		const uint32_t verifying = columnDescriptor->verifyingHandles.load();
+		if (verifying > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is open with verificationTable through " +
+					std::to_string(verifying) + " handle(s) in this process; open it with verificationTable: true or " +
+					"leave the option unset, or close those handles first"
+			);
+		}
+	}
+	// A write staged through a non-participating handle holds no write intent.
+	// Handles before writers: staging precedes its handle's close() on the
+	// owner thread (core/DESIGN.md, participation).
+	if (options.verificationTable && !columnDescriptor->verificationTable) {
+		const uint32_t nonVerifying = columnDescriptor->nonVerifyingHandles.load();
+		if (nonVerifying > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is already open without verificationTable through " +
+					std::to_string(nonVerifying) + " handle(s) in this process; first close those handles and let " +
+					"transactions that wrote through them finish, then retry opening with verificationTable: true"
+			);
+		}
+		const uint32_t writers = columnDescriptor->nonVerifyingWriters->writers();
+		if (writers > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" was open without verificationTable and " +
+					std::to_string(writers) + " transaction(s) holding a write staged through it have not finished; " +
+					"retry the open once they commit or abort"
+			);
+		}
+	}
+}
+
+/**
  * Initialize the singleton instance of the registry.
  */
 void DBRegistry::Init(napi_env env, napi_value exports) {
@@ -1047,6 +1094,11 @@ void DBRegistry::OpenDB(
 				if (entry.descriptor->readOnly) {
 					throw rocksdb_js::DBException("Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode");
 				}
+				// An open its target's checks refuse should create nothing. A writer can still
+				// arrive before the checks after the loop, which stay authoritative.
+				if (columnExists) {
+					throwIfVerificationTableConflict(columns[name], options);
+				}
 				DEBUG_LOG("%p DBRegistry::OpenDB Creating %zu column families, starting with \"%s\"\n", instance, names.size(), names[0].c_str());
 				// Preserve retained settings while applying every per-CF option from
 				// the handle creating this family. "Attached" is the descriptor's own record, not
@@ -1121,46 +1173,12 @@ void DBRegistry::OpenDB(
 		columnDescriptor = columns[rocksdb::kDefaultColumnFamilyName];
 	}
 
-	// AGENTS invariant 39. With no participant attached, an explicit opt-out
-	// ends participation; the next opt-in's checks below settle their slots.
+	throwIfVerificationTableConflict(columnDescriptor, options);
 	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
-	if (optsOut && columnDescriptor->verificationTable) {
-		const uint32_t verifying = columnDescriptor->verifyingHandles.load();
-		if (verifying > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" is open with verificationTable through " +
-					std::to_string(verifying) + " handle(s) in this process; open it with verificationTable: true or " +
-					"leave the option unset, or close those handles first"
-			);
-		}
-	}
-	// A write staged through a non-participating handle holds no write intent.
-	// Handles before writers: staging precedes its handle's close() on the
-	// owner thread (core/DESIGN.md, participation).
-	if (options.verificationTable && !columnDescriptor->verificationTable) {
-		const uint32_t nonVerifying = columnDescriptor->nonVerifyingHandles.load();
-		if (nonVerifying > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" is already open without verificationTable through " +
-					std::to_string(nonVerifying) + " handle(s) in this process; first close those handles and let " +
-					"transactions that wrote through them finish, then retry opening with verificationTable: true"
-			);
-		}
-		const uint32_t writers = columnDescriptor->nonVerifyingWriters->writers();
-		if (writers > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" was open without verificationTable and " +
-					std::to_string(writers) + " transaction(s) holding a write staged through it have not finished; " +
-					"retry the open once they commit or abort"
-			);
-		}
-		if (columnDescriptor->nonVerifyingHandleDetached.load()) {
-			if (VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw()) {
-				vt->settleAllSlots();
-			}
+	if (options.verificationTable && !columnDescriptor->verificationTable &&
+		columnDescriptor->nonVerifyingHandleDetached.load()) {
+		if (VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw()) {
+			vt->settleAllSlots();
 		}
 	}
 	const bool participates = options.verificationTable || (!optsOut && columnDescriptor->verificationTable);

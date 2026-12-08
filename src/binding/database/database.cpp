@@ -2704,20 +2704,25 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 			}
 			uint32_t length = 0;
 			NAPI_STATUS_THROWS(::napi_get_array_length(env, list, &length));
-			for (uint32_t i = 0; i < length; ++i) {
-				napi_value element;
-				NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
-				napi_valuetype elementType;
-				NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
-				std::string columnName;
-				if (elementType == napi_string) {
-					NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
+			try {
+				for (uint32_t i = 0; i < length; ++i) {
+					napi_value element;
+					NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
+					napi_valuetype elementType;
+					NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
+					std::string columnName;
+					if (elementType == napi_string) {
+						NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
+					}
+					if (columnName.empty()) {
+						::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
+						return nullptr;
+					}
+					dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
 				}
-				if (columnName.empty()) {
-					::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
-					return nullptr;
-				}
-				dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
+			} catch (const std::exception& e) {
+				::napi_throw_error(env, nullptr, e.what());
+				return nullptr;
 			}
 		}
 	}
@@ -2938,6 +2943,11 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		std::string errorMsg = "transactionLogMaxSize must be greater than " + std::to_string(TRANSACTION_LOG_ENTRY_HEADER_SIZE) + " bytes";
 		::napi_throw_error(env, nullptr, errorMsg.c_str());
 		return nullptr;
+	}
+
+	// An option getter can have opened this handle since the check above.
+	if ((*dbHandle)->opened()) {
+		NAPI_RETURN_UNDEFINED();
 	}
 
 	try {

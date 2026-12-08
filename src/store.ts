@@ -562,12 +562,7 @@ export class Store {
 	 */
 	name: string;
 
-	/**
-	 * Column families to create, if missing, together with this one. Only the
-	 * first successful open uses them. See
-	 * `NativeDatabaseOptions.createColumnFamilies`.
-	 */
-	createColumnFamilies?: string[];
+	#createColumnFamilies?: string[];
 
 	/**
 	 * Whether to disable the block cache.
@@ -736,7 +731,9 @@ export class Store {
 		this.maxWriteBufferSizeToMaintain = options?.maxWriteBufferSizeToMaintain;
 		this.name = options?.name ?? 'default';
 		this.noBlockCache = options?.noBlockCache;
-		this.createColumnFamilies = options?.createColumnFamilies;
+		// Copied here so an element getter runs before open(), not during it.
+		const list = options?.createColumnFamilies;
+		this.#createColumnFamilies = Array.isArray(list) ? [...list] : list;
 		this.parallelismThreads = options?.parallelismThreads;
 		this.path = path;
 		this.pessimistic = options?.pessimistic ?? false;
@@ -1467,7 +1464,7 @@ export class Store {
 			maxWriteBufferSizeToMaintain: this.maxWriteBufferSizeToMaintain,
 			mode: this.pessimistic ? 'pessimistic' : 'optimistic',
 			name: this.name,
-			createColumnFamilies: this.createColumnFamilies,
+			createColumnFamilies: this.#createColumnFamilies,
 			noBlockCache: this.noBlockCache,
 			parallelismThreads: this.parallelismThreads,
 			readOnly: this.readOnly,
@@ -1487,8 +1484,7 @@ export class Store {
 		});
 
 		this.identityPath = this.db.identityPath;
-		// A reopen must not recreate a listed family that was dropped since.
-		this.createColumnFamilies = undefined;
+		this.#createColumnFamilies = undefined;
 
 		return false;
 	}

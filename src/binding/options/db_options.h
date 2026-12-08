@@ -91,8 +91,6 @@ struct DBOptions final {
 	std::optional<uint8_t> infoLogLevel;
 	DBMode mode = DBMode::Optimistic;
 	std::string name;
-	// Further column families this open creates if missing (see
-	// `NativeDatabaseOptions.createColumnFamilies` in load-binding.ts).
 	std::vector<std::string> createColumnFamilies;
 	bool noBlockCache = false;
 	bool readOnly = false;

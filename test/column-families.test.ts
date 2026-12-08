@@ -167,6 +167,24 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		}
 	});
 
+	it('should create nothing when the open is refused for a verificationTable conflict', () => {
+		const dbPath = generateDBPath();
+		const participant = RocksDatabase.open(dbPath, { name: 't/', verificationTable: true });
+		try {
+			expect(() =>
+				RocksDatabase.open(dbPath, {
+					name: 't/',
+					verificationTable: false,
+					createColumnFamilies: ['t/a'],
+				})
+			).toThrow(expect.objectContaining({ code: 'ERR_VERIFICATION_TABLE_CONFLICT' }));
+			expect(sorted(participant.columns)).toEqual(['default', 't/']);
+		} finally {
+			participant.close();
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
 	it('should create the listed families in a pessimistic database', () =>
 		dbRunner(
 			{
