@@ -105,8 +105,9 @@ async function readStdin(): Promise<string> {
 
 async function confirm(question: string): Promise<boolean> {
 	const rl = createInterface({ input: process.stdin, output: process.stdout });
-	// A hung-up terminal reports the mode change on close as an `error`, which would otherwise throw.
-	rl.on('error', () => {});
+	// A hung-up terminal reports an `error` (also from the mode change on close) and never answers.
+	const hangUp = new AbortController();
+	rl.on('error', (error) => hangUp.abort(error));
 	// Readline puts a terminal in raw mode; closing it is what restores the terminal.
 	const onSignal = (signal: NodeJS.Signals) => {
 		rl.close();
@@ -116,7 +117,10 @@ async function confirm(question: string): Promise<boolean> {
 		process.on(signal, onSignal);
 	}
 	try {
-		return /^y(es)?$/i.test((await rl.question(question)).trim());
+		const answer = await rl.question(question, { signal: hangUp.signal }).catch((error) => {
+			throw new Error('Cancelled', { cause: error });
+		});
+		return /^y(es)?$/i.test(answer.trim());
 	} finally {
 		for (const signal of PROMPT_SIGNALS) {
 			process.off(signal, onSignal);
