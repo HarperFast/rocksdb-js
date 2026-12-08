@@ -65,6 +65,14 @@ function promptHidden(question: string): Promise<string> {
 		stdout.write(question);
 		stdin.setRawMode(true);
 		if (settled) {
+			// Settled by an `error` raised during the mode change, after `finish` had already found the
+			// terminal not yet raw: restore it here, still listening for a failure to do so.
+			if (!stdin.destroyed && stdin.isRaw) {
+				const ignore = () => {};
+				stdin.on('error', ignore);
+				stdin.setRawMode(false);
+				stdin.off('error', ignore);
+			}
 			return;
 		}
 		stdin.setEncoding('utf8');

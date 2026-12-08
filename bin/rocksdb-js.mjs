@@ -1359,6 +1359,30 @@ function benchAvailability() {
 	});
 }
 
+/** Fetches the benchmark CLI into npm's cache and resolves its binary's path. */
+function npmExecBinPath() {
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn(
+			'npm',
+			[
+				'exec',
+				'--yes',
+				`--package=${BENCH_PACKAGE}@${BENCH_RANGE}`,
+				'-c',
+				`command -v ${BENCH_BIN}`,
+			],
+			{ stdio: ['ignore', 'pipe', 'inherit'] }
+		);
+		let output = '';
+		child.stdout.on('data', (chunk) => (output += chunk));
+		child.once('error', reject);
+		child.once('close', (code) => {
+			const binPath = output.trim().split('\n').at(-1);
+			resolvePromise(code === 0 && binPath ? binPath : undefined);
+		});
+	});
+}
+
 async function runBench(rawArgs) {
 	if (process.platform === 'win32') {
 		throw new CLIError(
@@ -1397,7 +1421,11 @@ async function runBench(rawArgs) {
 	const answer = await prompt.question('Run it now with npm exec? [y/N] ').catch(() => '');
 	prompt.close();
 	if (!/^y(es)?$/i.test(answer.trim())) return 1;
-	const result = await forward(npmExec[0], npmExec.slice(1));
+	// npm passes on only SIGINT and SIGTERM, so it fetches the package and names its binary, which
+	// then runs directly: any signal sent to this process reaches the benchmark CLI itself.
+	const binPath = await npmExecBinPath();
+	if (!binPath) return 1;
+	const result = await forward(binPath, args);
 	if (result.error) throw result.error;
 	return result.code;
 }
