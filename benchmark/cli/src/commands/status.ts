@@ -20,7 +20,10 @@ export type ReleaseState = 'ok' | 'missing' | 'stale' | 'below-minimum' | 'no-pr
 export interface ReleaseStatus {
 	version: string;
 	state: ReleaseState;
-	/** For `stale`: how many expected benchmarks have a different workload hash than the submitted run. */
+	/**
+	 * For `stale`: how many expected benchmarks the submitted run lacks, measured with another workload
+	 * hash, or measured or skipped where the release's features now say otherwise.
+	 */
 	changed?: number;
 }
 
@@ -63,6 +66,15 @@ function runMatches(
 	);
 }
 
+/** `skipped` when `version` lacks a feature the benchmark requires, so a current run skips it. */
+function expectedResult(manifest: Manifest, requires: readonly string[], version: string) {
+	const present = requires.every((feature) => {
+		const range = manifest.features[feature];
+		return range !== undefined && semver.satisfies(version, range);
+	});
+	return present ? 'ok' : 'skipped';
+}
+
 export function computeStatus(
 	manifest: Manifest,
 	packument: Packument,
@@ -88,10 +100,17 @@ export function computeStatus(
 			if (!latest) {
 				return { version, state: 'missing' };
 			}
-			const submitted = new Map(latest.results.map((result) => [result.id, result.workloadHash]));
-			const changed = expected.filter(
-				(benchmark) => submitted.get(benchmark.id) !== benchmark.workloadHash
-			).length;
+			const submitted = new Map(latest.results.map((result) => [result.id, result]));
+			const changed = expected.filter((benchmark) => {
+				const result = submitted.get(benchmark.id);
+				if (result?.workloadHash !== benchmark.workloadHash) {
+					return true;
+				}
+				// Feature ranges are outside the workload hash, so correcting one changes which releases
+				// measure a benchmark without changing its hash.
+				const status = expectedResult(manifest, benchmark.requires, version);
+				return result.status !== status && !(result.status === 'skipped' && benchmark.skippable);
+			}).length;
 			return changed > 0 ? { version, state: 'stale', changed } : { version, state: 'ok' };
 		});
 }

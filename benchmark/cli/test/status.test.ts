@@ -123,6 +123,31 @@ describe('computeStatus', () => {
 		).toBe('missing');
 	});
 
+	it('marks a release stale when a corrected feature range changes what it measures', () => {
+		const featured: Manifest = {
+			...manifest,
+			features: { getMany: '>=2.2.0' },
+			benchmarks: [{ ...manifest.benchmarks[0], requires: ['getMany'] }],
+		};
+		const statusOf = (version: string, status: 'ok' | 'skipped', skippable = false) =>
+			computeStatus(
+				{ ...featured, benchmarks: [{ ...featured.benchmarks[0], skippable }] },
+				packument,
+				machine,
+				[run(version, { results: [{ id: 'get', workloadHash: 'h-get', status }] })],
+				'essential',
+				{ name: 'node' }
+			).find((entry) => entry.version === version)?.state;
+		// Widened: a release once skipped for the feature now provides it.
+		expect(statusOf('2.2.0', 'skipped')).toBe('stale');
+		expect(statusOf('2.2.0', 'ok')).toBe('ok');
+		// A skipIf benchmark may still skip on a release that provides the feature.
+		expect(statusOf('2.2.0', 'skipped', true)).toBe('ok');
+		// Narrowed: a release once measured now lacks the feature.
+		expect(statusOf('2.1.0', 'ok')).toBe('stale');
+		expect(statusOf('2.1.0', 'skipped')).toBe('ok');
+	});
+
 	it('counts a full run for essential but not an essential run for full', () => {
 		const runs = [run('2.3.0', { suite: { version: '0.1.0', mode: 'essential' } })];
 		expect(
