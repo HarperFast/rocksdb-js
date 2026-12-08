@@ -3,8 +3,17 @@ import { ChildCloseTimeoutError, type ChildResult, runChild } from './lib/child-
 import { generateDBPath } from './lib/util.ts';
 import { type ChildProcess, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+	chmodSync,
+	existsSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { delimiter, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -20,14 +29,14 @@ let childMayBeRunning = false;
 
 async function cli(
 	args: string[],
-	options: { cwd?: string; input?: string; nodeArgs?: string[] } = {}
+	options: { cwd?: string; env?: NodeJS.ProcessEnv; input?: string; nodeArgs?: string[] } = {}
 ): Promise<CLIResult> {
 	let result: ChildResult;
 	try {
 		result = await runChild(process.execPath, [...(options.nodeArgs ?? []), cliPath, ...args], {
 			deadlineMs: CLI_TIMEOUT_MS,
 			cwd: options.cwd,
-			env: { ...process.env, NO_COLOR: '1' },
+			env: { ...process.env, NO_COLOR: '1', ...options.env },
 			input: options.input,
 			// Deadline plus close wait must stay under the 30s test timeout.
 			closeTimeoutMs: 5_000,
@@ -725,3 +734,92 @@ describe.skipIf(!distBuilt || Boolean(process.versions.deno || process.versions.
 		});
 	}
 );
+
+describe.skipIf(
+	!distBuilt ||
+		process.platform === 'win32' ||
+		Boolean(process.versions.deno || process.versions.bun)
+)('CLI bench', () => {
+	const { version } = JSON.parse(
+		readFileSync(join(import.meta.dirname, '..', 'package.json'), 'utf8')
+	) as { version: string };
+	const binDirs: string[] = [];
+
+	afterEach(async () => {
+		for (const child of liveChildren) {
+			if (child.exitCode === null && child.signalCode === null) {
+				const closed = once(child, 'close');
+				child.kill('SIGKILL');
+				await closed;
+			}
+		}
+		liveChildren.clear();
+		for (const dir of binDirs) rmSync(dir, { force: true, recursive: true });
+		binDirs.length = 0;
+	});
+
+	/** These shell scripts ahead of the system directories only, so no installed CLI or real npm is reached. */
+	function stubPath(scripts: Record<string, string>): string {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-stub-'));
+		binDirs.push(dir);
+		for (const [name, body] of Object.entries(scripts)) {
+			writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`);
+			chmodSync(join(dir, name), 0o755);
+		}
+		return [dir, '/usr/bin', '/bin'].join(delimiter);
+	}
+
+	it('forwards its arguments and exit code, defaulting run to this release', async () => {
+		const PATH = stubPath({ 'rocksdb-js-bench': `printf '%s\\n' "$@"\nexit 3` });
+
+		const run = await cli(['bench', 'run', '--mode', 'full'], { env: { PATH } });
+		expect(run.code).toBe(3);
+		expect(run.stdout.split('\n')).toEqual(['run', '--version', version, '--mode', 'full', '']);
+
+		const range = await cli(['benchmark', 'run', '--versions=>=2.0.0', '--help'], {
+			env: { PATH },
+		});
+		expect(range.stdout.split('\n')).toEqual(['run', '--versions=>=2.0.0', '--help', '']);
+
+		const status = await cli(['bench', 'status', '--all-profiles'], { env: { PATH } });
+		expect(status.stdout.split('\n')).toEqual(['status', '--all-profiles', '']);
+	});
+
+	it('says so when the benchmark CLI is not on npm', async () => {
+		const PATH = stubPath({ npm: `echo 'npm error code E404' >&2\nexit 1` });
+		const result = await cli(['bench', 'run'], { env: { PATH } });
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain('@harperfast/rocksdb-js-bench@^0 is not published to npm yet');
+		expect(result.stderr).not.toContain('npm install');
+	});
+
+	it('prints install instructions without prompting when stdin is not a terminal', async () => {
+		const PATH = stubPath({ npm: `echo '"0.1.0"'` });
+		const result = await cli(['bench', 'run', '--versions', '>=2.10.0'], { env: { PATH } });
+		expect(result.code).toBe(1);
+		expect(result.stderr).toContain("npm install --global '@harperfast/rocksdb-js-bench@^0'");
+		expect(result.stderr).toContain(
+			"npm exec --yes '--package=@harperfast/rocksdb-js-bench@^0' -- rocksdb-js-bench run --versions '>=2.10.0'"
+		);
+		expect(result.stdout).not.toContain('Run it now');
+	});
+
+	it('passes a signal sent to it alone on to the benchmark CLI and exits with its code', async () => {
+		const PATH = stubPath({
+			'rocksdb-js-bench': `trap 'echo stopping; exit 7' TERM\necho ready\nwhile :; do sleep 0.05; done`,
+		});
+		const child = spawn(process.execPath, [cliPath, 'bench', 'run'], {
+			env: { ...process.env, PATH },
+			stdio: ['ignore', 'pipe', 'pipe'],
+		});
+		liveChildren.add(child);
+		let stdout = '';
+		child.stdout.on('data', (chunk) => (stdout += chunk));
+		const closed = once(child, 'close');
+		while (!stdout.includes('ready')) await once(child.stdout, 'data');
+		child.kill('SIGTERM');
+		const [code] = await closed;
+		expect(code).toBe(7);
+		expect(stdout).toContain('stopping');
+	});
+});

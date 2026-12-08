@@ -25,6 +25,9 @@ npx @harperfast/rocksdb-js-bench status         # what this machine has and has 
 npx @harperfast/rocksdb-js-bench run --missing --submit
 ```
 
+The `rocksdb-js` CLI forwards to this one too: `rocksdb-js bench run` benchmarks the release it came
+from, and `rocksdb-js bench <command>` runs any other command.
+
 Plug in a laptop before benchmarking. The CLI checks power before each release and once a minute
 while it runs, and refuses to submit a result measured on battery or in low-power mode unless you
 pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
