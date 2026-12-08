@@ -176,8 +176,8 @@ export function loadMachineId(configDir: string): string {
 	// the file half-written; the link fails if that run got there first.
 	const temp = `${file}.${randomUUID()}.tmp`;
 	// Synced first: a power loss after the link must not leave an empty id that every run refuses.
-	writeNewFileSynced(temp, `${id}\n`, 0o600);
 	try {
+		writeNewFileSynced(temp, `${id}\n`, 0o600);
 		linkSync(temp, file);
 		syncDirectory(configDir);
 		return id;

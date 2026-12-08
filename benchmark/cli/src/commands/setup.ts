@@ -105,9 +105,20 @@ async function readStdin(): Promise<string> {
 
 async function confirm(question: string): Promise<boolean> {
 	const rl = createInterface({ input: process.stdin, output: process.stdout });
+	// Readline puts a terminal in raw mode; closing it is what restores the terminal.
+	const onSignal = (signal: NodeJS.Signals) => {
+		rl.close();
+		process.exit(128 + (osConstants.signals[signal] ?? 0));
+	};
+	for (const signal of PROMPT_SIGNALS) {
+		process.on(signal, onSignal);
+	}
 	try {
 		return /^y(es)?$/i.test((await rl.question(question)).trim());
 	} finally {
+		for (const signal of PROMPT_SIGNALS) {
+			process.off(signal, onSignal);
+		}
 		rl.close();
 	}
 }
