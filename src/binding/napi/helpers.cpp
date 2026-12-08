@@ -9,6 +9,7 @@
 #include <string>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include "core/debug.h"
 #include "core/exception.h"
 #include "napi/async.h"
@@ -229,17 +230,51 @@ std::string getNapiExtendedError(napi_env env, napi_status& status, const char* 
 	return std::string(errorStr);
 }
 
-std::shared_ptr<rocksdb::ColumnFamilyHandle> createRocksDBColumnFamily(
+rocksdb::Status createRocksDBColumnFamilies(
 	const std::shared_ptr<rocksdb::DB> db,
-	const std::string& name,
-	const rocksdb::ColumnFamilyOptions& cfOptions
+	const std::vector<std::string>& names,
+	const rocksdb::ColumnFamilyOptions& cfOptions,
+	bool batch,
+	std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>>& created
 ) {
-	rocksdb::ColumnFamilyHandle* cfHandle;
-	rocksdb::Status status = db->CreateColumnFamily(cfOptions, name, &cfHandle);
-	if (!status.ok()) {
-		throw rocksdb_js::DBException(status.ToString());
+	if (batch) {
+		std::vector<rocksdb::ColumnFamilyHandle*> handles;
+		rocksdb::Status status = db->CreateColumnFamilies(cfOptions, names, &handles);
+		created.reserve(created.size() + handles.size());
+		for (rocksdb::ColumnFamilyHandle* handle : handles) {
+			created.emplace_back(handle);
+		}
+		return status;
 	}
-	return std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandle);
+	for (const std::string& name : names) {
+		rocksdb::ColumnFamilyHandle* handle = nullptr;
+		rocksdb::Status status = db->CreateColumnFamily(cfOptions, name, &handle);
+		if (handle) {
+			created.emplace_back(handle);
+		}
+		if (!status.ok()) {
+			return status;
+		}
+	}
+	return rocksdb::Status::OK();
+}
+
+std::vector<std::string> columnFamiliesToCreate(
+	const std::string& name,
+	const std::vector<std::string>& extras,
+	const std::function<bool(const std::string&)>& isMissing
+) {
+	std::vector<std::string> names;
+	if (isMissing(name)) {
+		names.push_back(name);
+	}
+	std::unordered_set<std::string> seen{ name };
+	for (const std::string& extra : extras) {
+		if (seen.insert(extra).second && isMissing(extra)) {
+			names.push_back(extra);
+		}
+	}
+	return names;
 }
 
 static const char* errorCodeStrings[] = {

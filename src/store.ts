@@ -563,6 +563,13 @@ export class Store {
 	name: string;
 
 	/**
+	 * Column families to create, if missing, together with this one. Only the
+	 * first successful open uses them. See
+	 * `NativeDatabaseOptions.createColumnFamilies`.
+	 */
+	createColumnFamilies?: string[];
+
+	/**
 	 * Whether to disable the block cache.
 	 */
 	noBlockCache?: boolean;
@@ -729,6 +736,7 @@ export class Store {
 		this.maxWriteBufferSizeToMaintain = options?.maxWriteBufferSizeToMaintain;
 		this.name = options?.name ?? 'default';
 		this.noBlockCache = options?.noBlockCache;
+		this.createColumnFamilies = options?.createColumnFamilies;
 		this.parallelismThreads = options?.parallelismThreads;
 		this.path = path;
 		this.pessimistic = options?.pessimistic ?? false;
@@ -779,7 +787,13 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
-		const derived: StoreOptions = { ...this.#columnFamilyOptions, ...options, name };
+		// The siblings a store creates with itself belong to that store's open, not to a view of another family.
+		const derived: StoreOptions = {
+			...this.#columnFamilyOptions,
+			createColumnFamilies: undefined,
+			...options,
+			name,
+		};
 
 		if (sharesMutableCodec(derived.encoder) || sharesMutableCodec(derived.decoder)) {
 			throw new Error(
@@ -1454,6 +1468,7 @@ export class Store {
 			maxWriteBufferSizeToMaintain: this.maxWriteBufferSizeToMaintain,
 			mode: this.pessimistic ? 'pessimistic' : 'optimistic',
 			name: this.name,
+			createColumnFamilies: this.createColumnFamilies,
 			noBlockCache: this.noBlockCache,
 			parallelismThreads: this.parallelismThreads,
 			readOnly: this.readOnly,
@@ -1473,6 +1488,8 @@ export class Store {
 		});
 
 		this.identityPath = this.db.identityPath;
+		// A reopen must not recreate a listed family that was dropped since.
+		this.createColumnFamilies = undefined;
 
 		return false;
 	}

@@ -3,7 +3,9 @@
 
 #include <optional>
 #include <sstream>
+#include <functional>
 #include <string>
+#include <vector>
 #include <type_traits>
 #include "core/closable.h"
 #include "core/exception.h"
@@ -26,14 +28,34 @@ namespace rocksdb_js {
 void createJSError(napi_env env, const char* code, const char* message, napi_value& error);
 
 /**
- * Creates a column family on an already-open database. Takes the database's own
- * `ColumnFamilyOptions`, which only reach families that existed at `DB::Open`;
- * rebuilding a set here would silently drop every configured tunable.
+ * Creates `names` on an already-open database. With `batch`, one
+ * `CreateColumnFamilies` call persists the OPTIONS file once for the whole set
+ * rather than once per family (see `DBOptions::createColumnFamilies`). Without
+ * it, each is created by its own call: a pessimistic `TransactionDB` adds a
+ * batch's families to its lock manager only when the whole batch succeeds, so
+ * a partial failure would leave families no transaction can lock. Takes the
+ * database's own `ColumnFamilyOptions`, which only reach families that existed
+ * at `DB::Open`; rebuilding a set here would silently drop every configured
+ * tunable. Creation stops at the first failure, so `created` holds the families
+ * that exist when this returns, failed or not; the caller registers them before
+ * acting on the status.
  */
-std::shared_ptr<rocksdb::ColumnFamilyHandle> createRocksDBColumnFamily(
+rocksdb::Status createRocksDBColumnFamilies(
 	const std::shared_ptr<rocksdb::DB> db,
+	const std::vector<std::string>& names,
+	const rocksdb::ColumnFamilyOptions& cfOptions,
+	bool batch,
+	std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>>& created
+);
+
+/**
+ * The families an open must create: `name`, then each of `extras`, once each,
+ * in that order, keeping those that pass `isMissing`.
+ */
+std::vector<std::string> columnFamiliesToCreate(
 	const std::string& name,
-	const rocksdb::ColumnFamilyOptions& cfOptions
+	const std::vector<std::string>& extras,
+	const std::function<bool(const std::string&)>& isMissing
 );
 
 void createRocksDBError(napi_env env, rocksdb::Status status, const char* msg, napi_value& error);

@@ -37,6 +37,171 @@ describe('Column Families', () => {
 		}));
 });
 
+describe('Creating column families together (createColumnFamilies)', () => {
+	const sorted = (names: string[]) => [...names].sort();
+
+	it('should create the listed families with the one the first open creates', () =>
+		dbRunner(
+			{ dbOptions: [{ name: 't/', createColumnFamilies: ['t/a', 't/b'] }] },
+			async ({ db }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			}
+		));
+
+	it('should create the listed families with one a later open creates', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{},
+					{ name: 't/', createColumnFamilies: ['t/a', 't/b', 't/a', 't/', 'default'] },
+				],
+			},
+			async ({ db }, { db: table, dbPath }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+				const index = RocksDatabase.open(dbPath, { name: 't/a' });
+				try {
+					await table.put('k', 'table');
+					await index.put('k', 'index');
+					expect(table.get('k')).toBe('table');
+					expect(index.get('k')).toBe('index');
+				} finally {
+					index.close();
+				}
+			}
+		));
+
+	it('should create the missing listed families when the named family exists', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{ name: 't/', createColumnFamilies: ['t/a'] },
+					{ name: 't/', createColumnFamilies: ['t/a', 't/b'] },
+				],
+			},
+			async (_, { db: later }) => {
+				expect(sorted(later.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			}
+		));
+
+	it('should create the listed families with a new database', () =>
+		dbRunner({ dbOptions: [{ createColumnFamilies: ['t/a', 't/b'] }] }, async ({ db }) => {
+			expect(sorted(db.columns)).toEqual(['default', 't/a', 't/b']);
+		}));
+
+	it('should not recreate a dropped family when the handle reopens', async () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/a'] });
+			const index = RocksDatabase.open(dbPath, { name: 't/a' });
+			await index.drop();
+			index.close();
+			db.close();
+			db.open();
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/']);
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should refuse to create a listed family in read-only mode', () => {
+		const dbPath = generateDBPath();
+		try {
+			RocksDatabase.open(dbPath, { name: 't/' }).close();
+			expect(() =>
+				RocksDatabase.open(dbPath, { name: 't/', readOnly: true, createColumnFamilies: ['t/a'] })
+			).toThrow('Column family "t/a" not found: cannot create column family in read-only mode');
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should create the listed families in a pessimistic database', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{ pessimistic: true },
+					{ name: 't/', pessimistic: true, createColumnFamilies: ['t/a', 't/b'] },
+				],
+			},
+			async ({ db }, { dbPath }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+				const index = RocksDatabase.open(dbPath, { name: 't/b', pessimistic: true });
+				try {
+					await index.transaction(async (txn) => {
+						txn.putSync('k', 'index');
+					});
+					expect(index.get('k')).toBe('index');
+				} finally {
+					index.close();
+				}
+			}
+		));
+
+	it('should keep the created families across a reopen', () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/a'] });
+			db.close();
+			const reopened = RocksDatabase.open(dbPath);
+			try {
+				expect(sorted(reopened.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should not pass the list on to a view', async () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/z'] });
+			try {
+				const listed = RocksDatabase.open(dbPath, { name: 't/z' });
+				await listed.drop();
+				listed.close();
+				const view = db.use('v');
+				expect(sorted(db.columns)).toEqual(['default', 't/', 'v']);
+				view.close();
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should reject a list that is not of non-empty names', () =>
+		dbRunner(
+			{
+				skipOpen: true,
+				dbOptions: [
+					// @ts-expect-error - intentionally invalid
+					{ name: 't/', createColumnFamilies: 't/a' },
+					// @ts-expect-error - intentionally invalid
+					{ name: 't/', createColumnFamilies: ['t/a', 1] },
+					{ name: 't/', createColumnFamilies: [''] },
+				],
+			},
+			async ({ db }, { db: db2 }, { db: db3 }) => {
+				expect(() => db.open()).toThrow(
+					'createColumnFamilies must be an array of column family names'
+				);
+				expect(() => db2.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+				expect(() => db3.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+			}
+		));
+});
+
 describe('Column Family Views (use)', () => {
 	it('should bind a view to a column family with isolated data', () =>
 		dbRunner(async ({ db }) => {

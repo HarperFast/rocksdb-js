@@ -996,44 +996,7 @@ void DBRegistry::OpenDB(
 					columnExists = true;
 				}
 			}
-			if (!columnExists) {
-				if (entry.descriptor->readOnly) {
-					throw rocksdb_js::DBException("Column family \"" + name + "\" not found: cannot create column family in read-only mode");
-				}
-				DEBUG_LOG("%p DBRegistry::OpenDB Creating column family \"%s\"\n", instance, name.c_str());
-				// Preserve retained settings while applying every per-CF option from
-				// the handle creating this family. "Attached" is the descriptor's own record, not
-				// RocksDB's sanitized DBOptions: SanitizeOptions fills a missing manager with a
-				// disabled WriteBufferManager(0), so GetDBOptions().write_buffer_manager is never
-				// null post-open and would clamp every late family regardless of whether one was
-				// ever configured (#823).
-				const rocksdb::WriteBufferManager* attached = entry.descriptor->attachedWriteBufferManager;
-				auto settings = DBSettings::getInstance().snapshotForColumnFamily(!options.noBlockCache, attached);
-				auto cfOptions = buildColumnFamilyOptions(
-					options,
-					attached,
-					settings.writeBufferManagerBudget,
-					std::move(settings.blockCache),
-					entry.descriptor->cfOptions
-				);
-				if (options.compression) {
-					cfOptions.compression = *options.compression;
-					cfOptions.blob_compression_type = *options.compression;
-					cfOptions.compression_opts.level = options.compressionLevel
-						? *options.compressionLevel
-						: rocksdb::CompressionOptions::kDefaultCompressionLevel;
-				}
-				auto column = rocksdb_js::createRocksDBColumnFamily(
-					entry.descriptor->db, name, cfOptions
-				);
-				auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-					column,
-					name,
-					entry.descriptor->db->GetOptions(column.get()).max_write_buffer_size_to_maintain
-				);
-				columns[name] = columnDescriptor;
-				entry.descriptor->columns[name] = columnDescriptor;
-			} else if (options.compressionExplicit && options.compression) {
+			if (columnExists && options.compressionExplicit && options.compression) {
 				// The column family is already open in this process (the DBDescriptor
 				// is process-global and shared across handles/envs). Compression is
 				// fixed per column family at creation, so a second open explicitly
@@ -1069,6 +1032,61 @@ void DBRegistry::OpenDB(
 						std::to_string(current.compression_opts.level) + ")\"; cannot reopen it with \"" +
 						requested + "\""
 					);
+				}
+			}
+			// A listed family whose previous generation is retiring is left to its own
+			// open, which reclaims that generation first.
+			const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(
+				name,
+				options.createColumnFamilies,
+				[&](const std::string& family) {
+					return columns.find(family) == columns.end() && !entry.descriptor->findRetiringLocked(family);
+				}
+			);
+			if (!names.empty()) {
+				if (entry.descriptor->readOnly) {
+					throw rocksdb_js::DBException("Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode");
+				}
+				DEBUG_LOG("%p DBRegistry::OpenDB Creating %zu column families, starting with \"%s\"\n", instance, names.size(), names[0].c_str());
+				// Preserve retained settings while applying every per-CF option from
+				// the handle creating this family. "Attached" is the descriptor's own record, not
+				// RocksDB's sanitized DBOptions: SanitizeOptions fills a missing manager with a
+				// disabled WriteBufferManager(0), so GetDBOptions().write_buffer_manager is never
+				// null post-open and would clamp every late family regardless of whether one was
+				// ever configured (#823).
+				const rocksdb::WriteBufferManager* attached = entry.descriptor->attachedWriteBufferManager;
+				auto settings = DBSettings::getInstance().snapshotForColumnFamily(!options.noBlockCache, attached);
+				auto cfOptions = buildColumnFamilyOptions(
+					options,
+					attached,
+					settings.writeBufferManagerBudget,
+					std::move(settings.blockCache),
+					entry.descriptor->cfOptions
+				);
+				if (options.compression) {
+					cfOptions.compression = *options.compression;
+					cfOptions.blob_compression_type = *options.compression;
+					cfOptions.compression_opts.level = options.compressionLevel
+						? *options.compressionLevel
+						: rocksdb::CompressionOptions::kDefaultCompressionLevel;
+				}
+				std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
+				rocksdb::Status createStatus = rocksdb_js::createRocksDBColumnFamilies(
+					entry.descriptor->db, names, cfOptions, entry.descriptor->mode == DBMode::Optimistic, created
+				);
+				// Registered even when the status failed: they exist in RocksDB, and an
+				// unregistered one would make every later open of it fail "already exists".
+				for (size_t i = 0; i < created.size(); ++i) {
+					auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
+						created[i],
+						names[i],
+						entry.descriptor->db->GetOptions(created[i].get()).max_write_buffer_size_to_maintain
+					);
+					columns[names[i]] = columnDescriptor;
+					entry.descriptor->columns[names[i]] = columnDescriptor;
+				}
+				if (!createStatus.ok()) {
+					throw rocksdb_js::DBException(createStatus.ToString());
 				}
 			}
 		} else {

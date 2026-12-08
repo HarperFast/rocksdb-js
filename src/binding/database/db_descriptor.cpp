@@ -2026,36 +2026,44 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
 
-	// figure out if desired column family exists and if not create it
-	bool columnExists = false;
+	// figure out which of the desired column families exist and create the rest
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
 		auto column = std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandles[n]);
 		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
 			column, cfDescriptors[n].name, db->GetOptions(column.get()).max_write_buffer_size_to_maintain
 		);
 		columns[cfDescriptors[n].name] = columnDescriptor;
-		if (cfDescriptors[n].name == options.name) {
-			columnExists = true;
-		}
 	}
-	if (!columnExists) {
+	const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(
+		options.name,
+		options.createColumnFamilies,
+		[&](const std::string& family) { return columns.find(family) == columns.end(); }
+	);
+	if (!names.empty()) {
 		// Same message as DBRegistry::OpenDB's already-open path — a read-only
 		// or secondary instance cannot create the missing family, and RocksDB's
 		// own NotSupported wording would bury which family was asked for.
 		if (options.readOnly) {
 			throw rocksdb_js::DBException(
-				"Column family \"" + options.name + "\" not found: cannot create column family in read-only mode"
+				"Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode"
 			);
 		}
 		auto cfo = cfOptions;
 		if (options.compression) {
 			applyCompression(cfo, *options.compression, options.compressionLevel);
 		}
-		auto column = rocksdb_js::createRocksDBColumnFamily(db, options.name, cfo);
-		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-			column, options.name, db->GetOptions(column.get()).max_write_buffer_size_to_maintain
-		);
-		columns[options.name] = columnDescriptor;
+		std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
+		rocksdb::Status createStatus =
+			rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
+		if (!createStatus.ok()) {
+			throw rocksdb_js::DBException(createStatus.ToString());
+		}
+		for (size_t i = 0; i < created.size(); ++i) {
+			auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
+				created[i], names[i], db->GetOptions(created[i].get()).max_write_buffer_size_to_maintain
+			);
+			columns[names[i]] = columnDescriptor;
+		}
 	}
 
 	warnIfHistoryExceedsWriteBufferBudget(

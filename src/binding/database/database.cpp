@@ -2690,6 +2690,38 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 	}
 
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "name", dbHandleOptions.name));
+	{
+		napi_value list;
+		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "createColumnFamilies", &list));
+		napi_valuetype listType;
+		NAPI_STATUS_THROWS(::napi_typeof(env, list, &listType));
+		if (listType != napi_undefined && listType != napi_null) {
+			bool isArray = false;
+			NAPI_STATUS_THROWS(::napi_is_array(env, list, &isArray));
+			if (!isArray) {
+				::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of column family names");
+				return nullptr;
+			}
+			uint32_t length = 0;
+			NAPI_STATUS_THROWS(::napi_get_array_length(env, list, &length));
+			dbHandleOptions.createColumnFamilies.reserve(length);
+			for (uint32_t i = 0; i < length; ++i) {
+				napi_value element;
+				NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
+				napi_valuetype elementType;
+				NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
+				std::string columnName;
+				if (elementType == napi_string) {
+					NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
+				}
+				if (columnName.empty()) {
+					::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
+					return nullptr;
+				}
+				dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
+			}
+		}
+	}
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "noBlockCache", dbHandleOptions.noBlockCache));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "readOnly", dbHandleOptions.readOnly));
 
