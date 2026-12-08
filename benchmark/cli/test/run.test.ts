@@ -2,6 +2,7 @@ import {
 	countRunDirectories,
 	measurementMismatch,
 	platformRefusal,
+	storageRefusal,
 	powerRefusal,
 	selectVersions,
 } from '../src/commands/run.ts';
@@ -48,6 +49,15 @@ describe('measurementMismatch', () => {
 		expect(measurementMismatch({ vitest: '5.1.1', tinybench: '6.3.0' }, manifest)).toMatch(
 			/Tinybench 6\.3\.0.*Tinybench 6\.2\.5; reinstall/
 		);
+	});
+});
+
+describe('storageRefusal', () => {
+	it('refuses an in-memory data directory', () => {
+		for (const fsType of ['tmpfs', 'ramfs']) {
+			expect(storageRefusal({ fsType, device: 'unknown' }, '/tmp/x')).toMatch(/is in memory/);
+		}
+		expect(storageRefusal({ fsType: 'ext4', device: 'unknown' }, '/data')).toBeUndefined();
 	});
 });
 

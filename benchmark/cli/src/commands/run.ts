@@ -207,6 +207,13 @@ export function platformRefusal(platform: NodeJS.Platform): string | undefined {
 	}
 }
 
+/** The harness refuses an in-memory data directory per benchmark; this refuses it before any install. */
+export function storageRefusal(storage: Machine['storage'], dataDir: string): string | undefined {
+	if (storage.fsType === 'tmpfs' || storage.fsType === 'ramfs') {
+		return `Benchmark data directory ${dataDir} is in memory (${storage.fsType}); results would measure RAM, not disk. Set ROCKSDB_JS_BENCH_DATA_DIR to a directory on disk.`;
+	}
+}
+
 export async function runCommand(
 	options: RunOptions,
 	manifest: Manifest,
@@ -334,6 +341,11 @@ async function benchmarkReleases(
 ): Promise<number> {
 	mkdirSync(paths.dataDir, { recursive: true });
 	let machine = detectMachine(paths.dataDir, paths.configDir);
+	const storageError = storageRefusal(machine.storage, paths.dataDir);
+	if (storageError) {
+		console.error(storageError);
+		return 1;
+	}
 	const dropped = runnerEnv().dropped;
 	if (dropped.length > 0) {
 		console.warn(`Not passing these to the benchmark process: ${dropped.join(', ')}`);

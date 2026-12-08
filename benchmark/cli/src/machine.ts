@@ -37,6 +37,7 @@ const LINUX_FS_TYPES: Record<number, string> = {
 	0x2fc12fc1: 'zfs',
 	0x794c7630: 'overlay',
 	0x01021994: 'tmpfs',
+	0x858458f6: 'ramfs',
 	0x6969: 'nfs',
 	0x5346544e: 'ntfs',
 };

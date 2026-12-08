@@ -3,12 +3,9 @@
   "version": "0.1.0",
   "description": "Benchmark published @harperfast/rocksdb-js releases and submit the results",
   "homepage": "https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli",
-  "bugs": [
-    {
-      "type": "link",
-      "url": "https://github.com/HarperFast/rocksdb-js/issues"
-    }
-  ],
+  "bugs": {
+    "url": "https://github.com/HarperFast/rocksdb-js/issues"
+  },
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
