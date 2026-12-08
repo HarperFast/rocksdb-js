@@ -1284,7 +1284,10 @@ Commands:`);
 		COMMANDS.map(({ name, usage, summary, replOnly }) => ({
 			command: commandSignature(name, usage),
 			summary: replOnly ? `${summary} (REPL only)` : summary,
-		})),
+		})).concat({
+			command: 'bench [args...]',
+			summary: 'Benchmark published releases (no dbpath; not in the REPL)',
+		}),
 		log
 	);
 	log(`
@@ -1294,7 +1297,8 @@ Examples:
   ${hl('rocksdb-js ./data get user:1 --json')}      Print one value as JSON
   ${hl('rocksdb-js ./data -c users query a m')}     Query a range of the "users" column family
   ${hl('rocksdb-js ./data verify-logs')}            Exit non-zero if any transaction log is invalid
-  ${hl('rocksdb-js ./data backups ./bk backup')}    Create a backup in ./bk`);
+  ${hl('rocksdb-js ./data backups ./bk backup')}    Create a backup in ./bk
+  ${hl('rocksdb-js bench run')}                     Benchmark the installed release`);
 }
 
 /** Without a release selector, `bench run` benchmarks the release this CLI came from. */

@@ -121,6 +121,7 @@ describe.skipIf(!distBuilt || Boolean(process.versions.deno || process.versions.
 				'backups <dir> [subcommand] [arg]',
 				'repl',
 				'(REPL only)',
+				'bench [args...]',
 			]) {
 				expect(stdout).toContain(text);
 			}
