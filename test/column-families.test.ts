@@ -1,6 +1,6 @@
-import { RocksDatabase, Store } from '../src/index.ts';
+import { RocksDatabase, Store, supportedCompression } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { rmSync } from 'node:fs';
+import { readdirSync, rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -69,6 +69,54 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				}
 			}
 		));
+
+	it('should write the OPTIONS file once for the whole list', () => {
+		const dbPath = generateDBPath();
+		const optionsFileNumber = () =>
+			Math.max(
+				...readdirSync(dbPath)
+					.filter((file) => /^OPTIONS-\d+$/.test(file))
+					.map((file) => Number(file.slice('OPTIONS-'.length)))
+			);
+		const opened = [RocksDatabase.open(dbPath)];
+		try {
+			let before = optionsFileNumber();
+			opened.push(RocksDatabase.open(dbPath, { name: 'one' }));
+			const oneFamily = optionsFileNumber() - before;
+			before = optionsFileNumber();
+			opened.push(
+				RocksDatabase.open(dbPath, {
+					name: 't/',
+					createColumnFamilies: ['t/a', 't/b', 't/c', 't/d'],
+				})
+			);
+			expect(optionsFileNumber() - before).toBe(oneFamily);
+		} finally {
+			for (const handle of opened.reverse()) {
+				handle.close();
+			}
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it.skipIf(!supportedCompression.includes('lz4'))(
+		"should create the listed families with this open's compression",
+		() =>
+			dbRunner(
+				{ dbOptions: [{}, { name: 't/', compression: 'none', createColumnFamilies: ['t/a'] }] },
+				async (_, { dbPath }) => {
+					const listed = RocksDatabase.open(dbPath, { name: 't/a' });
+					const plain = RocksDatabase.open(dbPath, { name: 'plain' });
+					try {
+						expect(listed.compression).toEqual({ algorithm: 'none' });
+						expect(plain.compression).not.toEqual({ algorithm: 'none' });
+					} finally {
+						plain.close();
+						listed.close();
+					}
+				}
+			)
+	);
 
 	it('should create the missing listed families when the named family exists', () =>
 		dbRunner(

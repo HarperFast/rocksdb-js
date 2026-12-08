@@ -237,24 +237,27 @@ rocksdb::Status createRocksDBColumnFamilies(
 	bool batch,
 	std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>>& created
 ) {
+	created.reserve(created.size() + names.size());
 	if (batch) {
 		std::vector<rocksdb::ColumnFamilyHandle*> handles;
 		rocksdb::Status status = db->CreateColumnFamilies(cfOptions, names, &handles);
-		created.reserve(created.size() + handles.size());
 		for (rocksdb::ColumnFamilyHandle* handle : handles) {
-			created.emplace_back(handle);
+			if (handle) {
+				created.emplace_back(handle);
+			}
 		}
 		return status;
 	}
 	for (const std::string& name : names) {
 		rocksdb::ColumnFamilyHandle* handle = nullptr;
 		rocksdb::Status status = db->CreateColumnFamily(cfOptions, name, &handle);
-		if (handle) {
-			created.emplace_back(handle);
-		}
 		if (!status.ok()) {
+			if (handle) {
+				db->DestroyColumnFamilyHandle(handle);
+			}
 			return status;
 		}
+		created.emplace_back(handle);
 	}
 	return rocksdb::Status::OK();
 }
@@ -267,6 +270,9 @@ std::vector<std::string> columnFamiliesToCreate(
 	std::vector<std::string> names;
 	if (isMissing(name)) {
 		names.push_back(name);
+	}
+	if (extras.empty()) {
+		return names;
 	}
 	std::unordered_set<std::string> seen{ name };
 	for (const std::string& extra : extras) {

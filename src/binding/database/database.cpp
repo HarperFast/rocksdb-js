@@ -2704,7 +2704,6 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 			}
 			uint32_t length = 0;
 			NAPI_STATUS_THROWS(::napi_get_array_length(env, list, &length));
-			dbHandleOptions.createColumnFamilies.reserve(length);
 			for (uint32_t i = 0; i < length; ++i) {
 				napi_value element;
 				NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));

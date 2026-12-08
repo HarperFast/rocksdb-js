@@ -2026,7 +2026,6 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
 
-	// figure out which of the desired column families exist and create the rest
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
 		auto column = std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandles[n]);
 		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
@@ -2035,7 +2034,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		columns[cfDescriptors[n].name] = columnDescriptor;
 	}
 	const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(
-		options.name,
+		name,
 		options.createColumnFamilies,
 		[&](const std::string& family) { return columns.find(family) == columns.end(); }
 	);
@@ -2058,11 +2057,11 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		if (!createStatus.ok()) {
 			throw rocksdb_js::DBException(createStatus.ToString());
 		}
-		for (size_t i = 0; i < created.size(); ++i) {
+		for (const std::shared_ptr<rocksdb::ColumnFamilyHandle>& column : created) {
 			auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-				created[i], names[i], db->GetOptions(created[i].get()).max_write_buffer_size_to_maintain
+				column, column->GetName(), db->GetOptions(column.get()).max_write_buffer_size_to_maintain
 			);
-			columns[names[i]] = columnDescriptor;
+			columns[column->GetName()] = columnDescriptor;
 		}
 	}
 

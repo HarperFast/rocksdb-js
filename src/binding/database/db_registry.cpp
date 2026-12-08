@@ -1076,14 +1076,14 @@ void DBRegistry::OpenDB(
 				);
 				// Registered even when the status failed: they exist in RocksDB, and an
 				// unregistered one would make every later open of it fail "already exists".
-				for (size_t i = 0; i < created.size(); ++i) {
+				for (const std::shared_ptr<rocksdb::ColumnFamilyHandle>& column : created) {
 					auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-						created[i],
-						names[i],
-						entry.descriptor->db->GetOptions(created[i].get()).max_write_buffer_size_to_maintain
+						column,
+						column->GetName(),
+						entry.descriptor->db->GetOptions(column.get()).max_write_buffer_size_to_maintain
 					);
-					columns[names[i]] = columnDescriptor;
-					entry.descriptor->columns[names[i]] = columnDescriptor;
+					columns[column->GetName()] = columnDescriptor;
+					entry.descriptor->columns[column->GetName()] = columnDescriptor;
 				}
 				if (!createStatus.ok()) {
 					throw rocksdb_js::DBException(createStatus.ToString());

@@ -91,10 +91,8 @@ struct DBOptions final {
 	std::optional<uint8_t> infoLogLevel;
 	DBMode mode = DBMode::Optimistic;
 	std::string name;
-	// Further column families this open creates, if missing, in the same
-	// `CreateColumnFamilies` call as `name`. RocksDB rewrites the OPTIONS file,
-	// listing every family, once per create call, so creating N families one at a
-	// time costs O(N^2); a batch writes it once.
+	// Further column families this open creates if missing (see
+	// `NativeDatabaseOptions.createColumnFamilies` in load-binding.ts).
 	std::vector<std::string> createColumnFamilies;
 	bool noBlockCache = false;
 	bool readOnly = false;

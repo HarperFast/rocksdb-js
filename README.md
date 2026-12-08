@@ -91,7 +91,8 @@ Creates a new database instance.
     family options. Only a handle's first successful open uses the list, so reopening it does not
     recreate a family dropped since, and views from [`db.use()`](#dbusename-options-rocksdatabase)
     do not inherit it. A family whose dropped generation is still being reclaimed is left to its
-    own open, and a `pessimistic` database creates the families one at a time.
+    own open, and a `pessimistic` database creates the families one at a time. An open that throws
+    may already have created some of them; they remain.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family
