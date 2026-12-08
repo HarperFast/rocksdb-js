@@ -388,6 +388,27 @@ function sharesMutableCodec(codec: Encoder | null | undefined): boolean {
 }
 
 /**
+ * Copies a `createColumnFamilies` list by index, as the native open reads it,
+ * so its element getters run when the store is built rather than during
+ * `open()`. Stops after the first element that is not a non-empty string,
+ * which the native open then rejects.
+ */
+function copyColumnFamilyList<T>(list: T): T {
+	if (!Array.isArray(list)) {
+		return list;
+	}
+	const names: unknown[] = [];
+	for (let index = 0; index < list.length; index++) {
+		const name: unknown = list[index];
+		names.push(name);
+		if (typeof name !== 'string' || name === '') {
+			break;
+		}
+	}
+	return names as T;
+}
+
+/**
  * A store wraps the `NativeDatabase` binding and database settings so that a
  * single database instance can be shared between the main `RocksDatabase`
  * instance and the `Transaction` instance.
@@ -731,9 +752,7 @@ export class Store {
 		this.maxWriteBufferSizeToMaintain = options?.maxWriteBufferSizeToMaintain;
 		this.name = options?.name ?? 'default';
 		this.noBlockCache = options?.noBlockCache;
-		// Copied here so an element getter runs before open(), not during it.
-		const list = options?.createColumnFamilies;
-		this.#createColumnFamilies = Array.isArray(list) ? [...list] : list;
+		this.#createColumnFamilies = copyColumnFamilyList(options?.createColumnFamilies);
 		this.parallelismThreads = options?.parallelismThreads;
 		this.path = path;
 		this.pessimistic = options?.pessimistic ?? false;
@@ -763,7 +782,9 @@ export class Store {
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
-		this.#columnFamilyOptions = options ? { ...options } : undefined;
+		this.#columnFamilyOptions = options
+			? { ...options, createColumnFamilies: undefined }
+			: undefined;
 	}
 
 	/**
@@ -786,7 +807,6 @@ export class Store {
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
 		const derived: StoreOptions = {
 			...this.#columnFamilyOptions,
-			createColumnFamilies: undefined,
 			...options,
 			name,
 		};

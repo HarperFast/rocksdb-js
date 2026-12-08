@@ -37,8 +37,7 @@ void createJSError(napi_env env, const char* code, const char* message, napi_val
  * lock; the latter's handle is released instead. Takes the database's own
  * `ColumnFamilyOptions`, which only reach families that existed at `DB::Open`;
  * rebuilding a set here would silently drop every configured tunable. Creation
- * stops at the first failure, and the caller registers `created` before acting
- * on the status.
+ * stops at the first failure; `created` holds what was created even then.
  */
 rocksdb::Status createRocksDBColumnFamilies(
 	const std::shared_ptr<rocksdb::DB> db,

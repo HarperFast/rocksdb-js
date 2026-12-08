@@ -2576,7 +2576,7 @@ napi_value Database::ListLogs(napi_env env, napi_callback_info info) {
 /**
  * Opens the RocksDB database. This must be called before any data methods are called.
  */
-napi_value Database::Open(napi_env env, napi_callback_info info) {
+static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_METHOD_ARGV(2);
 	UNWRAP_DB_HANDLE();
 
@@ -2704,25 +2704,20 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 			}
 			uint32_t length = 0;
 			NAPI_STATUS_THROWS(::napi_get_array_length(env, list, &length));
-			try {
-				for (uint32_t i = 0; i < length; ++i) {
-					napi_value element;
-					NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
-					napi_valuetype elementType;
-					NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
-					std::string columnName;
-					if (elementType == napi_string) {
-						NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
-					}
-					if (columnName.empty()) {
-						::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
-						return nullptr;
-					}
-					dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
+			for (uint32_t i = 0; i < length; ++i) {
+				napi_value element;
+				NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
+				napi_valuetype elementType;
+				NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
+				std::string columnName;
+				if (elementType == napi_string) {
+					NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
 				}
-			} catch (const std::exception& e) {
-				::napi_throw_error(env, nullptr, e.what());
-				return nullptr;
+				if (columnName.empty()) {
+					::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
+					return nullptr;
+				}
+				dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
 			}
 		}
 	}
@@ -2968,6 +2963,16 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 	}
 
 	NAPI_RETURN_UNDEFINED();
+}
+
+napi_value Database::Open(napi_env env, napi_callback_info info) {
+	// Parsing the options allocates; an exception must not cross the N-API boundary.
+	try {
+		return openDatabase(env, info);
+	} catch (const std::exception& e) {
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	}
 }
 
 /**

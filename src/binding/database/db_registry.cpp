@@ -607,9 +607,7 @@ static unsigned columnFamilyReclaimWaitMs() {
 
 /**
  * AGENTS invariant 39: throws when this open's verificationTable choice
- * conflicts with the handles and writers already on `columnDescriptor`. With no
- * participant attached, an explicit opt-out ends participation; the next
- * opt-in's checks settle their slots.
+ * conflicts with the handles and writers already on `columnDescriptor`.
  */
 static void throwIfVerificationTableConflict(
 	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
@@ -1094,8 +1092,7 @@ void DBRegistry::OpenDB(
 				if (entry.descriptor->readOnly) {
 					throw rocksdb_js::DBException("Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode");
 				}
-				// An open its target's checks refuse should create nothing. A writer can still
-				// arrive before the checks after the loop, which stay authoritative.
+				// An open refused for its existing target must not create siblings first.
 				if (columnExists) {
 					throwIfVerificationTableConflict(columns[name], options);
 				}

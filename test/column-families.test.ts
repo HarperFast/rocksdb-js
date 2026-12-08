@@ -242,6 +242,38 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		}
 	});
 
+	it('should read the list by index and stop at its first invalid name', () => {
+		const dbPath = generateDBPath();
+		try {
+			const listed = ['t/a'];
+			Object.defineProperty(listed, Symbol.iterator, {
+				value: function* () {
+					yield 't/z';
+				},
+			});
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: listed });
+			expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+			db.close();
+
+			let readPastInvalid = false;
+			const invalid: string[] = [''];
+			Object.defineProperty(invalid, 1, {
+				enumerable: true,
+				get() {
+					readPastInvalid = true;
+					return 't/b';
+				},
+			});
+			const rejected = new RocksDatabase(dbPath, { name: 't/', createColumnFamilies: invalid });
+			expect(readPastInvalid).toBe(false);
+			expect(() => rejected.open()).toThrow(
+				'createColumnFamilies must be an array of non-empty column family names'
+			);
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
 	it('should reject a list that is not of non-empty names', () =>
 		dbRunner(
 			{

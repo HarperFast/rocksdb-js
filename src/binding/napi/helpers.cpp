@@ -239,12 +239,18 @@ rocksdb::Status createRocksDBColumnFamilies(
 ) {
 	created.reserve(created.size() + names.size());
 	if (batch) {
+		std::vector<std::unique_ptr<rocksdb::ColumnFamilyHandle>> owned;
+		owned.reserve(names.size());
 		std::vector<rocksdb::ColumnFamilyHandle*> handles;
 		rocksdb::Status status = db->CreateColumnFamilies(cfOptions, names, &handles);
 		for (rocksdb::ColumnFamilyHandle* handle : handles) {
 			if (handle) {
-				created.emplace_back(handle);
+				owned.emplace_back(handle);
 			}
+		}
+		// A shared_ptr that fails to allocate leaves its unique_ptr owning the handle.
+		for (std::unique_ptr<rocksdb::ColumnFamilyHandle>& handle : owned) {
+			created.emplace_back(std::move(handle));
 		}
 		return status;
 	}
