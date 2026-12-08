@@ -6,7 +6,11 @@ import { readFileSync } from 'node:fs';
 
 export async function submitCommand(file: string, paths: Paths, force: boolean): Promise<number> {
 	const document = JSON.parse(readFileSync(file, 'utf8')) as ResultDocument;
-	if (document?.schemaVersion !== 1) {
+	if (
+		document?.schemaVersion !== 1 ||
+		typeof document.machine?.power !== 'object' ||
+		typeof document.rocksdbJs?.version !== 'string'
+	) {
 		console.error(`${file} is not a rocksdb-js-bench result document`);
 		return 1;
 	}

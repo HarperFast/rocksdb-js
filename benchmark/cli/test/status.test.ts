@@ -91,6 +91,15 @@ describe('computeStatus', () => {
 		]);
 	});
 
+	it('counts a release without a local prebuild across all profiles', () => {
+		const runs = [run('2.0.0')];
+		expect(
+			computeStatus(manifest, packument, undefined, runs, 'full', { name: 'node' }).find(
+				(status) => status.version === '2.0.0'
+			)
+		).toEqual({ version: '2.0.0', state: 'ok' });
+	});
+
 	it('uses the newest matching run', () => {
 		const runs = [
 			run('2.3.0', { results: [], submittedAt: '2026-11-01T00:00:00Z' }),

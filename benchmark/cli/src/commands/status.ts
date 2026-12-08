@@ -66,7 +66,8 @@ function runMatches(
 export function computeStatus(
 	manifest: Manifest,
 	packument: Packument,
-	machine: Pick<Machine, 'os' | 'arch' | 'libc'>,
+	// Undefined across all profiles: another platform's runs count even without a local prebuild.
+	machine: Pick<Machine, 'os' | 'arch' | 'libc'> | undefined,
 	runs: readonly RunSummary[],
 	mode: BenchmarkMode,
 	runtime: RuntimeFilter
@@ -78,7 +79,7 @@ export function computeStatus(
 			if (semver.lt(version, manifest.minimumVersion)) {
 				return { version, state: 'below-minimum' };
 			}
-			if (!hasPrebuild(packument, version, machine)) {
+			if (machine && !hasPrebuild(packument, version, machine)) {
 				return { version, state: 'no-prebuild' };
 			}
 			const latest = runs
@@ -147,7 +148,14 @@ export async function statusCommand(
 		fetchPackument(PACKAGE_NAME),
 	]);
 	const runtime = runtimeFilter(options.runtime);
-	const statuses = computeStatus(manifest, packument, machine, runs, options.mode, runtime);
+	const statuses = computeStatus(
+		manifest,
+		packument,
+		options.allProfiles ? undefined : machine,
+		runs,
+		options.mode,
+		runtime
+	);
 
 	console.log(
 		`${login} · ${options.allProfiles ? 'all profiles' : `${machine.cpuModel}, ${machine.cpuCores} cores`} · ${runtime.name}${runtime.major === undefined ? '' : ` ${runtime.major}`} · suite ${manifest.version} (${options.mode})\n`

@@ -13,11 +13,15 @@ function promptHidden(question: string): Promise<string> {
 	return new Promise((resolve, reject) => {
 		let value = '';
 		let settled = false;
+		// An error raised while finishing (restoring the terminal) outranks the result being settled.
+		let pendingError: Error | undefined;
 		const finish = (error?: Error) => {
 			if (settled) {
+				pendingError ??= error;
 				return;
 			}
 			settled = true;
+			pendingError = error;
 			// Restored while the error listener is still attached: a hung-up terminal reports a
 			// failed mode change as an `error` event, which would otherwise crash the process.
 			if (!stdin.destroyed && stdin.isRaw) {
@@ -29,8 +33,8 @@ function promptHidden(question: string): Promise<string> {
 			stdin.off('error', onEnd);
 			stdin.pause();
 			stdout.write('\n');
-			if (error) {
-				reject(error);
+			if (pendingError) {
+				reject(pendingError);
 			} else {
 				resolve(value);
 			}
