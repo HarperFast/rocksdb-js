@@ -23,7 +23,8 @@ function promptHidden(question: string): Promise<string> {
 					resolve(value);
 					return;
 				}
-				if (char === '\u0003') {
+				// Ctrl-C or Ctrl-D.
+				if (char === '\u0003' || char === '\u0004') {
 					done();
 					reject(new Error('Cancelled'));
 					return;
@@ -35,13 +36,21 @@ function promptHidden(question: string): Promise<string> {
 				}
 			}
 		};
+		const onEnd = () => {
+			done();
+			reject(new Error('Cancelled'));
+		};
 		const done = () => {
 			stdin.off('data', onData);
+			stdin.off('end', onEnd);
+			stdin.off('error', onEnd);
 			stdin.setRawMode(false);
 			stdin.pause();
 			stdout.write('\n');
 		};
 		stdin.on('data', onData);
+		stdin.once('end', onEnd);
+		stdin.once('error', onEnd);
 	});
 }
 

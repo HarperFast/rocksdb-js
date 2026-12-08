@@ -56,7 +56,10 @@ function killTree(child: ChildProcess, timeoutMs: number): boolean {
 		} else {
 			try {
 				process.kill(-child.pid, 'SIGKILL');
-			} catch {}
+			} catch (error) {
+				// ESRCH means the group is already gone; anything else (EPERM) leaves it running.
+				killed = (error as NodeJS.ErrnoException).code === 'ESRCH';
+			}
 		}
 	}
 	child.kill('SIGKILL');

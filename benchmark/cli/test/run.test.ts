@@ -1,10 +1,14 @@
 import {
+	countRunDirectories,
 	measurementMismatch,
 	platformRefusal,
 	powerRefusal,
 	selectVersions,
 } from '../src/commands/run.ts';
 import type { Packument } from '../src/install.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 const release = (version: string) => ({ version, dist: { integrity: 'sha512-x', tarball: '' } });
@@ -52,5 +56,20 @@ describe('platformRefusal', () => {
 		expect(platformRefusal('win32')).toMatch(/Windows is not supported/);
 		expect(platformRefusal('darwin')).toBeUndefined();
 		expect(platformRefusal('linux')).toBeUndefined();
+	});
+});
+
+describe('countRunDirectories', () => {
+	it('counts only directories named the way a run names them', () => {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-count-'));
+		try {
+			mkdirSync(join(dir, 'rocksdb-js-bench-0123456789ab'));
+			mkdirSync(join(dir, 'rocksdb-js-bench-notarun'));
+			mkdirSync(join(dir, 'run-2026'));
+			writeFileSync(join(dir, 'rocksdb-js-bench-abcdefabcdef'), '');
+			expect(countRunDirectories(dir, /^rocksdb-js-bench-[0-9a-f]{12}$/)).toBe(1);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });

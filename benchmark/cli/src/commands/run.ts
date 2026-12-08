@@ -89,8 +89,7 @@ async function benchmarkRelease(
 ): Promise<ResultDocument> {
 	const features = featuresFor(installed.version);
 	const runId = randomBytes(6).toString('hex');
-	// The `run-` prefix marks what this CLI created in a data directory the user may share.
-	const dataDir = join(paths.dataDir, `run-${runId}`);
+	const dataDir = join(paths.dataDir, `${DATA_DIR_PREFIX}${runId}`);
 	const rawOut = join(tmpdir(), `rocksdb-js-bench-${runId}.json`);
 	mkdirSync(dataDir, { recursive: true });
 	ownedPaths.add(dataDir);
@@ -283,6 +282,18 @@ export function measurementMismatch(
 	}
 }
 
+// The data directory may be one the user shares with other files, so the CLI only ever counts
+// directories whose names it could have created.
+const DATA_DIR_PREFIX = 'rocksdb-js-bench-';
+const DATA_DIR_PATTERN = /^rocksdb-js-bench-[0-9a-f]{12}$/;
+const INSTALLS_DIR_PATTERN = /^run-/;
+
+export function countRunDirectories(dir: string, pattern: RegExp): number {
+	return readdirSync(dir, { withFileTypes: true }).filter(
+		(entry) => entry.isDirectory() && pattern.test(entry.name)
+	).length;
+}
+
 async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths): Promise<number> {
 	// Checked again per release against what the runner loaded; this refuses before any install.
 	const mismatch = measurementMismatch(measurementVersions(import.meta.url), manifest);
@@ -292,12 +303,15 @@ async function runReleases(options: RunOptions, manifest: Manifest, paths: Paths
 	}
 	// What a run that did not finish left is not removed: the lock proves only that its parent
 	// exited, and a process it started may still be using one (#1232).
-	for (const dir of [paths.installsDir, paths.dataDir]) {
+	for (const [dir, pattern] of [
+		[paths.installsDir, INSTALLS_DIR_PATTERN],
+		[paths.dataDir, DATA_DIR_PATTERN],
+	] as const) {
 		mkdirSync(dir, { recursive: true });
-		const leftovers = readdirSync(dir).filter((name) => name.startsWith('run-')).length;
+		const leftovers = countRunDirectories(dir, pattern);
 		if (leftovers > 0) {
 			console.warn(
-				`${leftovers} run-* directories from earlier runs (unfinished, or kept for inspection) are in ${dir}; delete them once no rocksdb-js-bench process is running.`
+				`${leftovers} directories from earlier runs (unfinished, or kept for inspection) are in ${dir}; delete them once no rocksdb-js-bench process is running.`
 			);
 		}
 	}
