@@ -36,20 +36,31 @@ function promptHidden(question: string): Promise<string> {
 				}
 			}
 		};
+		let settled = false;
 		const onEnd = () => {
 			done();
 			reject(new Error('Cancelled'));
 		};
 		const done = () => {
+			if (settled) {
+				return;
+			}
+			settled = true;
+			// Restored while the error listener is still attached: a hung-up terminal reports the
+			// failure as an `error` event, which would otherwise crash the process.
+			if (!stdin.destroyed && stdin.isRaw) {
+				stdin.setRawMode(false);
+			}
 			stdin.off('data', onData);
 			stdin.off('end', onEnd);
+			stdin.off('close', onEnd);
 			stdin.off('error', onEnd);
-			stdin.setRawMode(false);
 			stdin.pause();
 			stdout.write('\n');
 		};
 		stdin.on('data', onData);
 		stdin.once('end', onEnd);
+		stdin.once('close', onEnd);
 		stdin.once('error', onEnd);
 	});
 }
