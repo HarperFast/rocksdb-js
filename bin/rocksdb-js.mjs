@@ -1422,6 +1422,8 @@ async function runBench(rawArgs) {
 	// Downloading and running a package is the user's call, so only a terminal is asked.
 	if (availability !== 'published' || !stdin.isTTY || !stdout.isTTY) return 1;
 	const prompt = createInterface({ input: stdin, output: stdout });
+	// A hung-up terminal reports a stdin error, which would otherwise crash instead of answering no.
+	prompt.on('error', () => {});
 	const answer = await prompt.question('Run it now with npm exec? [y/N] ').catch(() => '');
 	prompt.close();
 	if (!/^y(es)?$/i.test(answer.trim())) return 1;
