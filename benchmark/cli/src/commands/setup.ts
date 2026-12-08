@@ -6,7 +6,11 @@ import {
 	saveCredentials,
 	TOKEN_KEY,
 } from '../config.ts';
+import { constants as osConstants } from 'node:os';
 import { createInterface } from 'node:readline/promises';
+
+// A signal's default exit would skip restoring the terminal, leaving it without echo.
+const PROMPT_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
 
 function promptHidden(question: string): Promise<string> {
 	const { stdin, stdout } = process;
@@ -31,6 +35,9 @@ function promptHidden(question: string): Promise<string> {
 			stdin.off('end', onEnd);
 			stdin.off('close', onEnd);
 			stdin.off('error', onEnd);
+			for (const signal of PROMPT_SIGNALS) {
+				process.off(signal, onSignal);
+			}
 			stdin.pause();
 			stdout.write('\n');
 			if (pendingError) {
@@ -40,6 +47,10 @@ function promptHidden(question: string): Promise<string> {
 			}
 		};
 		const onEnd = () => finish(new Error('Cancelled'));
+		const onSignal = (signal: NodeJS.Signals) => {
+			finish(new Error('Cancelled'));
+			process.exit(128 + (osConstants.signals[signal] ?? 0));
+		};
 		const onData = (chunk: string) => {
 			for (const char of chunk) {
 				if (char === '\r' || char === '\n') {
@@ -62,6 +73,9 @@ function promptHidden(question: string): Promise<string> {
 		stdin.on('end', onEnd);
 		stdin.on('close', onEnd);
 		stdin.on('error', onEnd);
+		for (const signal of PROMPT_SIGNALS) {
+			process.on(signal, onSignal);
+		}
 		stdout.write(question);
 		stdin.setRawMode(true);
 		if (settled) {

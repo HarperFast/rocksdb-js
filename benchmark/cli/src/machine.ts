@@ -1,4 +1,5 @@
 import { childEnv } from './config.ts';
+import { syncDirectory, writeNewFileSynced } from './fs.ts';
 import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
@@ -11,7 +12,6 @@ import {
 	readFileSync,
 	rmSync,
 	statfsSync,
-	writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import { join } from 'node:path';
@@ -175,9 +175,11 @@ export function loadMachineId(configDir: string): string {
 	// Written to a temporary file and linked into place, so a concurrent first run never reads
 	// the file half-written; the link fails if that run got there first.
 	const temp = `${file}.${randomUUID()}.tmp`;
-	writeFileSync(temp, `${id}\n`, { mode: 0o600 });
+	// Synced first: a power loss after the link must not leave an empty id that every run refuses.
+	writeNewFileSynced(temp, `${id}\n`, 0o600);
 	try {
 		linkSync(temp, file);
+		syncDirectory(configDir);
 		return id;
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code !== 'EEXIST') {

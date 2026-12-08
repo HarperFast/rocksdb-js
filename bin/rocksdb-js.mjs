@@ -1424,7 +1424,7 @@ async function runBench(rawArgs) {
 	// npm passes on only SIGINT and SIGTERM, so it fetches the package and names its binary, which
 	// then runs directly: any signal sent to this process reaches the benchmark CLI itself.
 	const binPath = await npmExecBinPath();
-	if (!binPath) return 1;
+	if (!binPath) throw new CLIError(`npm exec did not report where it put ${BENCH_BIN}`);
 	const result = await forward(binPath, args);
 	if (result.error) throw result.error;
 	return result.code;

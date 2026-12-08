@@ -804,22 +804,26 @@ describe.skipIf(
 		expect(result.stdout).not.toContain('Run it now');
 	});
 
-	it('passes a signal sent to it alone on to the benchmark CLI and exits with its code', async () => {
-		const PATH = stubPath({
-			'rocksdb-js-bench': `trap 'echo stopping; exit 7' TERM\necho ready\nwhile :; do sleep 0.05; done`,
-		});
-		const child = spawn(process.execPath, [cliPath, 'bench', 'run'], {
-			env: { ...process.env, PATH },
-			stdio: ['ignore', 'pipe', 'pipe'],
-		});
-		liveChildren.add(child);
-		let stdout = '';
-		child.stdout.on('data', (chunk) => (stdout += chunk));
-		const closed = once(child, 'close');
-		while (!stdout.includes('ready')) await once(child.stdout, 'data');
-		child.kill('SIGTERM');
-		const [code] = await closed;
-		expect(code).toBe(7);
-		expect(stdout).toContain('stopping');
-	});
+	it.each(['SIGINT', 'SIGTERM', 'SIGHUP'] as const)(
+		'passes %s sent to it alone on to the benchmark CLI and exits with its code',
+		async (signal) => {
+			const name = signal.slice(3);
+			const PATH = stubPath({
+				'rocksdb-js-bench': `trap 'echo got ${name}; exit 7' ${name}\necho ready\nwhile :; do sleep 0.05; done`,
+			});
+			const child = spawn(process.execPath, [cliPath, 'bench', 'run'], {
+				env: { ...process.env, PATH },
+				stdio: ['ignore', 'pipe', 'pipe'],
+			});
+			liveChildren.add(child);
+			let stdout = '';
+			child.stdout.on('data', (chunk) => (stdout += chunk));
+			const closed = once(child, 'close');
+			while (!stdout.includes('ready')) await once(child.stdout, 'data');
+			child.kill(signal);
+			const [code] = await closed;
+			expect(code).toBe(7);
+			expect(stdout).toContain(`got ${name}`);
+		}
+	);
 });
