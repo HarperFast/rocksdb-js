@@ -28,8 +28,7 @@ export default defineConfig({
 		// dominates the cost of a fast benchmark body.
 		experimental: { viteModuleRunner: false },
 		include: [],
-		// Matches the CLI runner, which cannot use forks: Vitest 5's forks pool needs the workspace's
-		// patch to start under Bun, and a published package does not carry it.
+		// Matches the CLI runner, so both measure on the same pool.
 		pool: 'threads',
 		reporters: ['verbose'],
 		watch: false,

@@ -51,8 +51,7 @@ const ctx = await startVitest([], {
 	benchmark: { include: ['dist/suites/**/*.bench.mjs'], exclude: [] },
 	experimental: { viteModuleRunner: false },
 	fileParallelism: false,
-	// Not forks: Vitest 5's forks pool needs the workspace's patch to start under Bun, and a
-	// published package does not carry it.
+	// The pool `pnpm bench` uses (vitest.bench.config.ts), so both measure the same way.
 	pool: 'threads',
 	reporters: [reporter, 'verbose'],
 } as any);

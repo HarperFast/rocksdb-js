@@ -12,7 +12,3 @@ minimumReleaseAgeExclude:
   - 'lmdb'
   - 'msgpackr'
   - 'ordered-binary'
-# Vitest 5.1.1 calls child.channel.unref(), which Bun's IPC channel lacks, so its forks pool
-# cannot start under Bun. Drop this once Vitest guards the call.
-patchedDependencies:
-  vitest@5.1.1: patches/vitest@5.1.1.patch
