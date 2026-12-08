@@ -1422,9 +1422,12 @@ async function runBench(rawArgs) {
 	// Downloading and running a package is the user's call, so only a terminal is asked.
 	if (availability !== 'published' || !stdin.isTTY || !stdout.isTTY) return 1;
 	const prompt = createInterface({ input: stdin, output: stdout });
-	// A hung-up terminal reports a stdin error, which would otherwise crash instead of answering no.
-	prompt.on('error', () => {});
-	const answer = await prompt.question('Run it now with npm exec? [y/N] ').catch(() => '');
+	// A hung-up terminal reports a stdin error and never answers, so the error answers no.
+	const hangUp = new AbortController();
+	prompt.on('error', () => hangUp.abort());
+	const answer = await prompt
+		.question('Run it now with npm exec? [y/N] ', { signal: hangUp.signal })
+		.catch(() => '');
 	prompt.close();
 	if (!/^y(es)?$/i.test(answer.trim())) return 1;
 	// npm passes on only SIGINT and SIGTERM, so it fetches the package and names its binary, which
