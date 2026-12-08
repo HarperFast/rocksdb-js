@@ -35,7 +35,11 @@ export interface RunSummary {
 	rocksdbJsVersion: string;
 	runtime: { name: 'node' | 'bun'; version: string };
 	suite: { version: string; mode: 'essential' | 'full' };
-	results: Array<{ id: string; workloadHash: string; status: 'ok' | 'skipped' }>;
+	/** A skipped result carries the result document's reason, which tells a feature skip from a `skipIf`. */
+	results: Array<
+		| { id: string; workloadHash: string; status: 'ok' }
+		| { id: string; workloadHash: string; status: 'skipped'; reason: string }
+	>;
 	submittedAt: string;
 }
 

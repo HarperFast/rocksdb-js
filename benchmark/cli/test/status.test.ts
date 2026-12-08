@@ -129,23 +129,38 @@ describe('computeStatus', () => {
 			features: { getMany: '>=2.2.0' },
 			benchmarks: [{ ...manifest.benchmarks[0], requires: ['getMany'] }],
 		};
-		const statusOf = (version: string, status: 'ok' | 'skipped', skippable = false) =>
+		const statusOf = (version: string, outcome: 'ok' | 'feature' | 'skipIf', skippable = false) =>
 			computeStatus(
 				{ ...featured, benchmarks: [{ ...featured.benchmarks[0], skippable }] },
 				packument,
 				machine,
-				[run(version, { results: [{ id: 'get', workloadHash: 'h-get', status }] })],
+				[
+					run(version, {
+						results: [
+							outcome === 'ok'
+								? { id: 'get', workloadHash: 'h-get', status: 'ok' }
+								: {
+										id: 'get',
+										workloadHash: 'h-get',
+										status: 'skipped',
+										reason: outcome === 'feature' ? 'feature-missing:getMany' : 'no zstd',
+									},
+						],
+					}),
+				],
 				'essential',
 				{ name: 'node' }
 			).find((entry) => entry.version === version)?.state;
 		// Widened: a release once skipped for the feature now provides it.
-		expect(statusOf('2.2.0', 'skipped')).toBe('stale');
+		expect(statusOf('2.2.0', 'feature')).toBe('stale');
 		expect(statusOf('2.2.0', 'ok')).toBe('ok');
-		// A skipIf benchmark may still skip on a release that provides the feature.
-		expect(statusOf('2.2.0', 'skipped', true)).toBe('ok');
+		// A skipIf benchmark may still skip on a release that provides the feature, but not for it.
+		expect(statusOf('2.2.0', 'skipIf', true)).toBe('ok');
+		expect(statusOf('2.2.0', 'feature', true)).toBe('stale');
 		// Narrowed: a release once measured now lacks the feature.
 		expect(statusOf('2.1.0', 'ok')).toBe('stale');
-		expect(statusOf('2.1.0', 'skipped')).toBe('ok');
+		expect(statusOf('2.1.0', 'feature')).toBe('ok');
+		expect(statusOf('2.1.0', 'feature', true)).toBe('ok');
 	});
 
 	it('counts a full run for essential but not an essential run for full', () => {

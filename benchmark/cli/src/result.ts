@@ -2,6 +2,9 @@ import type { BenchmarkMode } from './harness/registry.ts';
 import type { Machine } from './machine.ts';
 import { benchmarksForMode, type Manifest } from './manifest.ts';
 
+/** The prefix of a skipped result's reason when the release lacks a feature it requires. */
+export const FEATURE_MISSING = 'feature-missing:';
+
 /** Tinybench's statistics for one dimension (latency in ms, throughput in ops/s), without samples. */
 export interface Statistics {
 	aad: number;
@@ -135,7 +138,7 @@ export function assembleResults(
 				id,
 				workloadHash,
 				status: 'skipped',
-				reason: `feature-missing:${missing.join(',')}`,
+				reason: `${FEATURE_MISSING}${missing.join(',')}`,
 			};
 		}
 		const result = byId.get(id);

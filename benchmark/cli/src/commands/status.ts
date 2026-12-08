@@ -11,6 +11,7 @@ import {
 } from '../install.ts';
 import { detectMachine, type Machine } from '../machine.ts';
 import { benchmarksForMode, type Manifest } from '../manifest.ts';
+import { FEATURE_MISSING } from '../result.ts';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import semver from 'semver';
@@ -108,8 +109,14 @@ export function computeStatus(
 				}
 				// Feature ranges are outside the workload hash, so correcting one changes which releases
 				// measure a benchmark without changing its hash.
+				// A `skipIf` may still skip where the features are present, but a skip for a missing
+				// feature then means the range was corrected.
 				const status = expectedResult(manifest, benchmark.requires, version);
-				return result.status !== status && !(result.status === 'skipped' && benchmark.skippable);
+				const ownSkip =
+					result.status === 'skipped' &&
+					benchmark.skippable &&
+					!result.reason.startsWith(FEATURE_MISSING);
+				return result.status !== status && !ownSkip;
 			}).length;
 			return changed > 0 ? { version, state: 'stale', changed } : { version, state: 'ok' };
 		});
