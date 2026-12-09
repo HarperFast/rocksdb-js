@@ -1,7 +1,7 @@
 import { writeFileAtomic } from './fs.ts';
 import { mkdirSync, readFileSync } from 'node:fs';
 import os from 'node:os';
-import { join } from 'node:path';
+import path from 'node:path';
 
 export const TOKEN_KEY = 'ROCKSDB_JS_BENCH_TOKEN';
 export const URL_KEY = 'ROCKSDB_JS_BENCH_URL';
@@ -23,6 +23,8 @@ export function resolvePaths(
 	platform: NodeJS.Platform = process.platform,
 	home: string = os.homedir()
 ): Paths {
+	// The platform's own separators, so the result does not depend on the host running a test.
+	const { join } = platform === 'win32' ? path.win32 : path.posix;
 	const configBase =
 		platform === 'win32'
 			? env.APPDATA || join(home, 'AppData', 'Roaming')

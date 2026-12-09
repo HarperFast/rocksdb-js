@@ -74,8 +74,11 @@ describe('resolvePaths', () => {
 		expect(resolvePaths({}, 'darwin', '/Users/u').configDir).toBe(
 			'/Users/u/.config/rocksdb-js-bench'
 		);
-		expect(resolvePaths({ APPDATA: 'C:/Roaming' }, 'win32', 'C:/Users/u').configDir).toBe(
-			join('C:/Roaming', 'rocksdb-js-bench')
+		expect(resolvePaths({ APPDATA: 'C:\\Roaming' }, 'win32', 'C:\\Users\\u').configDir).toBe(
+			'C:\\Roaming\\rocksdb-js-bench'
+		);
+		expect(resolvePaths({}, 'win32', 'C:\\Users\\u').dataDir).toBe(
+			'C:\\Users\\u\\AppData\\Local\\rocksdb-js-bench\\data'
 		);
 	});
 });
