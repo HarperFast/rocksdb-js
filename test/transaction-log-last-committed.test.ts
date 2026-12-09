@@ -149,33 +149,38 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 			// one fixed-size entry per transaction, so every transaction starts a whole number of
 			// transactions before the head
 			const size = ENTRY_HEADER + 8;
-			let pending = 400;
 			let named = 0;
-			const commits = Array.from({ length: pending }, (_, i) =>
-				db
-					.transaction(async (txn) => {
-						log.addEntry(Buffer.from(String(i).padStart(8, '0')), txn.id);
-						await txn.put(`key-${i}`, 'value');
-					})
-					.finally(() => pending--)
-			);
-			while (pending > 0) {
-				for (let i = 0; i < 500; i++) {
-					const { endPosition, transaction } = log.getLastCommitted()!;
-					if (!transaction) continue;
-					named++;
-					const { startPosition } = transaction;
-					if (
-						startPosition.sequence !== endPosition.sequence ||
-						endPosition.offset <= startPosition.offset ||
-						(endPosition.offset - startPosition.offset) % size !== 0
-					) {
-						expect({ endPosition, startPosition }).toBe('one publication');
-					}
+			const check = () => {
+				const { endPosition, transaction } = log.getLastCommitted()!;
+				if (!transaction) return;
+				named++;
+				const { startPosition } = transaction;
+				if (
+					startPosition.sequence !== endPosition.sequence ||
+					endPosition.offset <= startPosition.offset ||
+					(endPosition.offset - startPosition.offset) % size !== 0
+				) {
+					expect({ endPosition, startPosition }).toBe('one publication');
 				}
-				await new Promise((resolve) => setImmediate(resolve));
+			};
+			// in rounds, so that from the second on a transaction is already named while commits run
+			for (let round = 0; round < 8; round++) {
+				let pending = 50;
+				const commits = Array.from({ length: pending }, (_, i) =>
+					db
+						.transaction(async (txn) => {
+							log.addEntry(Buffer.from(String(i).padStart(8, '0')), txn.id);
+							await txn.put(`key-${round}-${i}`, 'value');
+						})
+						.finally(() => pending--)
+				);
+				while (pending > 0) {
+					for (let i = 0; i < 500; i++) check();
+					await new Promise((resolve) => setImmediate(resolve));
+				}
+				await Promise.all(commits);
+				check();
 			}
-			await Promise.all(commits);
 			expect(named).toBeGreaterThan(0);
 			const { transaction } = log.getLastCommitted()!;
 			const first = log
