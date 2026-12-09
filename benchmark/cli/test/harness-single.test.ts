@@ -1,8 +1,7 @@
 import { register, type Store } from '../src/harness/registry.ts';
 import { runSingle } from '../src/harness/run.ts';
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 const store: Store = { name: 'fake', open: () => ({}), close: () => {} };
@@ -36,7 +35,7 @@ describe('runSingle', () => {
 	const previous = process.env.ROCKSDB_JS_BENCH_DATA_DIR;
 
 	beforeAll(() => {
-		dataDir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-single-'));
+		dataDir = mkdtempSync(fileURLToPath(new URL('../.test-data-single-', import.meta.url)));
 		process.env.ROCKSDB_JS_BENCH_DATA_DIR = dataDir;
 	});
 

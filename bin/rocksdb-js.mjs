@@ -1345,6 +1345,12 @@ function forward(command, args) {
 	});
 }
 
+function benchNpmEnv() {
+	return Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'ROCKSDB_JS_BENCH_TOKEN')
+	);
+}
+
 /** 'published', 'unpublished', or 'unknown' when npm cannot say (missing, offline, slow). */
 function benchAvailability() {
 	return new Promise((resolvePromise) => {
@@ -1353,6 +1359,7 @@ function benchAvailability() {
 		try {
 			child = spawn('npm', ['view', `${BENCH_PACKAGE}@${BENCH_RANGE}`, 'version', '--json'], {
 				stdio: ['ignore', 'pipe', 'pipe'],
+				env: benchNpmEnv(),
 				timeout: NPM_VIEW_TIMEOUT_MS,
 			});
 		} catch {
@@ -1383,7 +1390,7 @@ function npmExecBinPath() {
 				'-c',
 				`command -v ${BENCH_BIN}`,
 			],
-			{ stdio: ['ignore', 'pipe', 'inherit'] }
+			{ stdio: ['ignore', 'pipe', 'inherit'], env: benchNpmEnv() }
 		);
 		let output = '';
 		child.stdout.on('data', (chunk) => (output += chunk));

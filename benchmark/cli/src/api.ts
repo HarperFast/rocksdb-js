@@ -29,6 +29,7 @@ interface RequestOptions {
 	authenticated: boolean;
 	body?: unknown;
 	fetch?: typeof fetch;
+	validate?: (value: unknown) => boolean;
 }
 
 /**
@@ -103,12 +104,62 @@ export async function request<T>(
 			const error = parsed as Partial<ErrorResponse> | undefined;
 			throw new ApiError(error?.error ?? `HTTP ${response.status}`, response.status, error?.code);
 		}
+		if (options.validate && !options.validate(parsed)) {
+			throw new ApiError(
+				`Server returned an invalid success response for ${path}`,
+				response.status
+			);
+		}
 		return parsed as T;
 	}
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function isNonemptyString(value: unknown): value is string {
+	return typeof value === 'string' && value.trim().length > 0;
+}
+
+function isRunSummary(value: unknown): boolean {
+	return (
+		isRecord(value) &&
+		isNonemptyString(value.runId) &&
+		isNonemptyString(value.login) &&
+		isNonemptyString(value.profileHash) &&
+		isNonemptyString(value.rocksdbJsVersion) &&
+		isRecord(value.runtime) &&
+		(value.runtime.name === 'node' || value.runtime.name === 'bun') &&
+		isNonemptyString(value.runtime.version) &&
+		isRecord(value.suite) &&
+		isNonemptyString(value.suite.version) &&
+		(value.suite.mode === 'essential' || value.suite.mode === 'full') &&
+		isNonemptyString(value.submittedAt) &&
+		Number.isFinite(Date.parse(value.submittedAt)) &&
+		Array.isArray(value.results) &&
+		value.results.every(
+			(result) =>
+				isRecord(result) &&
+				isNonemptyString(result.id) &&
+				isNonemptyString(result.workloadHash) &&
+				(result.status === 'ok' || (result.status === 'skipped' && isNonemptyString(result.reason)))
+		)
+	);
+}
+
 export function whoami(credentials: Credentials, doFetch?: typeof fetch): Promise<WhoamiResponse> {
 	return request(credentials, ROUTES.whoami, {
+		validate: (value) =>
+			isRecord(value) &&
+			isNonemptyString(value.login) &&
+			typeof value.githubId === 'number' &&
+			Number.isSafeInteger(value.githubId) &&
+			value.githubId > 0 &&
+			typeof value.member === 'boolean' &&
+			(value.tokenExpiresAt === null ||
+				(isNonemptyString(value.tokenExpiresAt) &&
+					Number.isFinite(Date.parse(value.tokenExpiresAt)))),
 		method: 'GET',
 		authenticated: true,
 		fetch: doFetch,
@@ -121,6 +172,8 @@ export function submitResult(
 	doFetch?: typeof fetch
 ): Promise<SubmitResponse> {
 	return request(credentials, ROUTES.runs, {
+		validate: (value) =>
+			isRecord(value) && isNonemptyString(value.runId) && typeof value.duplicate === 'boolean',
 		method: 'POST',
 		authenticated: true,
 		body: document,
@@ -141,6 +194,8 @@ export function listRuns(
 		params.set('runtime', query.runtime);
 	}
 	return request(credentials, `${ROUTES.runs}?${params}`, {
+		validate: (value) =>
+			isRecord(value) && Array.isArray(value.runs) && value.runs.every(isRunSummary),
 		method: 'GET',
 		authenticated: false,
 		fetch: doFetch,

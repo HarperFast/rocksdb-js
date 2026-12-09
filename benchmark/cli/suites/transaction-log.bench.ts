@@ -168,19 +168,19 @@ describe('Transaction log', () => {
 				const log = db.useLog('0');
 				ctx.log = log;
 				const value = Buffer.alloc(100, 'a');
-				ctx.start = Date.now();
+				ctx.start = 10_000;
 				for (let i = 0; i < ENTRY_COUNT; i++) {
-					await db.transaction(async (txn) => {
+					await db.transaction((txn) => {
+						txn.setTimestamp(ctx.start + i);
 						log.addEntry(value, txn.id);
 					});
-					await new Promise((resolve) => setTimeout(resolve, 1));
 				}
-				ctx.duration = Date.now() - ctx.start;
 			},
-			async bench({ log, start, duration }) {
-				for (let _entry of log.query({ start: start + random() * duration })) {
-					break; // read just one
+			async bench({ log, start }) {
+				for (const _entry of log.query({ start: start + Math.floor(random() * ENTRY_COUNT) })) {
+					return;
 				}
+				throw new Error('The sampled transaction-log query returned no entry');
 			},
 		});
 	});

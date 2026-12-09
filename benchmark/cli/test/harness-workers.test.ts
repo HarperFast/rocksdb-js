@@ -1,7 +1,6 @@
 import { register, type Store } from '../src/harness/registry.ts';
 import { runWorkers } from '../src/harness/run.ts';
 import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -37,7 +36,7 @@ describe('runWorkers', () => {
 	const previous = process.env.ROCKSDB_JS_BENCH_DATA_DIR;
 
 	beforeAll(() => {
-		dataDir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-workers-'));
+		dataDir = mkdtempSync(fileURLToPath(new URL('../.test-data-workers-', import.meta.url)));
 		process.env.ROCKSDB_JS_BENCH_DATA_DIR = dataDir;
 	});
 

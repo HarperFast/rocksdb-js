@@ -19,7 +19,13 @@ repository instead.
 
 ## Quick start
 
+The results site is delivered separately and this CLI has no default server URL yet. Before
+running `setup`, obtain the deployed HTTPS origin from the site operator and set it below
+(replace the example origin). `setup` saves that URL with the token for later commands.
+Without a deployed server, use `run --version <v>` without `--submit` to save results locally.
+
 ```sh
+export ROCKSDB_JS_BENCH_URL='https://bench.example.com' # replace with the deployed origin
 npx @harperfast/rocksdb-js-bench setup          # save a submission token
 npx @harperfast/rocksdb-js-bench status         # what this machine has and has not submitted
 npx @harperfast/rocksdb-js-bench run --missing --submit

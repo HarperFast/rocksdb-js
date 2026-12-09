@@ -842,6 +842,49 @@ describe.skipIf(
 		expect(result.stderr).not.toContain('npm install');
 	});
 
+	it('withholds the token from npm discovery and bootstrap but preserves it for the CLI', async () => {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-token-'));
+		binDirs.push(dir);
+		const log = join(dir, 'npm-env.log');
+		const finalCli = join(dir, 'bench');
+		writeFileSync(finalCli, '#!/bin/sh\necho "cli token present: ${ROCKSDB_JS_BENCH_TOKEN+x}"\n');
+		chmodSync(finalCli, 0o755);
+		const PATH = stubPath({
+			npm: `echo "$1 token present: \${ROCKSDB_JS_BENCH_TOKEN+x}" >> "$BENCH_TEST_LOG"
+case "$1" in
+  view) echo '"0.1.0"' ;;
+  exec) echo "$BENCH_TEST_BIN" ;;
+  *) exit 1 ;;
+esac`,
+		});
+		// Exercise the interactive bootstrap without requiring a terminal in CI.
+		const preload = join(dir, 'confirm.mjs');
+		writeFileSync(
+			preload,
+			`
+import readline from 'node:readline/promises';
+import { syncBuiltinESMExports } from 'node:module';
+Object.defineProperty(process.stdin, 'isTTY', { value: true });
+Object.defineProperty(process.stdout, 'isTTY', { value: true });
+readline.createInterface = () => ({ on() {}, question: async () => 'yes', close() {} });
+syncBuiltinESMExports();
+`
+		);
+		const result = await cli(['bench', 'whoami'], {
+			bin: layout(),
+			nodeArgs: ['--import', pathToFileURL(preload).href],
+			env: {
+				PATH,
+				ROCKSDB_JS_BENCH_TOKEN: 'synthetic-test-token',
+				BENCH_TEST_LOG: log,
+				BENCH_TEST_BIN: finalCli,
+			},
+		});
+		expect(result.code).toBe(0);
+		expect(readFileSync(log, 'utf8')).toBe('view token present: \nexec token present: \n');
+		expect(result.stdout.trim()).toBe('cli token present: x');
+	});
+
 	it('prints install instructions without prompting when stdin is not a terminal', async () => {
 		const PATH = stubPath({ npm: `echo '"0.1.0"'` });
 		const result = await cli(['bench', 'run', '--versions', '>=2.10.0'], {

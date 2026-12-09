@@ -110,28 +110,33 @@ export function detectPower(): Machine['power'] {
 		};
 	}
 	if (process.platform === 'linux') {
-		const supplies = '/sys/class/power_supply';
-		let names: string[] = [];
-		try {
-			names = readdirSync(supplies);
-		} catch {}
-		let sawMains = false;
-		for (const name of names) {
-			try {
-				const read = (file: string) => readFileSync(join(supplies, name, file), 'utf8').trim();
-				if (read('type') === 'Mains') {
-					sawMains = true;
-					if (read('online') === '1') {
-						return { onAC: true, lowPowerMode: null };
-					}
-				}
-			} catch {}
-		}
-		if (sawMains) {
-			return { onAC: false, lowPowerMode: null };
-		}
+		return detectLinuxPower('/sys/class/power_supply');
 	}
 	return { onAC: null, lowPowerMode: null };
+}
+
+export function detectLinuxPower(supplies: string): Machine['power'] {
+	let names: string[] = [];
+	try {
+		names = readdirSync(supplies);
+	} catch {}
+	let onAC: boolean | null = null;
+	let discharging = false;
+	for (const name of names) {
+		try {
+			const read = (file: string) => readFileSync(join(supplies, name, file), 'utf8').trim();
+			const type = read('type');
+			if (type === 'Battery') {
+				discharging ||= read('status') === 'Discharging';
+			} else if (type === 'Mains') {
+				const online = read('online');
+				if (online === '1') onAC = true;
+				else if (online === '0') onAC ??= false;
+			}
+		} catch {}
+	}
+	// A discharging battery is evidence of battery use even if an adapter reports online.
+	return { onAC: discharging ? false : onAC, lowPowerMode: null };
 }
 
 /** The worse of two power readings, flag by flag: battery or low-power mode at either one wins. */

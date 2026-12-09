@@ -1,5 +1,11 @@
-import { computeProfileHash, detectMachine, loadMachineId, type Machine } from '../src/machine.ts';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import {
+	computeProfileHash,
+	detectLinuxPower,
+	detectMachine,
+	loadMachineId,
+	type Machine,
+} from '../src/machine.ts';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
@@ -52,6 +58,52 @@ describe('machine id', () => {
 		try {
 			writeFileSync(join(dir, 'machine-id'), 'not-a-uuid\n');
 			expect(() => loadMachineId(dir)).toThrow(/delete it/);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
+
+describe('Linux power supplies', () => {
+	it.each([
+		['discharging without a mains supply', [{ type: 'Battery', status: 'Discharging' }], false],
+		[
+			'discharging with USB power',
+			[
+				{ type: 'USB', online: '0' },
+				{ type: 'Battery', status: 'Discharging' },
+			],
+			false,
+		],
+		[
+			'discharging despite online mains',
+			[
+				{ type: 'Mains', online: '1' },
+				{ type: 'Battery', status: 'Discharging' },
+			],
+			false,
+		],
+		[
+			'online mains',
+			[
+				{ type: 'Mains', online: '0' },
+				{ type: 'Mains', online: '1' },
+			],
+			true,
+		],
+		['offline mains', [{ type: 'Mains', online: '0' }], false],
+		['unknown battery status', [{ type: 'Battery', status: 'Unknown' }], null],
+		['unreadable battery status', [{ type: 'Battery' }], null],
+		['no supplies', [], null],
+	] as const)('%s', (_name, supplies, onAC) => {
+		const dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-power-'));
+		try {
+			for (const [index, supply] of supplies.entries()) {
+				const path = join(dir, String(index));
+				mkdirSync(path);
+				for (const [key, value] of Object.entries(supply)) writeFileSync(join(path, key), value);
+			}
+			expect(detectLinuxPower(dir)).toEqual({ onAC, lowPowerMode: null });
 		} finally {
 			rmSync(dir, { recursive: true, force: true });
 		}

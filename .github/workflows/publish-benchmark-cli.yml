@@ -54,6 +54,7 @@ jobs:
         run: pnpm build:bench-cli
 
       - name: Check the version is unpublished
+        if: ${{ !inputs.dry-run }}
         working-directory: benchmark/cli
         run: |
           name=$(node -p "require('./package.json').name")

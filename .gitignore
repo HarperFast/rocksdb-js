@@ -15,8 +15,9 @@ node_modules
 .pnpm-store
 .vscode
 
-# benchmark CLI e2e data (removed by the script unless it is killed)
+# benchmark CLI test data (removed after tests unless the process is killed)
 benchmark/cli/.e2e-data-*
+benchmark/cli/.test-data-*
 
 # `rocksdb-js bench run` results, written to the current directory
 rocksdb-js-bench-*.json

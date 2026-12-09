@@ -119,3 +119,64 @@ describe('request', () => {
 		await expect(whoami(credentials, fetch)).rejects.toBeInstanceOf(ApiError);
 	});
 });
+
+describe('success response validation', () => {
+	const identity = { login: 'octo', githubId: 1, member: true, tokenExpiresAt: null };
+	it.each([
+		null,
+		{},
+		[[]],
+		{ ...identity, member: 'false' },
+		{ ...identity, login: '' },
+		{ ...identity, githubId: '1' },
+		{ ...identity, tokenExpiresAt: false },
+	])('rejects a malformed identity: %j', async (value) => {
+		const { fetch } = fakeFetch([json(value)]);
+		await expect(whoami(credentials, fetch)).rejects.toThrow(/invalid success response/);
+	});
+	it.each([
+		null,
+		{},
+		{ runId: 'r1' },
+		{ runId: '', duplicate: false },
+		{ runId: 'r1', duplicate: 'false' },
+	])('rejects a malformed submission confirmation: %j', async (value) => {
+		const { fetch } = fakeFetch([json(value)]);
+		await expect(submitResult(credentials, {} as ResultDocument, fetch)).rejects.toThrow(
+			/invalid success response/
+		);
+	});
+	it('rejects an empty success body', async () => {
+		const { fetch } = fakeFetch([new Response(null, { status: 204 })]);
+		await expect(submitResult(credentials, {} as ResultDocument, fetch)).rejects.toThrow(
+			/invalid success response/
+		);
+	});
+	const run = {
+		runId: 'r1',
+		login: 'octo',
+		profileHash: 'p1',
+		rocksdbJsVersion: '2.16.0',
+		runtime: { name: 'node', version: '24.0.0' },
+		suite: { version: '0.1.0', mode: 'full' },
+		submittedAt: '2026-12-01T00:00:00Z',
+		results: [{ id: 'a', workloadHash: 'h', status: 'skipped', reason: 'feature-missing:getMany' }],
+	};
+	it('accepts a complete run summary', async () => {
+		const { fetch } = fakeFetch([json({ runs: [run] })]);
+		await expect(listRuns(credentials, { login: 'octo' }, fetch)).resolves.toEqual({ runs: [run] });
+	});
+	it.each([
+		null,
+		{},
+		{ runs: {} },
+		{ runs: [null] },
+		{ runs: [{ ...run, runtime: null }] },
+		{ runs: [{ ...run, results: [{ id: 'a', workloadHash: 'h', status: 'skipped' }] }] },
+	])('rejects a malformed runs listing: %j', async (value) => {
+		const { fetch } = fakeFetch([json(value)]);
+		await expect(listRuns(credentials, { login: 'octo' }, fetch)).rejects.toThrow(
+			/invalid success response/
+		);
+	});
+});
