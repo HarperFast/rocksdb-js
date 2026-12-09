@@ -5,7 +5,8 @@ import {
 	shutdown,
 	supportedCompression,
 } from '../../src/index.ts';
-import { chmodSync } from 'node:fs';
+import { chmodSync, readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
 
 const path = process.argv[2];
 const db = RocksDatabase.open(path);
@@ -36,6 +37,14 @@ if (!registryStatus().some((entry) => entry.path === path && entry.closeError))
 	throw new Error('The failed OPTIONS save did not quarantine the descriptor');
 
 shutdown();
+const newest = Math.max(
+	...readdirSync(path)
+		.filter((file) => /^OPTIONS-\d+$/.test(file))
+		.map((file) => Number(file.slice('OPTIONS-'.length)))
+);
+const saved = readFileSync(join(path, `OPTIONS-${String(newest).padStart(6, '0')}`), 'utf8');
+if (!saved.includes('[CFOptions "t/a"]'))
+	throw new Error('The shutdown retry did not save an OPTIONS file listing t/a');
 const reopened = RocksDatabase.open(path, { name: 't/a' });
 const algorithm = reopened.compression.algorithm;
 reopened.close();

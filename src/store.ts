@@ -781,10 +781,8 @@ export class Store {
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
 		if (options) {
-			// The list is read from the snapshot, so an accessor for it runs once.
-			const columnFamilyOptions = { ...options };
-			this.#createColumnFamilies = copyColumnFamilyList(columnFamilyOptions.createColumnFamilies);
-			columnFamilyOptions.createColumnFamilies = undefined;
+			const { createColumnFamilies, ...columnFamilyOptions } = options;
+			this.#createColumnFamilies = copyColumnFamilyList(createColumnFamilies);
 			this.#columnFamilyOptions = columnFamilyOptions;
 		}
 	}

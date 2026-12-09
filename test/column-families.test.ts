@@ -6,8 +6,8 @@ import {
 	supportedCompression,
 } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { chmodSync, existsSync, readdirSync, rmSync } from 'node:fs';
-import { basename } from 'node:path';
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -50,6 +50,12 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			...readdirSync(dbPath)
 				.filter((file) => /^OPTIONS-\d+$/.test(file))
 				.map((file) => Number(file.slice('OPTIONS-'.length)))
+		);
+
+	const newestOptionsFile = (dbPath: string) =>
+		readFileSync(
+			join(dbPath, `OPTIONS-${String(optionsFileNumber(dbPath)).padStart(6, '0')}`),
+			'utf8'
 		);
 
 	const sorted = (names: string[]) => [...names].sort();
@@ -411,7 +417,13 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			getRegistryStatus().find((entry) => entry.path.endsWith(basename(dbPath)))?.columnFamilies ??
 				{}
 		);
-	const expectReopenedCompression = (dbPath: string, options: object, algorithm: string) => {
+	const expectReopenedCompression = (
+		dbPath: string,
+		options: { name: string; pessimistic?: boolean },
+		algorithm: string
+	) => {
+		// With one codec the reopen alone cannot tell a saved file from a fallback.
+		expect(newestOptionsFile(dbPath)).toContain(`[CFOptions "${options.name}"]`);
 		const reopened = RocksDatabase.open(dbPath, options);
 		try {
 			expect(reopened.compression.algorithm).toBe(algorithm);

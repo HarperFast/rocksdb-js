@@ -2082,7 +2082,14 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			createException = std::current_exception();
 		}
 		if (createException || !createStatus.ok()) {
-			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(db);
+			rocksdb::Status saveStatus;
+			try {
+				saveStatus = rocksdb_js::saveOptionsFile(db);
+			} catch (const std::exception& error) {
+				saveStatus = rocksdb::Status::Aborted(error.what());
+			} catch (...) {
+				saveStatus = rocksdb::Status::Aborted();
+			}
 			if (createException && saveStatus.ok()) {
 				std::rethrow_exception(createException);
 			}
