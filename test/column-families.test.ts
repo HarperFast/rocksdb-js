@@ -379,7 +379,11 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			try {
 				const db = RocksDatabase.open(dbPath);
 				try {
-					const options = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
+					const options = {
+						name: 't/',
+						compression: 'none' as const,
+						createColumnFamilies: ['t/a'],
+					};
 					chmodSync(dbPath, 0o555);
 					try {
 						expect(() => RocksDatabase.open(dbPath, options)).toThrow();
@@ -409,14 +413,19 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			try {
 				const db = RocksDatabase.open(dbPath, { pessimistic: true });
 				try {
-					const unopened = /column family "t\/" exists but is not open, and opens once every handle/;
+					const unopened =
+						/column family "t\/" exists but is not open, and opens once every handle/;
 					chmodSync(dbPath, 0o555);
 					try {
-						expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(unopened);
+						expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(
+							unopened
+						);
 					} finally {
 						chmodSync(dbPath, 0o755);
 					}
-					expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(unopened);
+					expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(
+						unopened
+					);
 				} finally {
 					db.close();
 				}
