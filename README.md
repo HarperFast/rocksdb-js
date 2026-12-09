@@ -87,7 +87,8 @@ Creates a new database instance.
   - `createColumnFamilies: string[]` Further column families to create, if missing, together with
     `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column family, on each create, so
     creating many families one open at a time costs time that grows with the square of their count;
-    families created together cost one OPTIONS write (on top of the one opening a database makes). Each is created with this open's column
+    on an optimistic database (the default), families created together cost one OPTIONS write (on top of the one opening a
+    database makes). Each is created with this open's column
     family options. Only a handle's first successful open uses the list, so reopening it does not
     recreate a family dropped since, and views from [`db.use()`](#dbusename-options-rocksdatabase)
     do not inherit it. A family whose dropped generation is still being reclaimed is left to its

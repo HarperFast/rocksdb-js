@@ -1,4 +1,4 @@
-import { RocksDatabase, registryStatus, shutdown, supportedCompression } from '../src/index.ts';
+import { RocksDatabase, registryStatus, shutdown } from '../src/index.ts';
 import { type ChildResult, ChildCloseTimeoutError, runChild } from './lib/child-process.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
 import { chmodSync, existsSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -489,11 +489,8 @@ describe('Destroy', () => {
 		});
 	}, 15_000);
 
-	// Root ignores the read-only mode the fixture sets on the database directory, and the fixture
-	// needs a codec other than the base to tell a saved setting from the fallback.
-	it.skipIf(
-		process.platform === 'win32' || process.getuid?.() === 0 || supportedCompression.length < 2
-	)(
+	// Root ignores the read-only mode the fixture sets on the database directory.
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
 		'quarantines a close that cannot save the OPTIONS file a failed create left unsaved',
 		async () => {
 			await runDestroyFixture(optionsSaveCloseFailureFixture, generateDBPath());

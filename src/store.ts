@@ -751,7 +751,6 @@ export class Store {
 		this.maxWriteBufferSizeToMaintain = options?.maxWriteBufferSizeToMaintain;
 		this.name = options?.name ?? 'default';
 		this.noBlockCache = options?.noBlockCache;
-		this.#createColumnFamilies = copyColumnFamilyList(options?.createColumnFamilies);
 		this.parallelismThreads = options?.parallelismThreads;
 		this.path = path;
 		this.pessimistic = options?.pessimistic ?? false;
@@ -782,14 +781,11 @@ export class Store {
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
 		if (options) {
-			// Skips the list without calling an accessor for it a second time.
-			const columnFamilyOptions: Record<string, unknown> = {};
-			for (const key of Object.keys(options)) {
-				if (key !== 'createColumnFamilies') {
-					columnFamilyOptions[key] = (options as Record<string, unknown>)[key];
-				}
-			}
-			this.#columnFamilyOptions = columnFamilyOptions as StoreOptions;
+			// The list is read from the snapshot, so an accessor for it runs once.
+			const columnFamilyOptions = { ...options };
+			this.#createColumnFamilies = copyColumnFamilyList(columnFamilyOptions.createColumnFamilies);
+			columnFamilyOptions.createColumnFamilies = undefined;
+			this.#columnFamilyOptions = columnFamilyOptions;
 		}
 	}
 

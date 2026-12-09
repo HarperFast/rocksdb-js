@@ -432,8 +432,8 @@ export type NativeDatabaseOptions = {
 	name?: string;
 	/**
 	 * Further column families this open creates, if missing, together with
-	 * `name`, so the set costs one OPTIONS file write (on top of the one opening
-	 * a database makes) instead of one per family.
+	 * `name`, so on an optimistic database the set costs one OPTIONS file write
+	 * (on top of the one opening a database makes) instead of one per family.
 	 * RocksDB rewrites that file, listing every family, on each create call, so
 	 * creating many families one open at a time costs time that grows with the
 	 * square of their count. Each is created with this open's column family

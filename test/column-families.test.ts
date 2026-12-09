@@ -401,10 +401,8 @@ describe('Creating column families together (createColumnFamilies)', () => {
 	});
 
 	// With the directory read-only, a create appends to the MANIFEST file it already holds open,
-	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode. A cold
-	// reopen tells a saved codec from the base only when the build has a second one.
-	const readOnlyDirectoryFaults =
-		process.platform !== 'win32' && process.getuid?.() !== 0 && supportedCompression.length > 1;
+	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode.
+	const readOnlyDirectoryFaults = process.platform !== 'win32' && process.getuid?.() !== 0;
 	const expectOpenToFail = (dbPath: string, options: object, message: RegExp) =>
 		expect(() => RocksDatabase.open(dbPath, options).close()).toThrow(message);
 	// registryStatus() returns columnFamilies as an object keyed by name.
@@ -421,16 +419,16 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			reopened.close();
 		}
 	};
-	/** Fails a create of `t/` and `t/a` with a codec other than the base, which it returns. */
 	const failBatchCreate = (
 		db: RocksDatabase,
 		dbPath: string,
 		pessimistic: boolean,
 		whileReadOnly?: () => void
 	) => {
-		const compression = supportedCompression.find(
+		// A cold reopen tells a saved codec from the base only when the build has another.
+		const compression = (supportedCompression.find(
 			(algorithm) => algorithm !== db.compression.algorithm
-		) as CompressionAlgorithm;
+		) ?? db.compression.algorithm) as CompressionAlgorithm;
 		const batch = { name: 't/', compression, createColumnFamilies: ['t/a'], pessimistic };
 		chmodSync(dbPath, 0o555);
 		try {

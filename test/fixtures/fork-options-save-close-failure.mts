@@ -9,10 +9,10 @@ import { chmodSync } from 'node:fs';
 
 const path = process.argv[2];
 const db = RocksDatabase.open(path);
-// A codec other than the base, so a cold reopen that falls back to the base is caught.
-const compression = supportedCompression.find(
+// A codec other than the base, where the build has one, so a fallback to the base is caught.
+const compression = (supportedCompression.find(
 	(algorithm) => algorithm !== db.compression.algorithm
-) as CompressionAlgorithm;
+) ?? db.compression.algorithm) as CompressionAlgorithm;
 const batch = { name: 't/', compression, createColumnFamilies: ['t/a'] };
 
 chmodSync(path, 0o555);

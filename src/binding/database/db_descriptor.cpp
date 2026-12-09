@@ -2073,19 +2073,29 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		}
 		std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
 		rocksdb::Status createStatus;
-		bool createThrew = false;
-		std::string createError;
+		std::exception_ptr createException;
 		try {
 			createStatus =
 				rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
-		} catch (const std::exception& error) {
+		} catch (...) {
 			// A throw after a family's MANIFEST edit leaves it out of OPTIONS too.
-			createThrew = true;
-			createError = error.what();
+			createException = std::current_exception();
 		}
-		if (createThrew || !createStatus.ok()) {
+		if (createException || !createStatus.ok()) {
 			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(db);
-			std::string message = createThrew ? createError : createStatus.ToString();
+			if (createException && saveStatus.ok()) {
+				std::rethrow_exception(createException);
+			}
+			std::string message = createStatus.ToString();
+			if (createException) {
+				try {
+					std::rethrow_exception(createException);
+				} catch (const std::exception& error) {
+					message = error.what();
+				} catch (...) {
+					message = "Failed to create the column families";
+				}
+			}
 			if (!saveStatus.ok()) {
 				message += "; the OPTIONS file could not be saved (" + saveStatus.ToString() +
 					"), so column families this open created that the last saved OPTIONS file does not list reopen with the " +

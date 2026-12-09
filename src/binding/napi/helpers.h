@@ -28,13 +28,11 @@ namespace rocksdb_js {
 void createJSError(napi_env env, const char* code, const char* message, napi_value& error);
 
 /**
- * Creates `names` on an already-open database. With `batch`, one
- * `CreateColumnFamilies` call persists the OPTIONS file once for the whole set
- * rather than once per family. Without it, each is created by its own call: a
- * pessimistic `TransactionDB` adds created families to its lock manager only
- * when the call succeeds, so a batch's partial failure, or a single create that
- * failed after adding its family, would hand back families no transaction can
- * lock; the latter's handle is released instead. Takes the database's own
+ * Pass `batch` false for a pessimistic `TransactionDB`: it adds created
+ * families to its lock manager only when the call succeeds, so a batch's
+ * partial failure, or a single create that failed after adding its family,
+ * would hand back families no transaction can lock; the latter's handle is
+ * released instead. Takes the database's own
  * `ColumnFamilyOptions`, which only reach families that existed at `DB::Open`;
  * rebuilding a set here would silently drop every configured tunable. `created`
  * receives the usable handles the calls returned, even when one fails; a family
