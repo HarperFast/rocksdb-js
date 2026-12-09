@@ -342,7 +342,7 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		}
 	});
 
-	it('should read an accessor-backed list option once', () => {
+	it('should read an accessor-backed list option once, and an inherited one', () => {
 		const dbPath = generateDBPath();
 		try {
 			let reads = 0;
@@ -360,6 +360,15 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				expect(reads).toBe(1);
 			} finally {
 				db.close();
+			}
+			const inherited = RocksDatabase.open(
+				dbPath,
+				Object.create({ name: 't/', createColumnFamilies: ['t/b'] })
+			);
+			try {
+				expect(sorted(inherited.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			} finally {
+				inherited.close();
 			}
 		} finally {
 			rmSync(dbPath, { force: true, recursive: true });

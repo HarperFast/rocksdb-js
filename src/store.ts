@@ -781,8 +781,14 @@ export class Store {
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
 		if (options) {
-			const { createColumnFamilies, ...columnFamilyOptions } = options;
-			this.#createColumnFamilies = copyColumnFamilyList(createColumnFamilies);
+			// Not a rest destructure: Node 22 calls the getter of the key it excludes.
+			const columnFamilyOptions = { ...options };
+			this.#createColumnFamilies = copyColumnFamilyList(
+				Object.hasOwn(columnFamilyOptions, 'createColumnFamilies')
+					? columnFamilyOptions.createColumnFamilies
+					: options.createColumnFamilies
+			);
+			delete columnFamilyOptions.createColumnFamilies;
 			this.#columnFamilyOptions = columnFamilyOptions;
 		}
 	}
