@@ -288,7 +288,8 @@ rocksdb::Status createRocksDBColumnFamilies(
 rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
 	rocksdb::ColumnFamilyHandle* column = db->DefaultColumnFamily();
 	rocksdb::Status status = db->SetOptions(column, { { "report_bg_io_stats", "true" } });
-	if (!status.ok()) {
+	// A failed write still installs the value, and restoring it is then a second save.
+	if (!status.ok() && !db->GetOptions(column).report_bg_io_stats) {
 		return status;
 	}
 	return db->SetOptions(column, { { "report_bg_io_stats", "false" } });

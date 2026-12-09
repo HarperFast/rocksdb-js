@@ -1,9 +1,19 @@
-import { RocksDatabase, registryStatus, shutdown } from '../../src/index.ts';
+import {
+	type CompressionAlgorithm,
+	RocksDatabase,
+	registryStatus,
+	shutdown,
+	supportedCompression,
+} from '../../src/index.ts';
 import { chmodSync } from 'node:fs';
 
 const path = process.argv[2];
-const batch = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
 const db = RocksDatabase.open(path);
+// A codec other than the base, so a cold reopen that falls back to the base is caught.
+const compression = supportedCompression.find(
+	(algorithm) => algorithm !== db.compression.algorithm
+) as CompressionAlgorithm;
+const batch = { name: 't/', compression, createColumnFamilies: ['t/a'] };
 
 chmodSync(path, 0o555);
 try {
@@ -29,7 +39,7 @@ shutdown();
 const reopened = RocksDatabase.open(path, { name: 't/a' });
 const algorithm = reopened.compression.algorithm;
 reopened.close();
-if (algorithm !== 'none')
+if (algorithm !== compression)
 	throw new Error(
 		`The shutdown retry did not save the OPTIONS file: t/a reopened with ${algorithm}`
 	);

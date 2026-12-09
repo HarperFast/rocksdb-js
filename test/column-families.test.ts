@@ -1,4 +1,10 @@
-import { RocksDatabase, Store, getRegistryStatus, supportedCompression } from '../src/index.ts';
+import {
+	type CompressionAlgorithm,
+	RocksDatabase,
+	Store,
+	getRegistryStatus,
+	supportedCompression,
+} from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
 import { chmodSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { basename } from 'node:path';
@@ -395,9 +401,10 @@ describe('Creating column families together (createColumnFamilies)', () => {
 	});
 
 	// With the directory read-only, a create appends to the MANIFEST file it already holds open,
-	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode.
-	const readOnlyDirectoryFaults = process.platform !== 'win32' && process.getuid?.() !== 0;
-	const batch = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
+	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode. A cold
+	// reopen tells a saved codec from the base only when the build has a second one.
+	const readOnlyDirectoryFaults =
+		process.platform !== 'win32' && process.getuid?.() !== 0 && supportedCompression.length > 1;
 	const expectOpenToFail = (dbPath: string, options: object, message: RegExp) =>
 		expect(() => RocksDatabase.open(dbPath, options).close()).toThrow(message);
 	// registryStatus() returns columnFamilies as an object keyed by name.
@@ -406,29 +413,33 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			getRegistryStatus().find((entry) => entry.path.endsWith(basename(dbPath)))?.columnFamilies ??
 				{}
 		);
-	const expectReopenedCompression = (dbPath: string, options: object) => {
+	const expectReopenedCompression = (dbPath: string, options: object, algorithm: string) => {
 		const reopened = RocksDatabase.open(dbPath, options);
 		try {
-			expect(reopened.compression).toEqual({ algorithm: 'none' });
+			expect(reopened.compression.algorithm).toBe(algorithm);
 		} finally {
 			reopened.close();
 		}
 	};
+	/** Fails a create of `t/` and `t/a` with a codec other than the base, which it returns. */
 	const failBatchCreate = (
 		db: RocksDatabase,
 		dbPath: string,
 		pessimistic: boolean,
 		whileReadOnly?: () => void
 	) => {
-		// The cold reopens below would pass with stale OPTIONS if the base were 'none' too.
-		expect(db.compression.algorithm).not.toBe('none');
+		const compression = supportedCompression.find(
+			(algorithm) => algorithm !== db.compression.algorithm
+		) as CompressionAlgorithm;
+		const batch = { name: 't/', compression, createColumnFamilies: ['t/a'], pessimistic };
 		chmodSync(dbPath, 0o555);
 		try {
-			expectOpenToFail(dbPath, { ...batch, pessimistic }, /IO error/);
+			expectOpenToFail(dbPath, batch, /IO error/);
 			whileReadOnly?.();
 		} finally {
 			chmodSync(dbPath, 0o755);
 		}
+		return batch;
 	};
 
 	it.skipIf(!readOnlyDirectoryFaults)(
@@ -437,8 +448,9 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			const dbPath = generateDBPath();
 			try {
 				const db = RocksDatabase.open(dbPath);
+				let batch: ReturnType<typeof failBatchCreate>;
 				try {
-					failBatchCreate(db, dbPath, false, () =>
+					batch = failBatchCreate(db, dbPath, false, () =>
 						expectOpenToFail(
 							dbPath,
 							{ name: 't/a' },
@@ -454,7 +466,7 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				} finally {
 					db.close();
 				}
-				expectReopenedCompression(dbPath, { name: 't/a' });
+				expectReopenedCompression(dbPath, { name: 't/a' }, batch.compression);
 			} finally {
 				rmSync(dbPath, { force: true, recursive: true });
 			}
@@ -468,12 +480,13 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				const dbPath = generateDBPath();
 				try {
 					const db = RocksDatabase.open(dbPath, { pessimistic });
+					let batch: ReturnType<typeof failBatchCreate>;
 					try {
-						failBatchCreate(db, dbPath, pessimistic);
+						batch = failBatchCreate(db, dbPath, pessimistic);
 					} finally {
 						db.close();
 					}
-					expectReopenedCompression(dbPath, { name: 't/', pessimistic });
+					expectReopenedCompression(dbPath, { name: 't/', pessimistic }, batch.compression);
 				} finally {
 					rmSync(dbPath, { force: true, recursive: true });
 				}

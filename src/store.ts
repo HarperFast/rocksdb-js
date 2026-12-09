@@ -751,9 +751,7 @@ export class Store {
 		this.maxWriteBufferSizeToMaintain = options?.maxWriteBufferSizeToMaintain;
 		this.name = options?.name ?? 'default';
 		this.noBlockCache = options?.noBlockCache;
-		// One read of every option, so an accessor-backed list is not read twice.
-		const { createColumnFamilies, ...columnFamilyOptions } = options ?? ({} as StoreOptions);
-		this.#createColumnFamilies = copyColumnFamilyList(createColumnFamilies);
+		this.#createColumnFamilies = copyColumnFamilyList(options?.createColumnFamilies);
 		this.parallelismThreads = options?.parallelismThreads;
 		this.path = path;
 		this.pessimistic = options?.pessimistic ?? false;
@@ -783,7 +781,16 @@ export class Store {
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
-		this.#columnFamilyOptions = options ? columnFamilyOptions : undefined;
+		if (options) {
+			// Skips the list without calling an accessor for it a second time.
+			const columnFamilyOptions: Record<string, unknown> = {};
+			for (const key of Object.keys(options)) {
+				if (key !== 'createColumnFamilies') {
+					columnFamilyOptions[key] = (options as Record<string, unknown>)[key];
+				}
+			}
+			this.#columnFamilyOptions = columnFamilyOptions as StoreOptions;
+		}
 	}
 
 	/**

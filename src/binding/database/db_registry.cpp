@@ -608,9 +608,15 @@ static unsigned columnFamilyReclaimWaitMs() {
 
 /** Only a cold open lists a family committed without a usable handle. Caller holds `columnsMutex`. */
 static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor, const std::vector<std::string>& names) {
+	if (std::all_of(names.begin(), names.end(), [&](const std::string& name) {
+			return descriptor.columns.find(name) != descriptor.columns.end();
+		})) {
+		return "";
+	}
 	std::vector<std::string> onDisk;
 	if (!rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), descriptor.identityPath, &onDisk).ok()) {
-		return "; a column family this create committed without opening it opens once every handle on \"" +
+		return "; if this create committed a column family without opening it, that family opens once every handle "
+			   "on \"" +
 			descriptor.path + "\" is closed";
 	}
 	std::string message;

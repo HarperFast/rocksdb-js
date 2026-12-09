@@ -93,7 +93,8 @@ Creates a new database instance.
     do not inherit it. A family whose dropped generation is still being reclaimed is left to its
     own open, and a `pessimistic` database creates the families one at a time, each with its own OPTIONS write. An open that throws
     may already have created some of them; they remain. If the failure left RocksDB's OPTIONS file, which records their
-    options, unsaved, the next open or close of the still-open database saves it first and throws if it cannot (a close
+    options, unsaved, the next writable open or close of the still-open database saves it first and throws if it cannot
+    (a read-only open of the same path, which does not share that database, reads the file as it is; a close
     that throws leaves the database quarantined, as a failed flush does in [`db.close()`](#dbclose)); a failed first
     open tries before closing the database, and its error says when their options are lost (they then reopen with the
     open's base options). On a database that is already open, one RocksDB created without returning a usable handle opens
