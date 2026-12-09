@@ -143,7 +143,7 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 			expect(log.getLastCommitted()).toBeUndefined();
 		}));
 
-	it('getLastCommitted() parts agree with each other while commit threads are committing', () =>
+	it('getLastCommitted() parts agree with each other during and after rounds of concurrent commits', () =>
 		dbRunner(async ({ db }) => {
 			const log = db.useLog('foo');
 			// one fixed-size entry per transaction, so the head is the end of the transaction named
@@ -161,7 +161,8 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 					expect({ endPosition, startPosition }).toBe('one publication');
 				}
 			};
-			// in rounds, so that from the second on a transaction is already named while commits run
+			// A poll is not certain to land while a round is committing; the native test
+			// TheGettersPartsAgreeWhileBatchesCommit reads on its own thread throughout.
 			for (let round = 0; round < 8; round++) {
 				let pending = 50;
 				const commits = Array.from({ length: pending }, (_, i) =>
