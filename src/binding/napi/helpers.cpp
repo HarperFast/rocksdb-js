@@ -287,12 +287,11 @@ rocksdb::Status createRocksDBColumnFamilies(
 
 rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
 	rocksdb::ColumnFamilyHandle* column = db->DefaultColumnFamily();
-	const bool measured = db->GetOptions(column).report_bg_io_stats;
-	rocksdb::Status status = db->SetOptions(column, { { "report_bg_io_stats", measured ? "false" : "true" } });
+	rocksdb::Status status = db->SetOptions(column, { { "report_bg_io_stats", "true" } });
 	if (!status.ok()) {
 		return status;
 	}
-	return db->SetOptions(column, { { "report_bg_io_stats", measured ? "true" : "false" } });
+	return db->SetOptions(column, { { "report_bg_io_stats", "false" } });
 }
 
 std::vector<std::string> columnFamiliesToCreate(

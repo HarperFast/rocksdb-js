@@ -606,10 +606,7 @@ static unsigned columnFamilyReclaimWaitMs() {
 	return ms;
 }
 
-/**
- * Names the requested families RocksDB committed without returning a usable
- * handle: only a cold open lists them. Caller holds `columnsMutex`.
- */
+/** Only a cold open lists a family committed without a usable handle. Caller holds `columnsMutex`. */
 static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor, const std::vector<std::string>& names) {
 	std::vector<std::string> onDisk;
 	if (!rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), descriptor.identityPath, &onDisk).ok()) {

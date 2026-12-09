@@ -39,6 +39,13 @@ describe('Column Families', () => {
 });
 
 describe('Creating column families together (createColumnFamilies)', () => {
+	const optionsFileNumber = (dbPath: string) =>
+		Math.max(
+			...readdirSync(dbPath)
+				.filter((file) => /^OPTIONS-\d+$/.test(file))
+				.map((file) => Number(file.slice('OPTIONS-'.length)))
+		);
+
 	const sorted = (names: string[]) => [...names].sort();
 
 	it('should create the listed families with the one the first open creates', () =>
@@ -73,25 +80,19 @@ describe('Creating column families together (createColumnFamilies)', () => {
 
 	it('should write the OPTIONS file once for the whole list', () => {
 		const dbPath = generateDBPath();
-		const optionsFileNumber = () =>
-			Math.max(
-				...readdirSync(dbPath)
-					.filter((file) => /^OPTIONS-\d+$/.test(file))
-					.map((file) => Number(file.slice('OPTIONS-'.length)))
-			);
 		const opened = [RocksDatabase.open(dbPath)];
 		try {
-			let before = optionsFileNumber();
+			let before = optionsFileNumber(dbPath);
 			opened.push(RocksDatabase.open(dbPath, { name: 'one' }));
-			const oneFamily = optionsFileNumber() - before;
-			before = optionsFileNumber();
+			const oneFamily = optionsFileNumber(dbPath) - before;
+			before = optionsFileNumber(dbPath);
 			opened.push(
 				RocksDatabase.open(dbPath, {
 					name: 't/',
 					createColumnFamilies: ['t/a', 't/b', 't/c', 't/d'],
 				})
 			);
-			expect(optionsFileNumber() - before).toBe(oneFamily);
+			expect(optionsFileNumber(dbPath) - before).toBe(oneFamily);
 		} finally {
 			for (const handle of opened.reverse()) {
 				handle.close();
@@ -329,6 +330,30 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		}
 	});
 
+	it('should read an accessor-backed list option once', () => {
+		const dbPath = generateDBPath();
+		try {
+			let reads = 0;
+			const options = { name: 't/' };
+			Object.defineProperty(options, 'createColumnFamilies', {
+				enumerable: true,
+				get() {
+					reads++;
+					return ['t/a'];
+				},
+			});
+			const db = RocksDatabase.open(dbPath, options);
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+				expect(reads).toBe(1);
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
 	it('should refuse an open of the same handle from an option getter', () => {
 		const dbPath = generateDBPath();
 		const otherPath = generateDBPath();
@@ -375,7 +400,7 @@ describe('Creating column families together (createColumnFamilies)', () => {
 	const batch = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
 	const expectOpenToFail = (dbPath: string, options: object, message: RegExp) =>
 		expect(() => RocksDatabase.open(dbPath, options).close()).toThrow(message);
-	// registryStatus() keys columnFamilies by name, whatever RegistryStatusDB declares.
+	// registryStatus() returns columnFamilies as an object keyed by name.
 	const registeredFamilies = (dbPath: string) =>
 		Object.keys(
 			getRegistryStatus().find((entry) => entry.path.endsWith(basename(dbPath)))?.columnFamilies ??
@@ -389,12 +414,18 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			reopened.close();
 		}
 	};
-	const failBatchCreate = (db: RocksDatabase, dbPath: string, pessimistic: boolean) => {
+	const failBatchCreate = (
+		db: RocksDatabase,
+		dbPath: string,
+		pessimistic: boolean,
+		whileReadOnly?: () => void
+	) => {
 		// The cold reopens below would pass with stale OPTIONS if the base were 'none' too.
 		expect(db.compression.algorithm).not.toBe('none');
 		chmodSync(dbPath, 0o555);
 		try {
 			expectOpenToFail(dbPath, { ...batch, pessimistic }, /IO error/);
+			whileReadOnly?.();
 		} finally {
 			chmodSync(dbPath, 0o755);
 		}
@@ -407,9 +438,19 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			try {
 				const db = RocksDatabase.open(dbPath);
 				try {
-					failBatchCreate(db, dbPath, false);
+					failBatchCreate(db, dbPath, false, () =>
+						expectOpenToFail(
+							dbPath,
+							{ name: 't/a' },
+							/was not saved after a failed column family create/
+						)
+					);
 					expect(registeredFamilies(dbPath)).toEqual(expect.arrayContaining(['t/', 't/a']));
+					// The retry creates nothing, so only the save before it can write OPTIONS; the last
+					// handle's close below would save it too.
+					const before = optionsFileNumber(dbPath);
 					RocksDatabase.open(dbPath, batch).close();
+					expect(optionsFileNumber(dbPath)).toBeGreaterThan(before);
 				} finally {
 					db.close();
 				}

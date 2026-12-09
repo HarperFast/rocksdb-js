@@ -49,12 +49,11 @@ rocksdb::Status createRocksDBColumnFamilies(
 );
 
 /**
- * Writes the OPTIONS file by inverting `report_bg_io_stats` on the default
- * family and restoring it. A `SetOptions` call that changes no value writes
+ * Writes the OPTIONS file. A `SetOptions` call that changes no value writes
  * nothing unless RocksDB marked the file stale, and RocksDB leaves that mark
- * clear when a failed batch returned no handle. The option only decides
- * whether flushes and compactions measure IO, so a failed restore costs no
- * more than that.
+ * clear when a failed batch returned no handle, so this changes
+ * `report_bg_io_stats`, which rocksdb-js leaves at RocksDB's default and which
+ * only decides whether flushes and compactions measure IO.
  */
 rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db);
 

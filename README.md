@@ -96,8 +96,8 @@ Creates a new database instance.
     options, unsaved, the next open or close of the still-open database saves it first and throws if it cannot (a close
     that throws leaves the database quarantined, as a failed flush does in [`db.close()`](#dbclose)); a failed first
     open tries before closing the database, and its error says when their options are lost (they then reopen with the
-    open's base options). One RocksDB created without returning a usable handle opens only after every handle to the
-    database has closed, and the error names it when it can list the database's families.
+    open's base options). On a database that is already open, one RocksDB created without returning a usable handle opens
+    only after every handle to the database has closed, and the error names it when it can list the database's families.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family

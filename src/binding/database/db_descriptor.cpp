@@ -868,23 +868,6 @@ void DBDescriptor::finishClose(bool destroying) {
 		}
 	}
 
-	// Closing would leave families a failed create committed with only the base
-	// options, so the save fails the close as a failed flush does, and a retry
-	// tries again. A destroy deletes the database instead.
-	if (!destroying) {
-		std::lock_guard<std::mutex> columnsLock(this->columnsMutex);
-		if (this->optionsFileStale) {
-			logPhase("saving the OPTIONS file");
-			status = rocksdb_js::saveOptionsFile(this->db);
-			if (!status.ok()) {
-				throw rocksdb_js::DBException(
-					"Failed to save the OPTIONS file during close after a failed column family create: " + status.ToString()
-				);
-			}
-			this->optionsFileStale = false;
-		}
-	}
-
 	// Trigger manual compaction on all column families to reclaim space from
 	// tombstones before closing -- not when destroying, which deletes them.
 	// CompactRange() returns only once its manual compaction is done, so the
@@ -910,6 +893,26 @@ void DBDescriptor::finishClose(bool destroying) {
 					// quarantine the path) -- see README "db.close()".
 					this->compactRange(columnDesc->column.get(), nullptr, nullptr, false, nullptr);
 				}
+			}
+		}
+	}
+
+	// Closing would leave families a failed create committed with only the base
+	// options, so the save fails the close as a failed flush does, and a retry
+	// tries again. A destroy only tries: it must delete the database, but it can
+	// fail before the deletion and leave the files to reopen.
+	{
+		std::lock_guard<std::mutex> columnsLock(this->columnsMutex);
+		if (this->optionsFileStale) {
+			logPhase("saving the OPTIONS file");
+			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(this->db);
+			if (saveStatus.ok()) {
+				this->optionsFileStale = false;
+			} else if (!destroying) {
+				throw rocksdb_js::DBException(
+					"Failed to save the OPTIONS file during close after a failed column family create: " +
+					saveStatus.ToString()
+				);
 			}
 		}
 	}
@@ -2069,8 +2072,18 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			applyCompression(cfo, *options.compression, options.compressionLevel);
 		}
 		std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
-		rocksdb::Status createStatus =
-			rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
+		rocksdb::Status createStatus;
+		try {
+			createStatus =
+				rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
+		} catch (...) {
+			// A throw after a family's MANIFEST edit leaves it out of OPTIONS too.
+			try {
+				rocksdb_js::saveOptionsFile(db);
+			} catch (...) {
+			}
+			throw;
+		}
 		if (!createStatus.ok()) {
 			std::string message = createStatus.ToString();
 			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(db);
