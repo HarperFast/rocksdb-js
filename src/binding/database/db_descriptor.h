@@ -402,6 +402,13 @@ struct DBDescriptor final : public std::enable_shared_from_this<DBDescriptor> {
 	std::mutex columnsMutex;
 
 	/**
+	 * Set when a column family create fails on this open database: RocksDB may
+	 * have committed families without saving the OPTIONS file, the only record
+	 * of their compression a cold open reads. Guarded by `columnsMutex`.
+	 */
+	bool optionsFileStale = false;
+
+	/**
 	 * The RocksDB statistics instance.
 	 */
 	std::shared_ptr<rocksdb::Statistics> statistics;

@@ -1,6 +1,6 @@
 import { RocksDatabase, Store, supportedCompression } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { existsSync, readdirSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, readdirSync, rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -140,10 +140,16 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		const dbPath = generateDBPath();
 		try {
 			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/a'] });
-			const index = RocksDatabase.open(dbPath, { name: 't/a' });
-			await index.drop();
-			index.close();
-			db.close();
+			try {
+				const index = RocksDatabase.open(dbPath, { name: 't/a' });
+				try {
+					await index.drop();
+				} finally {
+					index.close();
+				}
+			} finally {
+				db.close();
+			}
 			db.open();
 			try {
 				expect(sorted(db.columns)).toEqual(['default', 't/']);
@@ -229,11 +235,17 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/z'] });
 			try {
 				const listed = RocksDatabase.open(dbPath, { name: 't/z' });
-				await listed.drop();
-				listed.close();
+				try {
+					await listed.drop();
+				} finally {
+					listed.close();
+				}
 				const view = db.use('v');
-				expect(sorted(db.columns)).toEqual(['default', 't/', 'v']);
-				view.close();
+				try {
+					expect(sorted(db.columns)).toEqual(['default', 't/', 'v']);
+				} finally {
+					view.close();
+				}
 			} finally {
 				db.close();
 			}
@@ -304,9 +316,13 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				},
 			});
 			const rejected = new RocksDatabase(dbPath, { name: 't/', createColumnFamilies: shrinking });
-			expect(() => rejected.open()).toThrow(
-				'createColumnFamilies must be an array of non-empty column family names'
-			);
+			try {
+				expect(() => rejected.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+			} finally {
+				rejected.close();
+			}
 		} finally {
 			rmSync(dbPath, { force: true, recursive: true });
 		}
@@ -351,6 +367,65 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			rmSync(otherPath, { force: true, recursive: true });
 		}
 	});
+
+	// The OPTIONS file is the only file a create adds: with the directory read-only, the MANIFEST
+	// append to its open file commits the family and the OPTIONS write fails. Root ignores the mode.
+	const readOnlyDirectoryFaults = process.platform !== 'win32' && process.getuid?.() !== 0;
+
+	it.skipIf(!readOnlyDirectoryFaults)(
+		'should save the OPTIONS file before an open after a failed create succeeds',
+		() => {
+			const dbPath = generateDBPath();
+			try {
+				const db = RocksDatabase.open(dbPath);
+				try {
+					const options = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
+					chmodSync(dbPath, 0o555);
+					try {
+						expect(() => RocksDatabase.open(dbPath, options)).toThrow();
+					} finally {
+						chmodSync(dbPath, 0o755);
+					}
+					RocksDatabase.open(dbPath, options).close();
+				} finally {
+					db.close();
+				}
+				const reopened = RocksDatabase.open(dbPath, { name: 't/a' });
+				try {
+					expect(reopened.compression).toEqual({ algorithm: 'none' });
+				} finally {
+					reopened.close();
+				}
+			} finally {
+				rmSync(dbPath, { force: true, recursive: true });
+			}
+		}
+	);
+
+	it.skipIf(!readOnlyDirectoryFaults)(
+		'should name a family a failed create committed without a handle',
+		() => {
+			const dbPath = generateDBPath();
+			try {
+				const db = RocksDatabase.open(dbPath, { pessimistic: true });
+				try {
+					const unopened = /column family "t\/" exists but is not open, and opens once every handle/;
+					chmodSync(dbPath, 0o555);
+					try {
+						expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(unopened);
+					} finally {
+						chmodSync(dbPath, 0o755);
+					}
+					expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(unopened);
+				} finally {
+					db.close();
+				}
+				RocksDatabase.open(dbPath, { name: 't/', pessimistic: true }).close();
+			} finally {
+				rmSync(dbPath, { force: true, recursive: true });
+			}
+		}
+	);
 
 	it('should reject a list that is not of non-empty names', () =>
 		dbRunner(

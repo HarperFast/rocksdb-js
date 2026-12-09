@@ -265,7 +265,15 @@ rocksdb::Status createRocksDBColumnFamilies(
 	}
 	for (const std::string& name : names) {
 		rocksdb::ColumnFamilyHandle* handle = nullptr;
-		rocksdb::Status status = db->CreateColumnFamily(cfOptions, name, &handle);
+		rocksdb::Status status;
+		try {
+			status = db->CreateColumnFamily(cfOptions, name, &handle);
+		} catch (...) {
+			if (handle) {
+				db->DestroyColumnFamilyHandle(handle);
+			}
+			throw;
+		}
 		if (!status.ok()) {
 			if (handle) {
 				db->DestroyColumnFamilyHandle(handle);
@@ -275,6 +283,12 @@ rocksdb::Status createRocksDBColumnFamilies(
 		created.emplace_back(handle);
 	}
 	return rocksdb::Status::OK();
+}
+
+rocksdb::Status rewriteStaleOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
+	rocksdb::ColumnFamilyHandle* column = db->DefaultColumnFamily();
+	const bool disabled = db->GetOptions(column).disable_auto_compactions;
+	return db->SetOptions(column, { { "disable_auto_compactions", disabled ? "true" : "false" } });
 }
 
 std::vector<std::string> columnFamiliesToCreate(

@@ -48,6 +48,13 @@ rocksdb::Status createRocksDBColumnFamilies(
 	std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>>& created
 );
 
+/**
+ * Writes the OPTIONS file again if a failed create left it stale. RocksDB
+ * rewrites a stale file on any `SetOptions` call, even one that changes no
+ * value, and otherwise returns without writing.
+ */
+rocksdb::Status rewriteStaleOptionsFile(const std::shared_ptr<rocksdb::DB>& db);
+
 std::vector<std::string> columnFamiliesToCreate(
 	const std::string& name,
 	const std::vector<std::string>& extras,

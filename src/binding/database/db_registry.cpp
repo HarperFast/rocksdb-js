@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <optional>
 #include <cstdio>
@@ -605,6 +606,26 @@ static unsigned columnFamilyReclaimWaitMs() {
 	return ms;
 }
 
+/**
+ * Names the requested families RocksDB committed without returning a usable
+ * handle: only a cold open lists them. Caller holds `columnsMutex`.
+ */
+static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor, const std::vector<std::string>& names) {
+	std::vector<std::string> onDisk;
+	if (!rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), descriptor.identityPath, &onDisk).ok()) {
+		return "";
+	}
+	std::string message;
+	for (const std::string& name : names) {
+		if (descriptor.columns.find(name) == descriptor.columns.end() &&
+			std::find(onDisk.begin(), onDisk.end(), name) != onDisk.end()) {
+			message += "; column family \"" + name + "\" exists but is not open, and opens once every handle on \"" +
+				descriptor.path + "\" is closed";
+		}
+	}
+	return message;
+}
+
 /** Enforces AGENTS invariant 39. */
 static void throwIfVerificationTableConflict(
 	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
@@ -1030,6 +1051,16 @@ void DBRegistry::OpenDB(
 				retiringCondition->wait_for(lock, std::chrono::milliseconds(20));
 				continue;
 			}
+			if (entry.descriptor->optionsFileStale) {
+				rocksdb::Status rewriteStatus = rocksdb_js::rewriteStaleOptionsFile(entry.descriptor->db);
+				if (!rewriteStatus.ok()) {
+					throw rocksdb_js::DBException(
+						"The OPTIONS file of \"" + path + "\" was not saved after a failed column family create, " +
+						"and saving it again failed: " + rewriteStatus.ToString()
+					);
+				}
+				entry.descriptor->optionsFileStale = false;
+			}
 			bool columnExists = false;
 			for (auto& it : entry.descriptor->columns) {
 				columns[it.first] = it.second;
@@ -1132,7 +1163,10 @@ void DBRegistry::OpenDB(
 					entry.descriptor->columns[column->GetName()] = columnDescriptor;
 				}
 				if (!createStatus.ok()) {
-					throw rocksdb_js::DBException(createStatus.ToString());
+					entry.descriptor->optionsFileStale = true;
+					throw rocksdb_js::DBException(
+						createStatus.ToString() + describeUnopenedColumnFamilies(*entry.descriptor, names)
+					);
 				}
 			}
 		} else {

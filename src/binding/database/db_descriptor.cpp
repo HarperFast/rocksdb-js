@@ -2055,7 +2055,13 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		rocksdb::Status createStatus =
 			rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
 		if (!createStatus.ok()) {
-			throw rocksdb_js::DBException(createStatus.ToString());
+			std::string message = createStatus.ToString();
+			rocksdb::Status rewriteStatus = rocksdb_js::rewriteStaleOptionsFile(db);
+			if (!rewriteStatus.ok()) {
+				message += "; the OPTIONS file could not be saved (" + rewriteStatus.ToString() +
+					"), so column families this open created reopen with the database's base options";
+			}
+			throw rocksdb_js::DBException(message);
 		}
 		for (const std::shared_ptr<rocksdb::ColumnFamilyHandle>& column : created) {
 			auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
