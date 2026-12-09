@@ -2,6 +2,7 @@ import {
 	RocksDatabase,
 	type TransactionEntry,
 	type TransactionLog,
+	type TransactionLogLastCommitted,
 	type TransactionLogPosition,
 	type TransactionLogStats,
 } from '../src/index.ts';
@@ -70,7 +71,20 @@ function readLastCommitted(log: TransactionLog, stats = log.getStats()): string[
 	return entries.map((entry) => entry.data.toString());
 }
 
+function expectGetterMatchesStats(log: TransactionLog) {
+	const stats = log.getStats();
+	const { lastCommittedTransaction: last } = stats;
+	expect(log.getLastCommitted()).toEqual({
+		endPosition: stats.lastCommittedPosition,
+		transaction: last && {
+			startPosition: { sequence: last.sequence, offset: last.offset },
+			timestamp: last.timestamp,
+		},
+	});
+}
+
 function expectMatchesForwardRead(log: TransactionLog) {
+	expectGetterMatchesStats(log);
 	const stats = log.getStats();
 	const expected = forwardRead(log).at(-1)!;
 	expect(stats.lastCommittedTransaction).toEqual({
@@ -100,6 +114,75 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 				timestamp: expect.any(Number),
 			});
 			expect(readLastCommitted(log)).toEqual(['a']);
+			expectMatchesForwardRead(log);
+		}));
+
+	it('getLastCommitted() has an end position and no transaction on a log nothing has written to', () =>
+		dbRunner(({ db }) => {
+			const log = db.useLog('foo');
+			const committed = log.getLastCommitted()!;
+			expect(committed).toEqual({
+				endPosition: { sequence: 1, offset: FILE_HEADER },
+				transaction: undefined,
+			});
+			expect('transaction' in committed).toBe(true);
+			expectGetterMatchesStats(log);
+
+			add(db, log, 'a1', 'a2');
+			const { endPosition, transaction } = log.getLastCommitted()!;
+			expect(transaction).toEqual({
+				startPosition: { sequence: 1, offset: FILE_HEADER },
+				timestamp: expect.any(Number),
+			});
+			const iterator = log.query({ startPosition: transaction!.startPosition });
+			expect(Array.from(iterator, (entry) => entry.data.toString())).toEqual(['a1', 'a2']);
+			expect(iterator.position).toEqual(endPosition);
+			expect(Array.from(log.query({ startPosition: endPosition }))).toEqual([]);
+
+			db.close();
+			expect(log.getLastCommitted()).toBeUndefined();
+		}));
+
+	it('getLastCommitted() parts agree with each other while commit threads are committing', () =>
+		dbRunner(async ({ db }) => {
+			const log = db.useLog('foo');
+			// one fixed-size entry per transaction, so every transaction starts a whole number of
+			// transactions before the head
+			const size = ENTRY_HEADER + 8;
+			let pending = 400;
+			let named = 0;
+			const commits = Array.from({ length: pending }, (_, i) =>
+				db
+					.transaction(async (txn) => {
+						log.addEntry(Buffer.from(String(i).padStart(8, '0')), txn.id);
+						await txn.put(`key-${i}`, 'value');
+					})
+					.finally(() => pending--)
+			);
+			while (pending > 0) {
+				for (let i = 0; i < 500; i++) {
+					const { endPosition, transaction } = log.getLastCommitted()!;
+					if (!transaction) continue;
+					named++;
+					const { startPosition } = transaction;
+					if (
+						startPosition.sequence !== endPosition.sequence ||
+						endPosition.offset <= startPosition.offset ||
+						(endPosition.offset - startPosition.offset) % size !== 0
+					) {
+						expect({ endPosition, startPosition }).toBe('one publication');
+					}
+				}
+				await new Promise((resolve) => setImmediate(resolve));
+			}
+			await Promise.all(commits);
+			expect(named).toBeGreaterThan(0);
+			const { transaction } = log.getLastCommitted()!;
+			const first = log
+				.query({ startPosition: transaction!.startPosition })
+				[Symbol.iterator]()
+				.next();
+			expect(first.value.timestamp).toBe(transaction!.timestamp);
 			expectMatchesForwardRead(log);
 		}));
 
@@ -296,11 +379,13 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 				createWorkerBootstrapScript('./test/workers/transaction-log-stats-worker.mts'),
 				{ eval: true, workerData: { path: dbPath, log: 'foo' } }
 			);
-			const stats = await new Promise<TransactionLogStats>((resolve, reject) => {
+			type FromWorker = { stats: TransactionLogStats; lastCommitted: TransactionLogLastCommitted };
+			const { stats, lastCommitted } = await new Promise<FromWorker>((resolve, reject) => {
 				worker.once('message', resolve);
 				worker.once('error', reject);
 				worker.once('exit', (code) => reject(new Error(`worker exited without stats (${code})`)));
 			});
 			expect(stats.lastCommittedTransaction).toEqual(expected);
+			expect(lastCommitted).toEqual(log.getLastCommitted());
 		}));
 });

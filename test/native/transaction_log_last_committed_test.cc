@@ -1,8 +1,12 @@
 #include <gtest/gtest.h>
+#include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 #include "core/test_seam.h"
 #include "transaction_log/transaction_log_entry.h"
@@ -11,6 +15,7 @@
 
 namespace {
 
+using rocksdb_js::LastCommitted;
 using rocksdb_js::LogPosition;
 using rocksdb_js::TransactionLogEntry;
 using rocksdb_js::TransactionLogEntryBatch;
@@ -66,6 +71,13 @@ struct StoreFixture {
 	TransactionLogStoreStats stats() {
 		TransactionLogStoreStats stats;
 		this->store->collectStats(stats);
+		// the getter and the stats report one published value
+		LastCommitted committed = this->store->getLastCommitted();
+		EXPECT_EQ(committed.end.logSequenceNumber, stats.lastCommittedPosition.logSequenceNumber);
+		EXPECT_EQ(committed.end.positionInLogFile, stats.lastCommittedPosition.positionInLogFile);
+		EXPECT_EQ(committed.transaction.start.logSequenceNumber, stats.lastCommittedTransaction.start.logSequenceNumber);
+		EXPECT_EQ(committed.transaction.start.positionInLogFile, stats.lastCommittedTransaction.start.positionInLogFile);
+		EXPECT_EQ(committed.transaction.timestamp, stats.lastCommittedTransaction.timestamp);
 		return stats;
 	}
 };
@@ -244,4 +256,63 @@ TEST(TransactionLogLastCommitted, UnknownAfterReopen) {
 	auto stats = fixture.stats();
 	EXPECT_TRUE(stats.hasLastCommittedPosition);
 	EXPECT_FALSE(static_cast<bool>(stats.lastCommittedTransaction));
+}
+
+TEST(TransactionLogLastCommitted, TheGetterSeedsTheHeadOfAStoreNothingHasRead) {
+	StoreFixture fixture;
+	LastCommitted committed = fixture.store->getLastCommitted();
+	EXPECT_EQ(committed.end.logSequenceNumber, 1u);
+	EXPECT_EQ(committed.end.positionInLogFile, static_cast<uint32_t>(TRANSACTION_LOG_FILE_HEADER_SIZE));
+	EXPECT_FALSE(static_cast<bool>(committed.transaction));
+
+	auto a = fixture.write(T1);
+	EXPECT_FALSE(static_cast<bool>(fixture.store->getLastCommitted().transaction));
+	fixture.commit(a);
+	committed = fixture.store->getLastCommitted();
+	EXPECT_EQ(committed.transaction.start.positionInLogFile, a.start.positionInLogFile);
+	EXPECT_EQ(committed.transaction.timestamp, T1);
+}
+
+TEST(TransactionLogLastCommitted, TheGetterDoesNotWaitForTheDataSetsMutex) {
+	StoreFixture fixture;
+	auto a = fixture.write(T1);
+	fixture.commit(a);
+	fixture.stats(); // seeds the head
+
+	std::unique_lock<std::mutex> held(fixture.store->dataSetsMutex);
+	auto read = std::async(std::launch::async, [&]() { return fixture.store->getLastCommitted(); });
+	const bool returned = read.wait_for(std::chrono::seconds(10)) == std::future_status::ready;
+	held.unlock();
+	ASSERT_TRUE(returned);
+	EXPECT_EQ(read.get().transaction.timestamp, T1);
+}
+
+TEST(TransactionLogLastCommitted, TheGettersPartsAgreeWhileBatchesCommit) {
+	StoreFixture fixture;
+	fixture.stats();
+	// one "x" entry per batch, committed in write order: the head is always the end of the batch named
+	const uint32_t batchSize = TRANSACTION_LOG_ENTRY_HEADER_SIZE + 1;
+	std::atomic<bool> done{ false };
+	uint64_t withTransaction = 0;
+	uint64_t disagreements = 0;
+	std::thread reader([&]() {
+		while (!done.load()) {
+			LastCommitted committed = fixture.store->getLastCommitted();
+			if (!committed.transaction) {
+				continue;
+			}
+			withTransaction++;
+			if (committed.end.logSequenceNumber != committed.transaction.start.logSequenceNumber ||
+				committed.end.positionInLogFile != committed.transaction.start.positionInLogFile + batchSize) {
+				disagreements++;
+			}
+		}
+	});
+	for (int i = 0; i < 20000; i++) {
+		fixture.commit(fixture.write(T1 + i));
+	}
+	done.store(true);
+	reader.join();
+	EXPECT_GT(withTransaction, 0u);
+	EXPECT_EQ(disagreements, 0u);
 }

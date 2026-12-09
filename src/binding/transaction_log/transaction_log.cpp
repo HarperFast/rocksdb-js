@@ -648,6 +648,35 @@ static napi_value buildPositionObject(napi_env env, const LogPosition& position)
 }
 
 /**
+ * Returns `{ endPosition, transaction }`: the committed head and the last transaction a query
+ * returns before it. See TransactionLogStore::getLastCommitted() for the locks it takes.
+ */
+napi_value TransactionLog::GetLastCommitted(napi_env env, napi_callback_info info) {
+	NAPI_METHOD();
+	UNWRAP_TRANSACTION_LOG_HANDLE("GetLastCommitted");
+
+	LastCommitted committed;
+	if (!(*txnLogHandle)->getLastCommitted(committed)) {
+		// database closed
+		NAPI_RETURN_UNDEFINED();
+	}
+
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_create_object(env, &result));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "endPosition", buildPositionObject(env, committed.end)));
+	napi_value transaction;
+	if (committed.transaction) {
+		NAPI_STATUS_THROWS(::napi_create_object(env, &transaction));
+		NAPI_STATUS_THROWS(::napi_set_named_property(env, transaction, "startPosition", buildPositionObject(env, committed.transaction.start)));
+		SET_STAT(transaction, "timestamp", committed.transaction.timestamp);
+	} else {
+		NAPI_STATUS_THROWS(::napi_get_undefined(env, &transaction));
+	}
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "transaction", transaction));
+	return result;
+}
+
+/**
  * Returns a detailed statistics snapshot for this transaction log store,
  * including memory (memory-map + overlay) usage, file/transaction gauges,
  * purge/retention gauges, and lifetime counters.
@@ -811,6 +840,7 @@ void TransactionLog::Init(napi_env env, napi_value exports) {
 		{ "getLogFileSize", nullptr, GetLogFileSize, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "path", nullptr, nullptr, GetPath, nullptr, nullptr, napi_default, nullptr },
 		{ "name", nullptr, nullptr, GetName, nullptr, nullptr, napi_default, nullptr },
+		{ "getLastCommitted", nullptr, GetLastCommitted, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "getStats", nullptr, GetStats, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "getPurgeWatermark", nullptr, GetPurgeWatermark, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "setPurgeBaseline", nullptr, SetPurgeBaseline, nullptr, nullptr, nullptr, napi_default, nullptr },

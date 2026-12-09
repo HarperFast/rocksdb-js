@@ -11,6 +11,7 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
+#include <thread>
 #include <functional>
 #include <optional>
 #include "rocksdb/db.h"
@@ -90,6 +91,55 @@ struct LoggedBatch final {
 	explicit operator bool() const {
 		return start.logSequenceNumber != 0;
 	}
+};
+
+/** The committed head and the last transaction a committed read returns before it. */
+struct LastCommitted final {
+	LogPosition end = { 0, 0 };
+	LoggedBatch transaction;
+};
+
+/**
+ * Publishes a `LastCommitted` to readers that take no lock (a seqlock). `publish()` callers are
+ * serialized by the store's dataSetsMutex; `read()` retries while a publication is in progress, so
+ * both parts always come from one publication. See DESIGN.md, "Last committed transaction".
+ */
+class LastCommittedCell final {
+public:
+	void publish(const LastCommitted& value) {
+		this->version.fetch_add(1);
+		this->endOffset.store(value.end.positionInLogFile);
+		this->endSequence.store(value.end.logSequenceNumber);
+		this->startOffset.store(value.transaction.start.positionInLogFile);
+		this->startSequence.store(value.transaction.start.logSequenceNumber);
+		this->timestamp.store(value.transaction.timestamp);
+		this->version.fetch_add(1);
+	}
+
+	LastCommitted read() const {
+		for (;;) {
+			const uint32_t before = this->version.load();
+			if (before & 1) {
+				std::this_thread::yield();
+				continue;
+			}
+			LastCommitted value;
+			value.end = { this->endOffset.load(), this->endSequence.load() };
+			value.transaction.start = { this->startOffset.load(), this->startSequence.load() };
+			value.transaction.timestamp = this->timestamp.load();
+			if (this->version.load() == before) {
+				return value;
+			}
+		}
+	}
+
+private:
+	std::atomic<uint32_t> version{ 0 };
+	std::atomic<uint32_t> endOffset{ 0 };
+	std::atomic<uint32_t> endSequence{ 0 };
+	std::atomic<uint32_t> startOffset{ 0 };
+	std::atomic<uint32_t> startSequence{ 0 };
+	std::atomic<double> timestamp{ 0 };
 };
 
 /** See DESIGN.md, "Last committed transaction". */
@@ -368,6 +418,13 @@ struct TransactionLogStore final {
 	 * in this process. Guarded by dataSetsMutex. See DESIGN.md, "Last committed transaction".
 	 */
 	LoggedBatch lastCommittedBatch;
+
+	/**
+	 * What `getLastCommitted()` and `collectStats()` report: the head with `lastCommittedBatch` while
+	 * that batch is before the head and its segment is registered. Written only by
+	 * `publishLastCommittedLocked()`.
+	 */
+	LastCommittedCell lastCommitted;
 
 	/**
 	 * An array of recent sequence positions to correlate a database sequence number with a transaction log position,
@@ -652,6 +709,13 @@ struct TransactionLogStore final {
 	 * Get the shared represention object representing the last committed position.
 	 **/
 	std::weak_ptr<LogPosition> getLastCommittedPosition();
+
+	/**
+	 * The committed head and the last transaction a committed read returns before it, from one
+	 * publication. Takes no lock, except on a store whose head nothing has seeded yet: that one call
+	 * seeds it under flushedStateMutex, then dataSetsMutex.
+	 */
+	LastCommitted getLastCommitted();
 
 	/**
 	 * Seeds the committed watermark as a first query() does while it is still zero. Caller holds
@@ -1051,6 +1115,20 @@ private:
 			}
 		}
 		uncommittedTransactionPositions.erase(it);
+	}
+	/** Every change to the head, `lastCommittedBatch` or the registered segments ends with this. */
+	void publishLastCommittedLocked() {
+		LastCommitted value;
+		value.end = *this->lastCommittedPosition;
+		if (this->lastCommittedBatch && this->lastCommittedBatch.start < value.end &&
+			this->sequenceFiles.find(this->lastCommittedBatch.start.logSequenceNumber) != this->sequenceFiles.end()) {
+			value.transaction = this->lastCommittedBatch;
+		}
+		this->lastCommitted.publish(value);
+	}
+	void setCommittedHeadLocked(LogPosition head) {
+		*this->lastCommittedPosition = head;
+		this->publishLastCommittedLocked();
 	}
 	LogPosition fullyCommittedPosition() const {
 		return uncommittedTransactionPositions.empty() ? nextLogPosition : uncommittedTransactionPositions.front().position;

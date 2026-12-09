@@ -363,6 +363,18 @@ std::weak_ptr<LogPosition> TransactionLogStore::getLastCommittedPosition() {
 	return this->lastCommittedPosition;
 }
 
+LastCommitted TransactionLogStore::getLastCommitted() {
+	LastCommitted committed = this->lastCommitted.read();
+	if (committed.end.logSequenceNumber == 0) {
+		// Nothing has seeded the head yet. Same lock order as getLastCommittedPosition().
+		LogPosition flushedPosition = this->getLastFlushedPosition();
+		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+		this->seedLastCommittedPositionLocked(flushedPosition);
+		committed = this->lastCommitted.read();
+	}
+	return committed;
+}
+
 void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPosition) {
 	if (this->lastCommittedPosition->fullPosition != 0) {
 		return;
@@ -386,7 +398,7 @@ void TransactionLogStore::seedLastCommittedPositionLocked(LogPosition flushedPos
 		}
 	}
 
-	*this->lastCommittedPosition = initialPosition;
+	this->setCommittedHeadLocked(initialPosition);
 }
 
 LogPosition TransactionLogStore::findPositionByTimestamp(double timestamp, ExactStartSpan* span) {
@@ -903,15 +915,11 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.oldestSequenceNumber = this->sequenceFiles.empty() ? 0 : this->sequenceFiles.begin()->first;
 
 	this->seedLastCommittedPositionLocked(flushedPosition);
-	// A purge can remove the segment the transaction starts in while the head stays past it, so
-	// the loop below reports it only when it finds that segment.
-	uint32_t lastCommittedBatchSequence = 0;
-	if (this->lastCommittedPosition->logSequenceNumber != 0) {
-		out.lastCommittedPosition = *this->lastCommittedPosition;
+	const LastCommitted committed = this->lastCommitted.read();
+	if (committed.end.logSequenceNumber != 0) {
+		out.lastCommittedPosition = committed.end;
 		out.hasLastCommittedPosition = true;
-		if (this->lastCommittedBatch && this->lastCommittedBatch.start < *this->lastCommittedPosition) {
-			lastCommittedBatchSequence = this->lastCommittedBatch.start.logSequenceNumber;
-		}
+		out.lastCommittedTransaction = committed.transaction;
 	}
 
 	const bool retentionEnabled = this->retentionMs.count() > 0;
@@ -922,9 +930,6 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		// under-reports totalSizeBytes for those until something opens them.
 		uint32_t fileSize = logFile->size.load(std::memory_order_relaxed);
 		out.totalSizeBytes += fileSize;
-		if (lastCommittedBatchSequence != 0 && seq == lastCommittedBatchSequence) {
-			out.lastCommittedTransaction = this->lastCommittedBatch;
-		}
 		if (seq == this->currentSequenceNumber) {
 			out.currentFileSize = fileSize;
 		}
@@ -1336,7 +1341,7 @@ void TransactionLogStore::retireCurrentSequenceLocked() {
 	this->advanceSequence();
 	this->nextLogPosition = { 0, this->currentSequenceNumber.load(std::memory_order_relaxed) };
 	this->positionInsert(this->nextLogPosition);
-	*this->lastCommittedPosition = this->fullyCommittedPosition();
+	this->setCommittedHeadLocked(this->fullyCommittedPosition());
 }
 
 bool TransactionLogStore::syncFlushedStateForPurge() {
@@ -1646,6 +1651,8 @@ void TransactionLogStore::doPurge(
 		auto next = this->sequenceFiles.upper_bound(watermarkSequence);
 		*this->lastCommittedPosition = { 0, next != this->sequenceFiles.end() ? next->first : currentSequence };
 	}
+	// Also when the head stays: the segment the last committed transaction starts in may be gone.
+	this->publishLastCommittedLocked();
 
 	// If all log files have been removed, clean up what is left but the record (only after removing
 	// at least one file). The store can survive this destroy while a transaction is still bound, and
@@ -1924,6 +1931,7 @@ void TransactionLogStore::writeBatch(
 			if (headAtKey) {
 				*this->lastCommittedPosition = this->fullyCommittedPosition();
 			}
+			this->publishLastCommittedLocked();
 			if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
 				this->positionReleased.notify_all();
 			}
@@ -1977,7 +1985,7 @@ void TransactionLogStore::commitFinished(const LogPosition position, const std::
 	// If there are no uncommitted transactions, everything up to nextLogPosition is fully committed
 	LogPosition fullyCommittedPosition = this->fullyCommittedPosition();
 	// update the current position handle with latest fully committed position
-	*this->lastCommittedPosition = fullyCommittedPosition;
+	this->setCommittedHeadLocked(fullyCommittedPosition);
 	// now setup a sequence position that matches a rocksdb sequence number to our log position
 	SequencePosition sequencePosition = { latestSequenceNumber(), fullyCommittedPosition };
 	// Now we record this in our array of sequence number + position combinations. However, we don't want to keep a huge
@@ -2004,7 +2012,7 @@ void TransactionLogStore::commitAborted(const LogPosition position, bool marked)
 	if (this->positionReleaseWaiters.load(std::memory_order_relaxed) > 0) {
 		this->positionReleased.notify_all();
 	}
-	*this->lastCommittedPosition = this->fullyCommittedPosition();
+	this->setCommittedHeadLocked(this->fullyCommittedPosition());
 }
 
 void TransactionLogStore::markAndSync(LogPosition firstEntry, double timestamp) {
@@ -2638,13 +2646,13 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	if (flushedBound.positionInLogFile > flushedSegmentEnd) {
 		flushedBound.positionInLogFile = flushedSegmentEnd;
 	}
-	*store->lastCommittedPosition = recoveredPosition < flushedBound ? flushedBound : recoveredPosition;
+	store->setCommittedHeadLocked(recoveredPosition < flushedBound ? flushedBound : recoveredPosition);
 	if (sequenceRaisedPastFlushed) {
 		// No segment at or after txn.state's survives, so nothing is committed past
 		// the new sequence's start. Seeding there, as an in-process retirement does,
 		// lets an uncommitted read find the first append instead of stopping at
 		// the purged sequence.
-		*store->lastCommittedPosition = store->nextLogPosition;
+		store->setCommittedHeadLocked(store->nextLogPosition);
 	}
 	// After the writer's next sequence is final: the baseline rule compares against it.
 	store->loadPurgeRecord();

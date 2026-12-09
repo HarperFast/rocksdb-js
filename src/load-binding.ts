@@ -181,8 +181,8 @@ export type TransactionLogQueryOptions = {
 	until?: TransactionLogIterator;
 	/**
 	 * Read every committed entry at or after this position, in log order, whatever its timestamp:
-	 * an iterator's `position`, or `lastCommittedPosition` or `lastCommittedTransaction` from
-	 * `getStats()`. Cannot be combined with
+	 * an iterator's `position`, or a position from `getLastCommitted()` or `getStats()`. Cannot be
+	 * combined with
 	 * `start`, `exactStart`, `exclusiveStart` or `startFromLastFlushed` (TypeError). It must be a
 	 * position this log returned: the offset is not checked to be an entry boundary, and any other
 	 * value gives undefined results (entries read from the wrong bytes, a CorruptFrameError, or a
@@ -226,6 +226,24 @@ export type TransactionEntry = {
 export type TransactionLogPosition = { sequence: number; offset: number };
 
 /**
+ * Where the committed part of a transaction log ends and the last transaction a query returns
+ * before that point, returned by {@link TransactionLog.getLastCommitted}. Both parts are from one
+ * publication, so they agree with each other.
+ */
+export type TransactionLogLastCommitted = {
+	/** The same position as `getStats().lastCommittedPosition`. */
+	endPosition: TransactionLogPosition;
+	/**
+	 * Where the transaction's first entry is, and its timestamp. Absent until `endPosition` passes a
+	 * transaction logged since the process opened the log, and once retention removes its segment. It
+	 * follows `endPosition`, so it stays behind while an earlier transaction is still committing.
+	 * Without `transactionLogAbortMarkers` it can name a logged transaction that failed to commit,
+	 * since a query returns that one too.
+	 */
+	transaction: { startPosition: TransactionLogPosition; timestamp: number } | undefined;
+};
+
+/**
  * A detailed statistics snapshot for a single transaction log store, returned
  * by {@link TransactionLog.getStats}. All sizes are in bytes; timestamps are
  * milliseconds since the Unix epoch.
@@ -255,11 +273,8 @@ export type TransactionLogStats = {
 	lastFlushedPosition: TransactionLogPosition;
 	lastCommittedPosition: TransactionLogPosition | null;
 	/**
-	 * Where the last transaction a query returns before `lastCommittedPosition` starts, and its
-	 * timestamp. Absent until `lastCommittedPosition` passes one logged since the process opened the log, and
-	 * once retention removes its segment. It follows `lastCommittedPosition`, so it stays behind while an earlier
-	 * transaction is still committing. Without `transactionLogAbortMarkers` it can name a logged
-	 * transaction that failed to commit, since a query returns that one too.
+	 * The `transaction` of {@link TransactionLog.getLastCommitted}, from the same publication as
+	 * `lastCommittedPosition`. Prefer that method when reading it often.
 	 */
 	lastCommittedTransaction?: TransactionLogPosition & { timestamp: number };
 	purge: {
@@ -318,6 +333,12 @@ export type TransactionLog = {
 	equals(other: unknown): boolean;
 	getLogFileSize(sequenceId?: number): number;
 	getPurgeWatermark(): TransactionLogPurgeWatermark;
+	/**
+	 * The committed head and the last transaction a query returns before it. Takes no lock (the first
+	 * read of a log's committed position in a process seeds it under the log's locks), so it does not
+	 * wait for commits, purges or `getStats()`. `undefined` once the log's database is closed.
+	 */
+	getLastCommitted(): TransactionLogLastCommitted | undefined;
 	/**
 	 * Makes an unknown watermark known at `max(recorded, baseline)` when the log can prove every file
 	 * deletion since its record began was recorded; `baseline` must be at or above every key deleted
