@@ -388,17 +388,16 @@ function sharesMutableCodec(codec: Encoder | null | undefined): boolean {
 }
 
 /**
- * Copies a `createColumnFamilies` list by index, as the native open reads it,
- * so its element getters run when the store is built rather than during
- * `open()`. Stops after the first element that is not a non-empty string,
- * which the native open then rejects.
+ * Copies a `createColumnFamilies` list the way the native open reads it, so its
+ * element getters run when the store is built rather than during `open()`.
  */
 function copyColumnFamilyList<T>(list: T): T {
 	if (!Array.isArray(list)) {
 		return list;
 	}
 	const names: unknown[] = [];
-	for (let index = 0; index < list.length; index++) {
+	const length = list.length;
+	for (let index = 0; index < length; index++) {
 		const name: unknown = list[index];
 		names.push(name);
 		if (typeof name !== 'string' || name === '') {

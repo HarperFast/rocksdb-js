@@ -242,7 +242,16 @@ rocksdb::Status createRocksDBColumnFamilies(
 		std::vector<std::unique_ptr<rocksdb::ColumnFamilyHandle>> owned;
 		owned.reserve(names.size());
 		std::vector<rocksdb::ColumnFamilyHandle*> handles;
-		rocksdb::Status status = db->CreateColumnFamilies(cfOptions, names, &handles);
+		handles.reserve(names.size());
+		rocksdb::Status status;
+		try {
+			status = db->CreateColumnFamilies(cfOptions, names, &handles);
+		} catch (...) {
+			for (rocksdb::ColumnFamilyHandle* handle : handles) {
+				delete handle;
+			}
+			throw;
+		}
 		for (rocksdb::ColumnFamilyHandle* handle : handles) {
 			if (handle) {
 				owned.emplace_back(handle);

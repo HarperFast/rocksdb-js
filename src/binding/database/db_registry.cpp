@@ -605,10 +605,7 @@ static unsigned columnFamilyReclaimWaitMs() {
 	return ms;
 }
 
-/**
- * AGENTS invariant 39: throws when this open's verificationTable choice
- * conflicts with the handles and writers already on `columnDescriptor`.
- */
+/** Enforces AGENTS invariant 39. */
 static void throwIfVerificationTableConflict(
 	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
 	const DBOptions& options

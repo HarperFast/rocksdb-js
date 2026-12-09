@@ -1,6 +1,6 @@
 import { RocksDatabase, Store, supportedCompression } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { readdirSync, rmSync } from 'node:fs';
+import { existsSync, readdirSync, rmSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -252,8 +252,11 @@ describe('Creating column families together (createColumnFamilies)', () => {
 				},
 			});
 			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: listed });
-			expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
-			db.close();
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				db.close();
+			}
 
 			let readPastInvalid = false;
 			const invalid: string[] = [''];
@@ -271,6 +274,81 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			);
 		} finally {
 			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should read the list length once, as the native open does', () => {
+		const dbPath = generateDBPath();
+		try {
+			const growing: string[] = [];
+			Object.defineProperty(growing, 0, {
+				enumerable: true,
+				get() {
+					growing.push('t/b');
+					return 't/a';
+				},
+			});
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: growing });
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				db.close();
+			}
+
+			const shrinking: string[] = ['t/a', 't/b'];
+			Object.defineProperty(shrinking, 0, {
+				enumerable: true,
+				get() {
+					shrinking.length = 1;
+					return 't/a';
+				},
+			});
+			const rejected = new RocksDatabase(dbPath, { name: 't/', createColumnFamilies: shrinking });
+			expect(() => rejected.open()).toThrow(
+				'createColumnFamilies must be an array of non-empty column family names'
+			);
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should refuse an open of the same handle from an option getter', () => {
+		const dbPath = generateDBPath();
+		const otherPath = generateDBPath();
+		try {
+			const db = new RocksDatabase(dbPath, { name: 't/' });
+			let nestedError: unknown;
+			const listed: string[] = [];
+			Object.defineProperty(listed, 0, {
+				enumerable: true,
+				get() {
+					try {
+						db.store.db.open(otherPath, {});
+					} catch (error) {
+						nestedError = error;
+					}
+					return 't/a';
+				},
+			});
+			// The native handle directly: the Store copies the list before the getter could run.
+			db.store.db.open(dbPath, { name: 't/', createColumnFamilies: listed });
+			try {
+				expect(String(nestedError)).toContain(
+					'Cannot open the database while it is already opening'
+				);
+				expect(existsSync(otherPath)).toBe(false);
+			} finally {
+				db.store.db.close();
+			}
+			const reopened = RocksDatabase.open(dbPath, { name: 't/' });
+			try {
+				expect(sorted(reopened.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+			rmSync(otherPath, { force: true, recursive: true });
 		}
 	});
 

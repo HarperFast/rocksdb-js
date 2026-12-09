@@ -36,8 +36,9 @@ void createJSError(napi_env env, const char* code, const char* message, napi_val
  * failed after adding its family, would hand back families no transaction can
  * lock; the latter's handle is released instead. Takes the database's own
  * `ColumnFamilyOptions`, which only reach families that existed at `DB::Open`;
- * rebuilding a set here would silently drop every configured tunable. Creation
- * stops at the first failure; `created` holds what was created even then.
+ * rebuilding a set here would silently drop every configured tunable. `created`
+ * receives the usable handles the calls returned, even when one fails; a family
+ * RocksDB recorded without returning a usable handle is not among them.
  */
 rocksdb::Status createRocksDBColumnFamilies(
 	const std::shared_ptr<rocksdb::DB> db,

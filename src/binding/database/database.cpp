@@ -2584,9 +2584,18 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		// already open
 		NAPI_RETURN_UNDEFINED();
 	}
+	if ((*dbHandle)->opening) {
+		::napi_throw_error(env, nullptr, "Cannot open the database while it is already opening");
+		return nullptr;
+	}
 	if (!throwIfOperationInFlight(env, **dbHandle, "Cannot open the database during one of its own operations")) {
 		return nullptr;
 	}
+	struct OpeningScope {
+		DBHandle& handle;
+		~OpeningScope() { this->handle.opening = false; }
+	} openingScope{ **dbHandle };
+	(*dbHandle)->opening = true;
 
 	NAPI_GET_STRING(argv[0], path, "Database path is required");
 	const napi_value options = argv[1];
@@ -2940,11 +2949,6 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
-	// An option getter can have opened this handle since the check above.
-	if ((*dbHandle)->opened()) {
-		NAPI_RETURN_UNDEFINED();
-	}
-
 	try {
 		if (dbHandleOptions.verificationTable) {
 			// Writers record a write intent only in a table that already exists; one created later by a
@@ -2971,6 +2975,9 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		return openDatabase(env, info);
 	} catch (const std::exception& e) {
 		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	} catch (...) {
+		::napi_throw_error(env, nullptr, "Database open failed with an unknown native error");
 		return nullptr;
 	}
 }
