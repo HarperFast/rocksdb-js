@@ -336,7 +336,7 @@ export type TransactionLog = {
 	/**
 	 * The committed head and the last transaction a query returns before it. Takes no lock (the first
 	 * read of a log's committed position in a process seeds it under the log's locks), so it does not
-	 * wait for commits, purges or `getStats()`. `undefined` once the log's database is closed.
+	 * wait for commits, purges or `getStats()`. `undefined` when the log has no open store.
 	 */
 	getLastCommitted(): TransactionLogLastCommitted | undefined;
 	/**

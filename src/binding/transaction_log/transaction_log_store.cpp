@@ -118,6 +118,7 @@ void TransactionLogStore::doClose() {
 		it = this->sequenceFiles.erase(it);
 		segmentRemovals.fetch_add(1, std::memory_order_relaxed);
 	}
+	this->publishLastCommittedLocked();
 
 	// Close the state file if it's open. flushedStateMutex must be held for
 	// all flushedStateFile access; release it before calling doPurge() since

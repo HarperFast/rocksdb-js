@@ -2656,7 +2656,10 @@ const later = log.query({ startPosition: endPosition });
   and its cost does not grow with the number of log files. The one exception is the first read of
   a log's committed position in a process, which sets the starting position under the log's
   locks. Use it rather than `getStats()` when reading these often.
-- Returns `undefined` once the log's database is closed.
+- Returns `undefined` when the log has no open store: once every handle on its database has
+  closed, and after `purgeLogs({ destroy: true })` until this log next writes or `getStats()` is
+  called on it. A log from a closed handle keeps answering while another handle on the same
+  database is open.
 
 #### `log.getPurgeWatermark(): TransactionLogPurgeWatermark`
 

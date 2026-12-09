@@ -71,7 +71,6 @@ struct StoreFixture {
 	TransactionLogStoreStats stats() {
 		TransactionLogStoreStats stats;
 		this->store->collectStats(stats);
-		// the getter and the stats report one published value
 		LastCommitted committed = this->store->getLastCommitted();
 		EXPECT_EQ(committed.end.logSequenceNumber, stats.lastCommittedPosition.logSequenceNumber);
 		EXPECT_EQ(committed.end.positionInLogFile, stats.lastCommittedPosition.positionInLogFile);
@@ -277,7 +276,7 @@ TEST(TransactionLogLastCommitted, TheGetterDoesNotWaitForTheDataSetsMutex) {
 	StoreFixture fixture;
 	auto a = fixture.write(T1);
 	fixture.commit(a);
-	fixture.stats(); // seeds the head
+	fixture.stats();
 
 	std::unique_lock<std::mutex> held(fixture.store->dataSetsMutex);
 	auto read = std::async(std::launch::async, [&]() { return fixture.store->getLastCommitted(); });
@@ -285,6 +284,14 @@ TEST(TransactionLogLastCommitted, TheGetterDoesNotWaitForTheDataSetsMutex) {
 	held.unlock();
 	ASSERT_TRUE(returned);
 	EXPECT_EQ(read.get().transaction.timestamp, T1);
+}
+
+TEST(TransactionLogLastCommitted, AClosedStoreNoLongerNamesATransaction) {
+	StoreFixture fixture;
+	fixture.commit(fixture.write(T1));
+	ASSERT_TRUE(static_cast<bool>(fixture.store->getLastCommitted().transaction));
+	fixture.store->close();
+	EXPECT_FALSE(static_cast<bool>(fixture.store->getLastCommitted().transaction));
 }
 
 TEST(TransactionLogLastCommitted, TheGettersPartsAgreeWhileBatchesCommit) {

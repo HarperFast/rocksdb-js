@@ -11,7 +11,6 @@
 #include <mutex>
 #include <condition_variable>
 #include <atomic>
-#include <thread>
 #include <functional>
 #include <optional>
 #include "rocksdb/db.h"
@@ -100,46 +99,67 @@ struct LastCommitted final {
 };
 
 /**
- * Publishes a `LastCommitted` to readers that take no lock (a seqlock). `publish()` callers are
- * serialized by the store's dataSetsMutex; `read()` retries while a publication is in progress, so
- * both parts always come from one publication. See DESIGN.md, "Last committed transaction".
+ * Publishes a `LastCommitted` to readers that take no lock. `publish()` callers are serialized by
+ * the store's dataSetsMutex. It writes the slot readers are not directed to, then directs them to
+ * it, so a publisher paused part-way leaves the previous publication readable. `read()` repeats
+ * only when a whole later publication completed during it. See DESIGN.md, "Last committed
+ * transaction".
  */
 class LastCommittedCell final {
 public:
 	void publish(const LastCommitted& value) {
-		this->version.fetch_add(1);
-		this->endOffset.store(value.end.positionInLogFile);
-		this->endSequence.store(value.end.logSequenceNumber);
-		this->startOffset.store(value.transaction.start.positionInLogFile);
-		this->startSequence.store(value.transaction.start.logSequenceNumber);
-		this->timestamp.store(value.transaction.timestamp);
-		this->version.fetch_add(1);
+		const auto same = [](const LogPosition& a, const LogPosition& b) {
+			return a.positionInLogFile == b.positionInLogFile && a.logSequenceNumber == b.logSequenceNumber;
+		};
+		if (same(this->published.end, value.end) && same(this->published.transaction.start, value.transaction.start) &&
+			this->published.transaction.timestamp == value.transaction.timestamp) {
+			return;
+		}
+		this->published = value;
+		const uint32_t next = this->current.load(std::memory_order_relaxed) ^ 1;
+		Slot& slot = this->slots[next];
+		slot.version.fetch_add(1);
+		slot.endOffset.store(value.end.positionInLogFile);
+		slot.endSequence.store(value.end.logSequenceNumber);
+		slot.startOffset.store(value.transaction.start.positionInLogFile);
+		slot.startSequence.store(value.transaction.start.logSequenceNumber);
+		slot.timestamp.store(value.transaction.timestamp);
+		slot.version.fetch_add(1);
+		this->current.store(next);
 	}
 
 	LastCommitted read() const {
 		for (;;) {
-			const uint32_t before = this->version.load();
+			const Slot& slot = this->slots[this->current.load()];
+			const uint64_t before = slot.version.load();
 			if (before & 1) {
-				std::this_thread::yield();
+				// only after `current` moved to the other slot, which is complete
 				continue;
 			}
 			LastCommitted value;
-			value.end = { this->endOffset.load(), this->endSequence.load() };
-			value.transaction.start = { this->startOffset.load(), this->startSequence.load() };
-			value.transaction.timestamp = this->timestamp.load();
-			if (this->version.load() == before) {
+			value.end = { slot.endOffset.load(), slot.endSequence.load() };
+			value.transaction.start = { slot.startOffset.load(), slot.startSequence.load() };
+			value.transaction.timestamp = slot.timestamp.load();
+			if (slot.version.load() == before) {
 				return value;
 			}
 		}
 	}
 
 private:
-	std::atomic<uint32_t> version{ 0 };
-	std::atomic<uint32_t> endOffset{ 0 };
-	std::atomic<uint32_t> endSequence{ 0 };
-	std::atomic<uint32_t> startOffset{ 0 };
-	std::atomic<uint32_t> startSequence{ 0 };
-	std::atomic<double> timestamp{ 0 };
+	struct Slot final {
+		/** Odd while a publication is writing this slot. */
+		std::atomic<uint64_t> version{ 0 };
+		std::atomic<uint32_t> endOffset{ 0 };
+		std::atomic<uint32_t> endSequence{ 0 };
+		std::atomic<uint32_t> startOffset{ 0 };
+		std::atomic<uint32_t> startSequence{ 0 };
+		std::atomic<double> timestamp{ 0 };
+	};
+	Slot slots[2];
+	std::atomic<uint32_t> current{ 0 };
+	/** The last value published. Publisher only. */
+	LastCommitted published;
 };
 
 /** See DESIGN.md, "Last committed transaction". */

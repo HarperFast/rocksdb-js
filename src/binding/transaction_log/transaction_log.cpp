@@ -656,9 +656,14 @@ napi_value TransactionLog::GetLastCommitted(napi_env env, napi_callback_info inf
 	UNWRAP_TRANSACTION_LOG_HANDLE("GetLastCommitted");
 
 	LastCommitted committed;
-	if (!(*txnLogHandle)->getLastCommitted(committed)) {
-		// database closed
-		NAPI_RETURN_UNDEFINED();
+	try {
+		if (!(*txnLogHandle)->getLastCommitted(committed)) {
+			NAPI_RETURN_UNDEFINED();
+		}
+	} catch (const std::exception& e) {
+		// seeding the head reads txn.state
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
 	}
 
 	napi_value result;
