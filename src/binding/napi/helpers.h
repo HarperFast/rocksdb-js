@@ -49,11 +49,14 @@ rocksdb::Status createRocksDBColumnFamilies(
 );
 
 /**
- * Writes the OPTIONS file again if a failed create left it stale. RocksDB
- * rewrites a stale file on any `SetOptions` call, even one that changes no
- * value, and otherwise returns without writing.
+ * Writes the OPTIONS file by inverting `report_bg_io_stats` on the default
+ * family and restoring it. A `SetOptions` call that changes no value writes
+ * nothing unless RocksDB marked the file stale, and RocksDB leaves that mark
+ * clear when a failed batch returned no handle. The option only decides
+ * whether flushes and compactions measure IO, so a failed restore costs no
+ * more than that.
  */
-rocksdb::Status rewriteStaleOptionsFile(const std::shared_ptr<rocksdb::DB>& db);
+rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db);
 
 std::vector<std::string> columnFamiliesToCreate(
 	const std::string& name,

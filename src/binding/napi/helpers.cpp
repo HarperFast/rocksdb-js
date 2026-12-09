@@ -285,10 +285,14 @@ rocksdb::Status createRocksDBColumnFamilies(
 	return rocksdb::Status::OK();
 }
 
-rocksdb::Status rewriteStaleOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
+rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
 	rocksdb::ColumnFamilyHandle* column = db->DefaultColumnFamily();
-	const bool disabled = db->GetOptions(column).disable_auto_compactions;
-	return db->SetOptions(column, { { "disable_auto_compactions", disabled ? "true" : "false" } });
+	const bool measured = db->GetOptions(column).report_bg_io_stats;
+	rocksdb::Status status = db->SetOptions(column, { { "report_bg_io_stats", measured ? "false" : "true" } });
+	if (!status.ok()) {
+		return status;
+	}
+	return db->SetOptions(column, { { "report_bg_io_stats", measured ? "true" : "false" } });
 }
 
 std::vector<std::string> columnFamiliesToCreate(

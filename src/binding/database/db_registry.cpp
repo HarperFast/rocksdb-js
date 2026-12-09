@@ -613,7 +613,8 @@ static unsigned columnFamilyReclaimWaitMs() {
 static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor, const std::vector<std::string>& names) {
 	std::vector<std::string> onDisk;
 	if (!rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), descriptor.identityPath, &onDisk).ok()) {
-		return "";
+		return "; a column family this create committed without opening it opens once every handle on \"" +
+			descriptor.path + "\" is closed";
 	}
 	std::string message;
 	for (const std::string& name : names) {
@@ -1052,11 +1053,11 @@ void DBRegistry::OpenDB(
 				continue;
 			}
 			if (entry.descriptor->optionsFileStale) {
-				rocksdb::Status rewriteStatus = rocksdb_js::rewriteStaleOptionsFile(entry.descriptor->db);
-				if (!rewriteStatus.ok()) {
+				rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(entry.descriptor->db);
+				if (!saveStatus.ok()) {
 					throw rocksdb_js::DBException(
 						"The OPTIONS file of \"" + path + "\" was not saved after a failed column family create, " +
-						"and saving it again failed: " + rewriteStatus.ToString()
+						"and saving it again failed: " + saveStatus.ToString()
 					);
 				}
 				entry.descriptor->optionsFileStale = false;
@@ -1148,6 +1149,7 @@ void DBRegistry::OpenDB(
 						: rocksdb::CompressionOptions::kDefaultCompressionLevel;
 				}
 				std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
+				entry.descriptor->optionsFileStale = true;
 				rocksdb::Status createStatus = rocksdb_js::createRocksDBColumnFamilies(
 					entry.descriptor->db, names, cfOptions, entry.descriptor->mode == DBMode::Optimistic, created
 				);
@@ -1163,11 +1165,11 @@ void DBRegistry::OpenDB(
 					entry.descriptor->columns[column->GetName()] = columnDescriptor;
 				}
 				if (!createStatus.ok()) {
-					entry.descriptor->optionsFileStale = true;
 					throw rocksdb_js::DBException(
 						createStatus.ToString() + describeUnopenedColumnFamilies(*entry.descriptor, names)
 					);
 				}
+				entry.descriptor->optionsFileStale = false;
 			}
 		} else {
 			try {

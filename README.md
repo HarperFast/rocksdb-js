@@ -93,10 +93,11 @@ Creates a new database instance.
     do not inherit it. A family whose dropped generation is still being reclaimed is left to its
     own open, and a `pessimistic` database creates the families one at a time, each with its own OPTIONS write. An open that throws
     may already have created some of them; they remain. If the failure left RocksDB's OPTIONS file, which records their
-    options, unsaved, a later open of the still-open database saves it first and throws if it cannot; a failed first
+    options, unsaved, the next open or close of the still-open database saves it first and throws if it cannot (a close
+    that throws leaves the database quarantined, as a failed flush does in [`db.close()`](#dbclose)); a failed first
     open tries before closing the database, and its error says when their options are lost (they then reopen with the
     open's base options). One RocksDB created without returning a usable handle opens only after every handle to the
-    database has closed, and the error names it.
+    database has closed, and the error names it when it can list the database's families.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family
@@ -247,7 +248,8 @@ database. A database instance can be reopened once it is closed. Closing the las
 memtables and waits for that flush, then cancels background compaction instead of waiting for it:
 a running compaction is abandoned and redone later, so close does not wait for the compaction
 backlog (the flush itself still waits out a write stall). A flush failure leaves the native database quarantined so `shutdown()`
-can retry without losing unflushed data; an explicit `destroy()` can instead delete it. A failure
+can retry without losing unflushed data; an explicit `destroy()` can instead delete it. So does a failure to save an OPTIONS
+file that a failed [`createColumnFamilies`](#new-rocksdatabasepath-options) create left unsaved. A failure
 from RocksDB's own final close is reported after native teardown completes; the optional
 `compactOnClose` pass still runs to completion before background work is cancelled, but it is
 best-effort and its errors do not fail the close, since a skipped compaction loses no data. All

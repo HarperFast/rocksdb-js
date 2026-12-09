@@ -1,6 +1,7 @@
-import { RocksDatabase, Store, supportedCompression } from '../src/index.ts';
+import { RocksDatabase, Store, getRegistryStatus, supportedCompression } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
 import { chmodSync, existsSync, readdirSync, rmSync } from 'node:fs';
+import { basename } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -368,9 +369,36 @@ describe('Creating column families together (createColumnFamilies)', () => {
 		}
 	});
 
-	// The OPTIONS file is the only file a create adds: with the directory read-only, the MANIFEST
-	// append to its open file commits the family and the OPTIONS write fails. Root ignores the mode.
+	// With the directory read-only, a create appends to the MANIFEST file it already holds open,
+	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode.
 	const readOnlyDirectoryFaults = process.platform !== 'win32' && process.getuid?.() !== 0;
+	const batch = { name: 't/', compression: 'none' as const, createColumnFamilies: ['t/a'] };
+	const expectOpenToFail = (dbPath: string, options: object, message: RegExp) =>
+		expect(() => RocksDatabase.open(dbPath, options).close()).toThrow(message);
+	// registryStatus() keys columnFamilies by name, whatever RegistryStatusDB declares.
+	const registeredFamilies = (dbPath: string) =>
+		Object.keys(
+			getRegistryStatus().find((entry) => entry.path.endsWith(basename(dbPath)))?.columnFamilies ??
+				{}
+		);
+	const expectReopenedCompression = (dbPath: string, options: object) => {
+		const reopened = RocksDatabase.open(dbPath, options);
+		try {
+			expect(reopened.compression).toEqual({ algorithm: 'none' });
+		} finally {
+			reopened.close();
+		}
+	};
+	const failBatchCreate = (db: RocksDatabase, dbPath: string, pessimistic: boolean) => {
+		// The cold reopens below would pass with stale OPTIONS if the base were 'none' too.
+		expect(db.compression.algorithm).not.toBe('none');
+		chmodSync(dbPath, 0o555);
+		try {
+			expectOpenToFail(dbPath, { ...batch, pessimistic }, /IO error/);
+		} finally {
+			chmodSync(dbPath, 0o755);
+		}
+	};
 
 	it.skipIf(!readOnlyDirectoryFaults)(
 		'should save the OPTIONS file before an open after a failed create succeeds',
@@ -379,32 +407,38 @@ describe('Creating column families together (createColumnFamilies)', () => {
 			try {
 				const db = RocksDatabase.open(dbPath);
 				try {
-					const options = {
-						name: 't/',
-						compression: 'none' as const,
-						createColumnFamilies: ['t/a'],
-					};
-					chmodSync(dbPath, 0o555);
-					try {
-						expect(() => RocksDatabase.open(dbPath, options)).toThrow();
-					} finally {
-						chmodSync(dbPath, 0o755);
-					}
-					RocksDatabase.open(dbPath, options).close();
+					failBatchCreate(db, dbPath, false);
+					expect(registeredFamilies(dbPath)).toEqual(expect.arrayContaining(['t/', 't/a']));
+					RocksDatabase.open(dbPath, batch).close();
 				} finally {
 					db.close();
 				}
-				const reopened = RocksDatabase.open(dbPath, { name: 't/a' });
-				try {
-					expect(reopened.compression).toEqual({ algorithm: 'none' });
-				} finally {
-					reopened.close();
-				}
+				expectReopenedCompression(dbPath, { name: 't/a' });
 			} finally {
 				rmSync(dbPath, { force: true, recursive: true });
 			}
 		}
 	);
+
+	for (const pessimistic of [false, true]) {
+		it.skipIf(!readOnlyDirectoryFaults)(
+			`should save the OPTIONS file a failed create left unsaved when the database closes (pessimistic: ${pessimistic})`,
+			() => {
+				const dbPath = generateDBPath();
+				try {
+					const db = RocksDatabase.open(dbPath, { pessimistic });
+					try {
+						failBatchCreate(db, dbPath, pessimistic);
+					} finally {
+						db.close();
+					}
+					expectReopenedCompression(dbPath, { name: 't/', pessimistic });
+				} finally {
+					rmSync(dbPath, { force: true, recursive: true });
+				}
+			}
+		);
+	}
 
 	it.skipIf(!readOnlyDirectoryFaults)(
 		'should name a family a failed create committed without a handle',
@@ -417,15 +451,11 @@ describe('Creating column families together (createColumnFamilies)', () => {
 						/column family "t\/" exists but is not open, and opens once every handle/;
 					chmodSync(dbPath, 0o555);
 					try {
-						expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(
-							unopened
-						);
+						expectOpenToFail(dbPath, { name: 't/', pessimistic: true }, unopened);
 					} finally {
 						chmodSync(dbPath, 0o755);
 					}
-					expect(() => RocksDatabase.open(dbPath, { name: 't/', pessimistic: true })).toThrow(
-						unopened
-					);
+					expectOpenToFail(dbPath, { name: 't/', pessimistic: true }, unopened);
 				} finally {
 					db.close();
 				}

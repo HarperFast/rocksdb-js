@@ -868,6 +868,23 @@ void DBDescriptor::finishClose(bool destroying) {
 		}
 	}
 
+	// Closing would leave families a failed create committed with only the base
+	// options, so the save fails the close as a failed flush does, and a retry
+	// tries again. A destroy deletes the database instead.
+	if (!destroying) {
+		std::lock_guard<std::mutex> columnsLock(this->columnsMutex);
+		if (this->optionsFileStale) {
+			logPhase("saving the OPTIONS file");
+			status = rocksdb_js::saveOptionsFile(this->db);
+			if (!status.ok()) {
+				throw rocksdb_js::DBException(
+					"Failed to save the OPTIONS file during close after a failed column family create: " + status.ToString()
+				);
+			}
+			this->optionsFileStale = false;
+		}
+	}
+
 	// Trigger manual compaction on all column families to reclaim space from
 	// tombstones before closing -- not when destroying, which deletes them.
 	// CompactRange() returns only once its manual compaction is done, so the
@@ -2056,10 +2073,11 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
 		if (!createStatus.ok()) {
 			std::string message = createStatus.ToString();
-			rocksdb::Status rewriteStatus = rocksdb_js::rewriteStaleOptionsFile(db);
-			if (!rewriteStatus.ok()) {
-				message += "; the OPTIONS file could not be saved (" + rewriteStatus.ToString() +
-					"), so column families this open created reopen with the database's base options";
+			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(db);
+			if (!saveStatus.ok()) {
+				message += "; the OPTIONS file could not be saved (" + saveStatus.ToString() +
+					"), so column families this open created that the last saved OPTIONS file does not list reopen with the " +
+					"database's base options";
 			}
 			throw rocksdb_js::DBException(message);
 		}
