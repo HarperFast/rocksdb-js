@@ -2653,11 +2653,14 @@ const later = log.query({ startPosition: endPosition });
   keep the segment from being purged, and is subject to the same crash-durability limits as any
   position (see `startPosition`).
 - It takes no lock: it does not wait for a commit, a purge or a `getStats()` call on any thread,
-  and its cost does not grow with the number of log files. The one exception is the first read of
-  a log's committed position in a process, which sets the starting position under the log's
-  locks. Use it rather than `getStats()` when reading these often.
+  including one paused part-way, and its cost does not grow with the number of log files. A
+  commit that moves `endPosition` during the read makes it read again, so the number of
+  repeats is not bounded while commits keep landing inside reads. The one exception to taking no lock is the
+  first read of a log's committed position in a process, which sets the starting position under
+  the log's locks. Use it rather than `getStats()` when reading these often.
+- Successive calls never go backwards.
 - Returns `undefined` when the log has no open store: once every handle on its database has
-  closed, and after `purgeLogs({ destroy: true })` until this log next writes or `getStats()` is
+  closed or its store is closing, and after `purgeLogs({ destroy: true })` until this log next writes or `getStats()` is
   called on it. A log from a closed handle keeps answering while another handle on the same
   database is open.
 

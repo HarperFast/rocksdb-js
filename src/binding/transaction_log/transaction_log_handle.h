@@ -76,7 +76,7 @@ struct TransactionLogHandle final : Closable {
 	uint32_t nextSequenceAfter(uint32_t sequenceNumber);
 	std::weak_ptr<LogPosition> getLastCommittedPosition();
 
-	/** False when the store was released; never resolves a replacement store. */
+	/** False when the store was released or is closing; never resolves a replacement store. */
 	bool getLastCommitted(LastCommitted& out);
 
 	/**

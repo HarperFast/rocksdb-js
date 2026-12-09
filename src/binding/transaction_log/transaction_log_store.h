@@ -101,8 +101,9 @@ struct LastCommitted final {
 /**
  * Publishes a `LastCommitted` to readers that take no lock. `publish()` callers are serialized by
  * the store's dataSetsMutex. It writes the slot readers are not directed to, then directs them to
- * it, so a publisher paused part-way leaves the previous publication readable. `read()` repeats
- * only when a whole later publication completed during it. See DESIGN.md, "Last committed
+ * it, so a publisher paused part-way leaves the previous publication readable. `read()` returns a
+ * value that was the published one at some point during the call, so successive reads never go
+ * backwards. It repeats when a publication moved the index during it. See DESIGN.md, "Last committed
  * transaction".
  */
 class LastCommittedCell final {
@@ -130,7 +131,8 @@ public:
 
 	LastCommitted read() const {
 		for (;;) {
-			const Slot& slot = this->slots[this->current.load()];
+			const uint32_t index = this->current.load();
+			const Slot& slot = this->slots[index];
 			const uint64_t before = slot.version.load();
 			if (before & 1) {
 				// only after `current` moved to the other slot, which is complete
@@ -140,7 +142,10 @@ public:
 			value.end = { slot.endOffset.load(), slot.endSequence.load() };
 			value.transaction.start = { slot.startOffset.load(), slot.startSequence.load() };
 			value.transaction.timestamp = slot.timestamp.load();
-			if (slot.version.load() == before) {
+			// The index check rejects a slot refilled for a publication that has not moved the
+			// index yet: returning it would let the next read, still directed at the other slot,
+			// go backwards.
+			if (slot.version.load() == before && this->current.load() == index) {
 				return value;
 			}
 		}

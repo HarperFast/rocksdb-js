@@ -323,3 +323,39 @@ TEST(TransactionLogLastCommitted, TheGettersPartsAgreeWhileBatchesCommit) {
 	EXPECT_GT(withTransaction, 0u);
 	EXPECT_EQ(disagreements, 0u);
 }
+
+TEST(TransactionLogLastCommitted, SuccessiveReadsOfTheCellNeverGoBackwards) {
+	rocksdb_js::LastCommittedCell cell;
+	std::atomic<bool> done{ false };
+	std::atomic<uint64_t> backwards{ 0 };
+	std::atomic<uint64_t> disagreements{ 0 };
+	std::vector<std::thread> readers;
+	for (int i = 0; i < 4; i++) {
+		readers.emplace_back([&]() {
+			uint32_t last = 0;
+			while (!done.load()) {
+				LastCommitted value = cell.read();
+				if (value.end.positionInLogFile < last) {
+					backwards++;
+				}
+				last = value.end.positionInLogFile;
+				if (last != 0 && value.transaction.start.positionInLogFile + 1 != last) {
+					disagreements++;
+				}
+			}
+		});
+	}
+	for (uint32_t k = 1; k <= 5000000; k++) {
+		LastCommitted value;
+		value.end = { k, 1 };
+		value.transaction.start = { k - 1, 1 };
+		value.transaction.timestamp = k;
+		cell.publish(value);
+	}
+	done.store(true);
+	for (auto& reader : readers) {
+		reader.join();
+	}
+	EXPECT_EQ(backwards.load(), 0u);
+	EXPECT_EQ(disagreements.load(), 0u);
+}
