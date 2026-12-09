@@ -146,8 +146,7 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 	it('getLastCommitted() parts agree with each other while commit threads are committing', () =>
 		dbRunner(async ({ db }) => {
 			const log = db.useLog('foo');
-			// one fixed-size entry per transaction, so every transaction starts a whole number of
-			// transactions before the head
+			// one fixed-size entry per transaction, so the head is the end of the transaction named
 			const size = ENTRY_HEADER + 8;
 			let named = 0;
 			const check = () => {
@@ -157,8 +156,7 @@ describe('Transaction log lastCommittedTransaction stat', () => {
 				const { startPosition } = transaction;
 				if (
 					startPosition.sequence !== endPosition.sequence ||
-					endPosition.offset <= startPosition.offset ||
-					(endPosition.offset - startPosition.offset) % size !== 0
+					endPosition.offset - startPosition.offset !== size
 				) {
 					expect({ endPosition, startPosition }).toBe('one publication');
 				}

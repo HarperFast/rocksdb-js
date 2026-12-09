@@ -2659,7 +2659,8 @@ const later = log.query({ startPosition: endPosition });
   first read of a log's committed position in a process, which sets the starting position under
   the log's locks. Use it rather than `getStats()` when reading these often.
 - Successive calls never go backwards, until the log is destroyed (`purgeLogs({ destroy: true })`):
-  the log that replaces it numbers its files from 1 again.
+  the log that replaces it numbers its files from 1 again. Offset `0` and the offset of a file's
+  first entry are the same place, and `endPosition` can report either.
 - Returns `undefined` when the log has no open store: once every handle on its database has
   closed or its store is closing, and after `purgeLogs({ destroy: true })` until this log next writes or `getStats()` is
   called on it. A log from a closed handle keeps answering while another handle on the same
