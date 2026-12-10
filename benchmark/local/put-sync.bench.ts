@@ -12,7 +12,8 @@ describe('putSync()', () => {
 
 	describe('random keys - insert - small key size (100 records)', () => {
 		benchmark({
-			setup(ctx) {
+			// New keys every iteration, so each one inserts rather than overwrites; not measured.
+			beforeEach(ctx) {
 				ctx.data = generateRandomKeys(SMALL_DATASET);
 			},
 			bench({ data, db }) {
@@ -44,7 +45,8 @@ describe('putSync()', () => {
 
 	describe('random keys - insert - max 1978 lmdb key size (100 records)', () => {
 		benchmark({
-			setup(ctx) {
+			// New keys every iteration, so each one inserts rather than overwrites; not measured.
+			beforeEach(ctx) {
 				ctx.data = generateRandomKeys(SMALL_DATASET, 1978);
 			},
 			bench({ data, db }) {

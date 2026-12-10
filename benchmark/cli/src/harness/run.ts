@@ -15,7 +15,7 @@ const WORKER_TIME_MS = 2000;
 interface VitestBenchContext {
 	bench: (
 		name: string,
-		options: { async: boolean },
+		options: { async: boolean; beforeEach?: () => unknown },
 		fn: () => unknown
 	) => { run(options?: object): Promise<unknown> };
 	skip: (note?: string) => never;
@@ -50,6 +50,8 @@ export async function runSingle(
 		// Tinybench decides whether a task is async by calling it once and not awaiting the result,
 		// which would leave that call running into the warmup. Run the probe here and await it.
 		const context = benchCtx;
+		const beforeEach = definition.beforeEach && (() => definition.beforeEach!(context));
+		await beforeEach?.();
 		const probe = definition.bench(context);
 		const isAsync = typeof (probe as PromiseLike<unknown> | undefined)?.then === 'function';
 		if (isAsync) {
@@ -57,7 +59,7 @@ export async function runSingle(
 		}
 		ctx.signal?.throwIfAborted();
 		await ctx
-			.bench(entry.name, { async: isAsync }, () => definition.bench(context))
+			.bench(entry.name, { async: isAsync, beforeEach }, () => definition.bench(context))
 			.run({ time: definition.time ?? SINGLE_TIME_MS, throws: true, signal: ctx.signal });
 	} finally {
 		try {

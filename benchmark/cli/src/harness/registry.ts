@@ -25,6 +25,11 @@ export interface BenchmarkDefinition<DB = any, Options = any> {
 	/** Returns a skip reason when the loaded library cannot run this benchmark (e.g. a build without a compression algorithm). */
 	skipIf?(target: any): string | undefined;
 	setup?(ctx: BenchmarkContext<DB>): void | Promise<void>;
+	/**
+	 * Runs before every call to `bench`, outside the measured time; use it to restore state that
+	 * `bench` consumes, such as the records a remove deletes. Single-thread benchmarks only.
+	 */
+	beforeEach?(ctx: BenchmarkContext<DB>): void | Promise<void>;
 	bench(ctx: BenchmarkContext<DB>): unknown;
 	teardown?(ctx: BenchmarkContext<DB>): void | Promise<void>;
 	/** Per-test deadline in milliseconds. */
@@ -84,6 +89,9 @@ export function register(
 	const { numWorkers } = definition;
 	if (numWorkers !== undefined && (!Number.isInteger(numWorkers) || numWorkers < 1)) {
 		throw new Error(`numWorkers must be a positive integer; received ${numWorkers}`);
+	}
+	if (kind === 'worker' && definition.beforeEach) {
+		throw new Error('beforeEach is only supported by single-thread benchmarks');
 	}
 	const name = definition.name ?? store.name;
 	const id = benchmarkId(path, name);

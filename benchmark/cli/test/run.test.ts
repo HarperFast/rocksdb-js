@@ -83,18 +83,22 @@ describe('runtimeRefusal', () => {
 		expect(runtimeRefusal('node', process.env)).toBeUndefined();
 	});
 
-	it('reports a probe stopped by Ctrl-C as an interrupt, not a missing runtime', () => {
-		const bin = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-path-'));
-		try {
-			writeFileSync(join(bin, 'bun'), '#!/bin/sh\nkill -INT $$\n', { mode: 0o755 });
-			expect(runtimeRefusal('bun', { PATH: bin })).toEqual({
-				message: 'Interrupted',
-				signal: 'SIGINT',
-			});
-		} finally {
-			rmSync(bin, { recursive: true, force: true });
+	// A POSIX shell script and signal; Windows would not find a `bun` without an extension.
+	it.skipIf(process.platform === 'win32')(
+		'reports a probe stopped by Ctrl-C as an interrupt, not a missing runtime',
+		() => {
+			const bin = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-path-'));
+			try {
+				writeFileSync(join(bin, 'bun'), '#!/bin/sh\nkill -INT $$\n', { mode: 0o755 });
+				expect(runtimeRefusal('bun', { PATH: bin })).toEqual({
+					message: 'Interrupted',
+					signal: 'SIGINT',
+				});
+			} finally {
+				rmSync(bin, { recursive: true, force: true });
+			}
 		}
-	});
+	);
 });
 
 describe('countRunDirectories', () => {

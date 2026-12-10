@@ -16,9 +16,14 @@ function recordingContext() {
 			return promise.finally(() => inFlight--);
 		},
 		ctx: {
-			bench: (_name: string, options: { async: boolean }, fn: () => unknown) => ({
+			bench: (
+				_name: string,
+				options: { async: boolean; beforeEach?: () => unknown },
+				fn: () => unknown
+			) => ({
 				async run() {
 					calls.push({ async: options.async, inFlightAtStart: inFlight });
+					await options.beforeEach?.();
 					await fn();
 				},
 			}),
@@ -64,6 +69,33 @@ describe('runSingle', () => {
 		);
 		await runSingle(recorder.ctx, entry);
 		expect(recorder.calls).toEqual([{ async: true, inFlightAtStart: 0 }]);
+	});
+
+	it('runs beforeEach before the probe and before every measured call', async () => {
+		const recorder = recordingContext();
+		const order: string[] = [];
+		const entry = register(
+			{
+				name: 'beforeEach',
+				beforeEach: async () => {
+					order.push('beforeEach');
+				},
+				bench: () => {
+					order.push('bench');
+				},
+			},
+			store,
+			'single',
+			['runSingle']
+		);
+		await runSingle(recorder.ctx, entry);
+		expect(order).toEqual(['beforeEach', 'bench', 'beforeEach', 'bench']);
+	});
+
+	it('refuses beforeEach on a worker benchmark', () => {
+		expect(() =>
+			register({ name: 'worker', beforeEach() {}, bench() {} }, store, 'worker', ['runSingle'])
+		).toThrow(/single-thread/);
 	});
 
 	it('tells Tinybench a synchronous bench is sync', async () => {
