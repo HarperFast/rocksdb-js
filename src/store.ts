@@ -388,6 +388,26 @@ function sharesMutableCodec(codec: Encoder | null | undefined): boolean {
 }
 
 /**
+ * Copies a `createColumnFamilies` list the way the native open reads it, so its
+ * element getters run when the store is built rather than during `open()`.
+ */
+function copyColumnFamilyList<T>(list: T): T {
+	if (!Array.isArray(list)) {
+		return list;
+	}
+	const names: unknown[] = [];
+	const length = list.length;
+	for (let index = 0; index < length; index++) {
+		const name: unknown = list[index];
+		names.push(name);
+		if (typeof name !== 'string' || name === '') {
+			break;
+		}
+	}
+	return names as T;
+}
+
+/**
  * A store wraps the `NativeDatabase` binding and database settings so that a
  * single database instance can be shared between the main `RocksDatabase`
  * instance and the `Transaction` instance.
@@ -561,6 +581,8 @@ export class Store {
 	 * The name of the store (e.g. the column family). Defaults to `'default'`.
 	 */
 	name: string;
+
+	#createColumnFamilies?: string[];
 
 	/**
 	 * Whether to disable the block cache.
@@ -758,7 +780,17 @@ export class Store {
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.writeKey = writeKey;
-		this.#columnFamilyOptions = options ? { ...options } : undefined;
+		if (options) {
+			// Not a rest destructure: Node 22 calls the getter of the key it excludes.
+			const columnFamilyOptions = { ...options };
+			this.#createColumnFamilies = copyColumnFamilyList(
+				Object.hasOwn(columnFamilyOptions, 'createColumnFamilies')
+					? columnFamilyOptions.createColumnFamilies
+					: options.createColumnFamilies
+			);
+			delete columnFamilyOptions.createColumnFamilies;
+			this.#columnFamilyOptions = columnFamilyOptions;
+		}
 	}
 
 	/**
@@ -779,7 +811,11 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
-		const derived: StoreOptions = { ...this.#columnFamilyOptions, ...options, name };
+		const derived: StoreOptions = {
+			...this.#columnFamilyOptions,
+			...options,
+			name,
+		};
 
 		if (sharesMutableCodec(derived.encoder) || sharesMutableCodec(derived.decoder)) {
 			throw new Error(
@@ -1454,6 +1490,7 @@ export class Store {
 			maxWriteBufferSizeToMaintain: this.maxWriteBufferSizeToMaintain,
 			mode: this.pessimistic ? 'pessimistic' : 'optimistic',
 			name: this.name,
+			createColumnFamilies: this.#createColumnFamilies,
 			noBlockCache: this.noBlockCache,
 			parallelismThreads: this.parallelismThreads,
 			readOnly: this.readOnly,
@@ -1473,6 +1510,7 @@ export class Store {
 		});
 
 		this.identityPath = this.db.identityPath;
+		this.#createColumnFamilies = undefined;
 
 		return false;
 	}

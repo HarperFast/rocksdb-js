@@ -135,7 +135,7 @@ is a blocking stderr write, so call them after releasing lifecycle locks. The pu
      the caller's request **only** to the target CF (`options.name`) — and only when it was
      _explicitly_ requested. A cold open of one CF must never restamp the others (that was the bug
      Kris caught: first-open order used to dictate every CF's algorithm). New CFs
-     (`createRocksDBColumnFamily`) get the request/default. Because the OPTIONS file is the _only_
+     (`createRocksDBColumnFamilies`) get the request/default. Because the OPTIONS file is the _only_
      authoritative source, a non-OK `LoadLatestOptions` for an **existing** DB (missing/corrupt
      OPTIONS) **fails the open** rather than falling back to defaults — falling back would reopen the
      non-target CFs with the base default and silently restamp them. Applying an explicit algorithm

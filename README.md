@@ -84,6 +84,22 @@ Creates a new database instance.
   - `compressionForAllColumnFamilies: boolean` When `true`, applies `compression` to every column
     family opened for the database rather than only the column family specified by `name`. Requires an explicit
     `compression`. Defaults to `false`. See [Compression](#compression).
+  - `createColumnFamilies: string[]` Further column families to create, if missing, together with
+    `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column family, on each create, so
+    creating many families one open at a time costs time that grows with the square of their count;
+    on an optimistic database (the default), families created together cost one OPTIONS write (on top of the one opening a
+    database makes). Each is created with this open's column
+    family options. Only a handle's first successful open uses the list, so reopening it does not
+    recreate a family dropped since, and views from [`db.use()`](#dbusename-options-rocksdatabase)
+    do not inherit it. A family whose dropped generation is still being reclaimed is left to its
+    own open, and a `pessimistic` database creates the families one at a time, each with its own OPTIONS write. An open that throws
+    may already have created some of them; they remain. If the failure left RocksDB's OPTIONS file, which records their
+    options, unsaved, the next writable open or close of the still-open database saves it first and throws if it cannot
+    (a read-only open of the same path, which does not share that database, reads the file as it is; a close
+    that throws leaves the database quarantined, as a failed flush does in [`db.close()`](#dbclose)); a failed first
+    open tries before closing the database, and its error says when their options are lost (they then reopen with the
+    open's base options). On a database that is already open, one RocksDB created without returning a usable handle opens
+    only after every handle to the database has closed, and the error names it when it can list the database's families.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family
@@ -234,7 +250,8 @@ database. A database instance can be reopened once it is closed. Closing the las
 memtables and waits for that flush, then cancels background compaction instead of waiting for it:
 a running compaction is abandoned and redone later, so close does not wait for the compaction
 backlog (the flush itself still waits out a write stall). A flush failure leaves the native database quarantined so `shutdown()`
-can retry without losing unflushed data; an explicit `destroy()` can instead delete it. A failure
+can retry without losing unflushed data; an explicit `destroy()` can instead delete it. So does a failure to save an OPTIONS
+file that a failed [`createColumnFamilies`](#new-rocksdatabasepath-options) create left unsaved. A failure
 from RocksDB's own final close is reported after native teardown completes; the optional
 `compactOnClose` pass still runs to completion before background work is cancelled, but it is
 best-effort and its errors do not fail the close, since a skipped compaction loses no data. All

@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 #include <thread>
 #include "rocksdb/compression_type.h"
 #include "rocksdb/statistics.h"
@@ -90,6 +91,7 @@ struct DBOptions final {
 	std::optional<uint8_t> infoLogLevel;
 	DBMode mode = DBMode::Optimistic;
 	std::string name;
+	std::vector<std::string> createColumnFamilies;
 	bool noBlockCache = false;
 	bool readOnly = false;
 	// Non-empty switches the open to `DB::OpenAsSecondary`; the value is the

@@ -461,6 +461,18 @@ export type NativeDatabaseOptions = {
 	maxWriteBufferSizeToMaintain?: number;
 	mode?: NativeDatabaseMode;
 	name?: string;
+	/**
+	 * Further column families this open creates, if missing, together with
+	 * `name`, so on an optimistic database the set costs one OPTIONS file write
+	 * (on top of the one opening a database makes) instead of one per family.
+	 * RocksDB rewrites that file, listing every family, on each create call, so
+	 * creating many families one open at a time costs time that grows with the
+	 * square of their count. Each is created with this open's column family
+	 * options. A family whose dropped generation is still being reclaimed is
+	 * left to its own open, and a pessimistic database creates them one at a
+	 * time, each with its own OPTIONS write.
+	 */
+	createColumnFamilies?: string[];
 	noBlockCache?: boolean;
 	parallelismThreads?: number;
 	readOnly?: boolean;
