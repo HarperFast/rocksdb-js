@@ -1,5 +1,11 @@
 import { submitResult, whoami } from '../api.ts';
-import { childMayBeRunning, refuseNewChildren, runChild, stopActiveChild } from '../child.ts';
+import {
+	childMayBeRunning,
+	childrenStopped,
+	refuseNewChildren,
+	runChild,
+	stopActiveChild,
+} from '../child.ts';
 import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
 import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
@@ -239,26 +245,15 @@ export async function runCommand(
 	// beside it and delete the install it still has loaded. A child that outlives the wait keeps the
 	// lock, which the next run then refuses with the path to delete.
 	const keptLockMessage = `A child process may still be running; keeping the run lock in ${paths.cacheDir} until you confirm it has exited.`;
-	let stopping = false;
-	const onSignal = (signal: NodeJS.Signals) => {
-		if (stopping) {
-			return;
-		}
-		stopping = true;
-		interrupted = true;
-		refuseNewChildren();
-		void stopActiveChild(CHILD_EXIT_WAIT_MS).then((stopped) => {
-			if (stopped && !childMayBeRunning()) {
-				for (const path of ownedPaths) {
-					removeQuietly(path);
-				}
-				releaseLock();
-			} else {
-				console.error(keptLockMessage);
+	const onSignal = signalHandler({
+		keptLockMessage,
+		release: () => {
+			for (const path of ownedPaths) {
+				removeQuietly(path);
 			}
-			process.exit(SIGNAL_EXIT_CODES[signal] ?? 1);
-		});
-	};
+			releaseLock();
+		},
+	});
 	// Children run in their own process group, so a closed terminal reaches only this process.
 	const signals = Object.keys(SIGNAL_EXIT_CODES).filter(
 		(signal) => process.platform !== 'win32' || signal !== 'SIGHUP'
@@ -278,6 +273,52 @@ export async function runCommand(
 			releaseLock();
 		}
 	}
+}
+
+interface SignalHandlerOptions {
+	keptLockMessage: string;
+	/** Removes what the run owns and releases its lock; called only once no child can be running. */
+	release: () => void;
+	stopChild?: (waitMs: number) => Promise<boolean>;
+	stopped?: () => boolean;
+	exit?: (code: number) => never;
+}
+
+/**
+ * The first signal stops the child and waits for it before releasing the run. A second one exits
+ * at once; the run is still released if the child is already gone, and otherwise keeps its lock.
+ */
+export function signalHandler({
+	keptLockMessage,
+	release,
+	stopChild = stopActiveChild,
+	stopped = childrenStopped,
+	exit = (code) => process.exit(code),
+}: SignalHandlerOptions): (signal: NodeJS.Signals) => void {
+	let stopping = false;
+	const finish = (signal: NodeJS.Signals, childGone: boolean): never => {
+		if (childGone) {
+			release();
+		} else {
+			console.error(keptLockMessage);
+		}
+		return exit(SIGNAL_EXIT_CODES[signal] ?? 1);
+	};
+	return (signal) => {
+		if (stopping) {
+			finish(signal, stopped());
+			return;
+		}
+		stopping = true;
+		interrupted = true;
+		refuseNewChildren();
+		console.error(
+			`Stopping the benchmark; send ${signal === 'SIGINT' ? 'Ctrl-C' : signal} again to exit without waiting.`
+		);
+		void stopChild(CHILD_EXIT_WAIT_MS).then((childStopped) =>
+			finish(signal, childStopped && !childMayBeRunning())
+		);
+	};
 }
 
 export function measurementMismatch(

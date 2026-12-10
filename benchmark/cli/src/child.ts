@@ -28,6 +28,11 @@ export function childMayBeRunning(): boolean {
 	return orphaned;
 }
 
+/** True when no child is running and none was left behind, so what a run owns may be released. */
+export function childrenStopped(): boolean {
+	return active === undefined && !orphaned;
+}
+
 function groupAlive(pid: number): boolean {
 	try {
 		process.kill(-pid, 0);
