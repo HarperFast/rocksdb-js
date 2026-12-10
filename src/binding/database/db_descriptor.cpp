@@ -897,6 +897,26 @@ void DBDescriptor::finishClose(bool destroying) {
 		}
 	}
 
+	// Closing would leave families a failed create committed with only the base
+	// options, so the save fails the close as a failed flush does, and a retry
+	// tries again. A destroy only tries: it must delete the database, but it can
+	// fail before the deletion and leave the files to reopen.
+	{
+		std::lock_guard<std::mutex> columnsLock(this->columnsMutex);
+		if (this->optionsFileStale) {
+			logPhase("saving the OPTIONS file");
+			rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(this->db);
+			if (saveStatus.ok()) {
+				this->optionsFileStale = false;
+			} else if (!destroying) {
+				throw rocksdb_js::DBException(
+					"Failed to save the OPTIONS file during close after a failed column family create: " +
+					saveStatus.ToString()
+				);
+			}
+		}
+	}
+
 	// Compaction is not needed for durability, so abort it rather than wait for
 	// the backlog: running compactions observe this per key and Close() drops
 	// queued ones. avoid_flush_during_shutdown (set at open) keeps this from
@@ -2026,36 +2046,76 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
 
-	// figure out if desired column family exists and if not create it
-	bool columnExists = false;
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
 		auto column = std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandles[n]);
 		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
 			column, cfDescriptors[n].name, db->GetOptions(column.get()).max_write_buffer_size_to_maintain
 		);
 		columns[cfDescriptors[n].name] = columnDescriptor;
-		if (cfDescriptors[n].name == options.name) {
-			columnExists = true;
-		}
 	}
-	if (!columnExists) {
+	const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(
+		name,
+		options.createColumnFamilies,
+		[&](const std::string& family) { return columns.find(family) == columns.end(); }
+	);
+	if (!names.empty()) {
 		// Same message as DBRegistry::OpenDB's already-open path — a read-only
 		// or secondary instance cannot create the missing family, and RocksDB's
 		// own NotSupported wording would bury which family was asked for.
 		if (options.readOnly) {
 			throw rocksdb_js::DBException(
-				"Column family \"" + options.name + "\" not found: cannot create column family in read-only mode"
+				"Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode"
 			);
 		}
 		auto cfo = cfOptions;
 		if (options.compression) {
 			applyCompression(cfo, *options.compression, options.compressionLevel);
 		}
-		auto column = rocksdb_js::createRocksDBColumnFamily(db, options.name, cfo);
-		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-			column, options.name, db->GetOptions(column.get()).max_write_buffer_size_to_maintain
-		);
-		columns[options.name] = columnDescriptor;
+		std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
+		rocksdb::Status createStatus;
+		std::exception_ptr createException;
+		try {
+			createStatus =
+				rocksdb_js::createRocksDBColumnFamilies(db, names, cfo, options.mode == DBMode::Optimistic, created);
+		} catch (...) {
+			// A throw after a family's MANIFEST edit leaves it out of OPTIONS too.
+			createException = std::current_exception();
+		}
+		if (createException || !createStatus.ok()) {
+			rocksdb::Status saveStatus;
+			try {
+				saveStatus = rocksdb_js::saveOptionsFile(db);
+			} catch (const std::exception& error) {
+				saveStatus = rocksdb::Status::Aborted(error.what());
+			} catch (...) {
+				saveStatus = rocksdb::Status::Aborted();
+			}
+			if (createException && saveStatus.ok()) {
+				std::rethrow_exception(createException);
+			}
+			std::string message = createStatus.ToString();
+			if (createException) {
+				try {
+					std::rethrow_exception(createException);
+				} catch (const std::exception& error) {
+					message = error.what();
+				} catch (...) {
+					message = "Failed to create the column families";
+				}
+			}
+			if (!saveStatus.ok()) {
+				message += "; the OPTIONS file could not be saved (" + saveStatus.ToString() +
+					"), so column families this open created that the last saved OPTIONS file does not list reopen with the " +
+					"database's base options";
+			}
+			throw rocksdb_js::DBException(message);
+		}
+		for (const std::shared_ptr<rocksdb::ColumnFamilyHandle>& column : created) {
+			auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
+				column, column->GetName(), db->GetOptions(column.get()).max_write_buffer_size_to_maintain
+			);
+			columns[column->GetName()] = columnDescriptor;
+		}
 	}
 
 	warnIfHistoryExceedsWriteBufferBudget(

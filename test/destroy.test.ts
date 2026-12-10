@@ -40,6 +40,11 @@ const compactCancelAsyncFixture = join(__dirname, 'fixtures', 'fork-compact-canc
 const compactCancelCloseFixture = join(__dirname, 'fixtures', 'fork-compact-cancel-close.mts');
 const compactCancelDestroyFixture = join(__dirname, 'fixtures', 'fork-compact-cancel-destroy.mts');
 const quarantinedExitFixture = join(__dirname, 'fixtures', 'fork-quarantined-exit.mts');
+const optionsSaveCloseFailureFixture = join(
+	__dirname,
+	'fixtures',
+	'fork-options-save-close-failure.mts'
+);
 const nodeExecutable =
 	process.env.NODE_BINARY ??
 	(process.versions.bun || process.versions.deno
@@ -483,6 +488,15 @@ describe('Destroy', () => {
 			ROCKSDB_JS_CLOSE_FLUSH_FAILURE: '1',
 		});
 	}, 15_000);
+
+	// Root ignores the read-only mode the fixture sets on the database directory.
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'quarantines a close that cannot save the OPTIONS file a failed create left unsaved',
+		async () => {
+			await runDestroyFixture(optionsSaveCloseFailureFixture, generateDBPath());
+		},
+		15_000
+	);
 
 	it('waits for an in-progress shutdown retry before reopening', async () => {
 		await runDestroyFixture(shutdownRetryFixture, generateDBPath(), {

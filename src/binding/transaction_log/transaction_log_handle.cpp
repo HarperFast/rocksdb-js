@@ -136,6 +136,16 @@ std::weak_ptr<LogPosition> TransactionLogHandle::getLastCommittedPosition() {
 	return std::weak_ptr<LogPosition>(); // nullptr
 }
 
+bool TransactionLogHandle::getLastCommitted(LastCommitted& out) {
+	auto store = this->store.lock();
+	if (!store || store->isClosing.load(std::memory_order_relaxed)) {
+		return false;
+	}
+	out = store->getLastCommitted();
+	// a close during the cold seed
+	return !store->isClosing.load(std::memory_order_relaxed);
+}
+
 bool TransactionLogHandle::collectStats(TransactionLogStoreStats& out) {
 	auto store = this->store.lock();
 	if (!store) {

@@ -11,6 +11,7 @@
 - [Transaction-log aborted batches](src/binding/transaction_log/DESIGN.md#aborted-batches) — readers skip a batch whose first entry carries the abort flag (0x02).
 - [Transaction-log positioned starts](src/binding/transaction_log/DESIGN.md#positioned-starts) — a start position is trusted to be one this log issued; only O(1) checks remain, and a purged or not-yet-written start segment is classified by the watermark.
 - [Transaction-log abort markers](src/binding/transaction_log/DESIGN.md#abort-markers) — a logged transaction that ends without committing gets its batch marked, synced, before its position is released; failures fail closed.
+- [Transaction-log last committed transaction](src/binding/transaction_log/DESIGN.md#last-committed-transaction) — each pending watermark key carries the last readable batch released behind it, published when the head passes.
 - [Write-intent refusal](src/binding/transaction/DESIGN.md#write-intent-refusal) — with abort markers and `transactionLogWriteIntents` on, an attempt behind an older write intent is refused before it logs.
 - [Conflict check before the log write](src/binding/transaction/DESIGN.md#conflict-check-before-the-log-write) — with abort markers on, RocksDB's own conflict check refuses a stale optimistic attempt before it logs.
 - [Verification table](src/binding/core/DESIGN.md): slots store versions encoded with a per-key tag; only an opted-in handle publishes from a read, and its open creates the table before it can write; a park cancels its lock wake registration when it ends.

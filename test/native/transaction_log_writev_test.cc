@@ -416,6 +416,123 @@ TEST_F(AppendBoundary, CurrentMappingExtentAdvancesOnlyAfterSuccessfulAppend) {
 	EXPECT_EQ(map->readableExtent.load(), file.size.load());
 }
 
+TEST_F(AppendBoundary, AnAppendThatLandsNothingGivesUpItsWatermarkKey) {
+	auto storePath = uniqueLogPath("failed-append-key");
+	std::filesystem::remove(storePath);
+	std::filesystem::create_directories(storePath);
+	{
+		rocksdb_js::TransactionLogStore store(
+			"failed-append-key", storePath, 0, std::chrono::milliseconds(0), 0
+		);
+		rocksdb_js::LogPosition firstPosition;
+		rocksdb_js::LogPosition firstStart;
+		auto first = makeBatch(1001.0, { "first-entry" });
+		store.writeBatch(first, firstPosition, &firstStart);
+		store.commitFinished(firstPosition, []() -> rocksdb::SequenceNumber { return 1; });
+
+		g_writev_budget_bytes = 0;
+		rocksdb_js::LogPosition failedPosition;
+		auto failed = makeBatch(1002.0, { "failed-entry" });
+		EXPECT_THROW(store.writeBatch(failed, failedPosition), rocksdb_js::DBException);
+		g_writev_budget_bytes = kUnlimitedWritevBudget;
+		EXPECT_EQ(store.currentSequenceNumber.load(std::memory_order_relaxed), 1u);
+		EXPECT_EQ(failedPosition.logSequenceNumber, 0u);
+		EXPECT_EQ(failedPosition.positionInLogFile, 0u);
+
+		rocksdb_js::LogPosition nextPosition;
+		auto next = makeBatch(1003.0, { "next-entry" });
+		store.writeBatch(next, nextPosition);
+
+		rocksdb_js::TransactionLogStoreStats stats;
+		store.collectStats(stats);
+		EXPECT_EQ(stats.lastCommittedPosition.logSequenceNumber, nextPosition.logSequenceNumber);
+		EXPECT_EQ(stats.lastCommittedPosition.positionInLogFile, nextPosition.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.start.positionInLogFile, firstStart.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.timestamp, 1001.0);
+
+		store.commitFinished(nextPosition, []() -> rocksdb::SequenceNumber { return 2; });
+		store.close();
+	}
+	std::filesystem::remove_all(storePath);
+}
+
+TEST_F(AppendBoundary, AnAppendThatLandsNothingLeavesTheHeadBelowAKeptUnclosedPrefix) {
+	auto storePath = uniqueLogPath("failed-append-prefix");
+	std::filesystem::remove(storePath);
+	std::filesystem::create_directories(storePath);
+	{
+		rocksdb_js::TransactionLogStore store(
+			"failed-append-prefix", storePath, 0, std::chrono::milliseconds(0), 0
+		);
+		rocksdb_js::LogPosition position;
+		auto batch = makeBatch(1001.0, { "unclosed-entry" });
+		store.writeBatch(batch, position);
+		store.commitFinished(position, []() -> rocksdb::SequenceNumber { return 1; });
+		store.close();
+	}
+	{
+		// Without the flag the entry is an unclosed prefix recovery cannot prove, so it is kept.
+		std::fstream file(storePath / "1.txnlog", std::ios::binary | std::ios::in | std::ios::out);
+		file.seekp(TRANSACTION_LOG_FILE_HEADER_SIZE + 12);
+		file.put(0);
+	}
+	{
+		auto store = rocksdb_js::TransactionLogStore::load(storePath, 0, std::chrono::milliseconds(0), 0);
+		rocksdb_js::TransactionLogStoreStats before;
+		store->collectStats(before);
+		ASSERT_TRUE(before.hasLastCommittedPosition);
+		ASSERT_LT(before.lastCommittedPosition, before.nextLogPosition);
+
+		g_writev_budget_bytes = 0;
+		rocksdb_js::LogPosition failedPosition;
+		auto failed = makeBatch(1002.0, { "failed-entry" });
+		EXPECT_THROW(store->writeBatch(failed, failedPosition), rocksdb_js::DBException);
+		g_writev_budget_bytes = kUnlimitedWritevBudget;
+
+		rocksdb_js::TransactionLogStoreStats after;
+		store->collectStats(after);
+		EXPECT_EQ(after.lastCommittedPosition.logSequenceNumber, before.lastCommittedPosition.logSequenceNumber);
+		EXPECT_EQ(after.lastCommittedPosition.positionInLogFile, before.lastCommittedPosition.positionInLogFile);
+		store->close();
+	}
+	std::filesystem::remove_all(storePath);
+}
+
+TEST_F(AppendBoundary, AFailedPartialAppendMovesAnIdleHeadToTheNewSegment) {
+	auto storePath = uniqueLogPath("failed-append-rotated-head");
+	std::filesystem::remove(storePath);
+	std::filesystem::create_directories(storePath);
+	{
+		rocksdb_js::TransactionLogStore store(
+			"failed-append-rotated-head", storePath, 0, std::chrono::milliseconds(0), 0
+		);
+		rocksdb_js::LogPosition firstPosition;
+		rocksdb_js::LogPosition firstStart;
+		auto first = makeBatch(1001.0, { "first-entry" });
+		store.writeBatch(first, firstPosition, &firstStart);
+		store.commitFinished(firstPosition, []() -> rocksdb::SequenceNumber { return 1; });
+
+		g_writev_budget_bytes = 6;
+		rocksdb_js::LogPosition interruptedPosition;
+		auto interrupted = makeBatch(1002.0, { "interrupted-entry" });
+		EXPECT_THROW(store.writeBatch(interrupted, interruptedPosition), rocksdb_js::DBException);
+		g_writev_budget_bytes = kUnlimitedWritevBudget;
+		ASSERT_EQ(store.currentSequenceNumber.load(std::memory_order_relaxed), 2u);
+		EXPECT_EQ(interruptedPosition.logSequenceNumber, 0u);
+
+		rocksdb_js::TransactionLogStoreStats stats;
+		store.collectStats(stats);
+		ASSERT_TRUE(stats.hasLastCommittedPosition);
+		EXPECT_EQ(stats.lastCommittedPosition.logSequenceNumber, stats.nextLogPosition.logSequenceNumber);
+		EXPECT_EQ(stats.lastCommittedPosition.positionInLogFile, stats.nextLogPosition.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.start.logSequenceNumber, firstStart.logSequenceNumber);
+		EXPECT_EQ(stats.lastCommittedTransaction.start.positionInLogFile, firstStart.positionInLogFile);
+		EXPECT_EQ(stats.lastCommittedTransaction.timestamp, 1001.0);
+		store.close();
+	}
+	std::filesystem::remove_all(storePath);
+}
+
 TEST_F(AppendBoundary, FailedPartialAppendImmediatelyRotatesTheStore) {
 	auto storePath = uniqueLogPath("store-rotation");
 	std::filesystem::remove(storePath);

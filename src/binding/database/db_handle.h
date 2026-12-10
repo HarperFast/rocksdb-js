@@ -135,6 +135,12 @@ struct DBHandle final : Closable, AsyncWorkHandle, public std::enable_shared_fro
 	std::atomic<uint32_t>* getOperationCounter() override { return &this->operationsInFlight; }
 
 	/**
+	 * Set while `open()` reads its options, on the owning thread: an option getter
+	 * that opened this handle too could attach it to a different path.
+	 */
+	bool opening = false;
+
+	/**
 	 * Only the owning thread changes the count, and a thread that has exited
 	 * left it at zero, so a reused thread id cannot match a stale count.
 	 */

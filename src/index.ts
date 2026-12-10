@@ -40,6 +40,7 @@ export {
 	type TransactionEntry,
 	type TransactionLogIterator,
 	type TransactionLogPosition,
+	type TransactionLogLastCommitted,
 	type TransactionLogPurgeWatermark,
 	type TransactionLogStats,
 	type WriteBufferManagerFlushPolicy,

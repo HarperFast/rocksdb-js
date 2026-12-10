@@ -49,7 +49,7 @@ void commit(rocksdb_js::TransactionLogStore& store, rocksdb_js::LogPosition posi
 size_t realUncommittedCount(rocksdb_js::TransactionLogStore& store) {
 	std::lock_guard<std::mutex> lock(store.dataSetsMutex);
 	size_t count = 0;
-	for (const auto& pos : store.uncommittedTransactionPositions) {
+	for (const auto& [pos, batch, lastReleased] : store.uncommittedTransactionPositions) {
 		if (pos.logSequenceNumber != store.nextLogPosition.logSequenceNumber ||
 			pos.positionInLogFile != store.nextLogPosition.positionInLogFile) {
 			++count;
