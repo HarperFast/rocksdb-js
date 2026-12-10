@@ -648,6 +648,40 @@ static napi_value buildPositionObject(napi_env env, const LogPosition& position)
 }
 
 /**
+ * Returns `{ endPosition, transaction }`: the committed head and the last transaction a query
+ * returns before it. See TransactionLogStore::getLastCommitted() for the locks it takes.
+ */
+napi_value TransactionLog::GetLastCommitted(napi_env env, napi_callback_info info) {
+	NAPI_METHOD();
+	UNWRAP_TRANSACTION_LOG_HANDLE("GetLastCommitted");
+
+	LastCommitted committed;
+	try {
+		if (!(*txnLogHandle)->getLastCommitted(committed)) {
+			NAPI_RETURN_UNDEFINED();
+		}
+	} catch (const std::exception& e) {
+		// seeding the head reads txn.state
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	}
+
+	napi_value result;
+	NAPI_STATUS_THROWS(::napi_create_object(env, &result));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "endPosition", buildPositionObject(env, committed.end)));
+	napi_value transaction;
+	if (committed.transaction) {
+		NAPI_STATUS_THROWS(::napi_create_object(env, &transaction));
+		NAPI_STATUS_THROWS(::napi_set_named_property(env, transaction, "startPosition", buildPositionObject(env, committed.transaction.start)));
+		SET_STAT(transaction, "timestamp", committed.transaction.timestamp);
+	} else {
+		NAPI_STATUS_THROWS(::napi_get_undefined(env, &transaction));
+	}
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "transaction", transaction));
+	return result;
+}
+
+/**
  * Returns a detailed statistics snapshot for this transaction log store,
  * including memory (memory-map + overlay) usage, file/transaction gauges,
  * purge/retention gauges, and lifetime counters.
@@ -698,6 +732,11 @@ napi_value TransactionLog::GetStats(napi_env env, napi_callback_info info) {
 		napi_value nullValue;
 		NAPI_STATUS_THROWS(::napi_get_null(env, &nullValue));
 		NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastCommittedPosition", nullValue));
+	}
+	if (s.lastCommittedTransaction) {
+		napi_value transaction = buildPositionObject(env, s.lastCommittedTransaction.start);
+		SET_STAT(transaction, "timestamp", s.lastCommittedTransaction.timestamp);
+		NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "lastCommittedTransaction", transaction));
 	}
 
 	// purge / retention gauges
@@ -806,6 +845,7 @@ void TransactionLog::Init(napi_env env, napi_value exports) {
 		{ "getLogFileSize", nullptr, GetLogFileSize, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "path", nullptr, nullptr, GetPath, nullptr, nullptr, napi_default, nullptr },
 		{ "name", nullptr, nullptr, GetName, nullptr, nullptr, napi_default, nullptr },
+		{ "getLastCommitted", nullptr, GetLastCommitted, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "getStats", nullptr, GetStats, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "getPurgeWatermark", nullptr, GetPurgeWatermark, nullptr, nullptr, nullptr, napi_default, nullptr },
 		{ "setPurgeBaseline", nullptr, SetPurgeBaseline, nullptr, nullptr, nullptr, napi_default, nullptr },

@@ -16,6 +16,7 @@ struct TransactionLog final {
 	static napi_value FindExactStart(napi_env env, napi_callback_info info);
 	static napi_value SegmentRemovals(napi_env env, napi_callback_info info);
 	static napi_value GetLastCommittedPosition(napi_env env, napi_callback_info info);
+	static napi_value GetLastCommitted(napi_env env, napi_callback_info info);
 	static napi_value GetLastFlushed(napi_env env, napi_callback_info info);
 	static napi_value GetLogFileSize(napi_env env, napi_callback_info info);
 	static napi_value NextLogId(napi_env env, napi_callback_info info);
