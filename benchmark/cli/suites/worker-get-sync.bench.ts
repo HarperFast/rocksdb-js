@@ -5,7 +5,7 @@ import {
 	workerBenchmark as benchmark,
 } from '../src/harness/index.ts';
 
-describe('Worker', () => {
+describe('getSync()', () => {
 	const SMALL_DATASET = 100;
 
 	function setup(ctx: BenchmarkContext) {

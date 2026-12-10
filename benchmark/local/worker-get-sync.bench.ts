@@ -1,7 +1,7 @@
 import { type BenchmarkContext, describe, generateRandomKeys } from '../cli/src/harness/index.ts';
 import { lmdbWorkerBenchmark as benchmark } from './lmdb.ts';
 
-describe('Worker', () => {
+describe('getSync()', () => {
 	const SMALL_DATASET = 100;
 
 	function setup(ctx: BenchmarkContext) {

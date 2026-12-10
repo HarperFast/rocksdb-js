@@ -61,25 +61,6 @@ describe('transaction sync', () => {
 			});
 		});
 
-		describe('concurrent non-conflicting operations (100 records)', () => {
-			function setup(ctx) {
-				ctx.data = smallDataset();
-			}
-
-			benchmark({
-				setup,
-				async bench({ db, data }) {
-					await Promise.all(
-						data.map(async (item, i) => {
-							db.transactionSync(() => {
-								db.putSync(`${item.key}-${i}`, item.value);
-							});
-						})
-					);
-				},
-			});
-		});
-
 		describe('rollback operations (100 records)', () => {
 			function setup(ctx) {
 				ctx.data = smallDataset();
