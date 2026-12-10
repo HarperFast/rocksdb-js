@@ -91,6 +91,19 @@ describe('Linux power supplies', () => {
 			],
 			true,
 		],
+		[
+			'discharging peripheral battery on mains',
+			[
+				{ type: 'Mains', online: '1' },
+				{ type: 'Battery', status: 'Discharging', scope: 'Device' },
+			],
+			true,
+		],
+		[
+			'discharging system-scoped battery',
+			[{ type: 'Battery', status: 'Discharging', scope: 'System' }],
+			false,
+		],
 		['offline mains', [{ type: 'Mains', online: '0' }], false],
 		['unknown battery status', [{ type: 'Battery', status: 'Unknown' }], null],
 		['unreadable battery status', [{ type: 'Battery' }], null],

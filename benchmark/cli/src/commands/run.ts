@@ -26,6 +26,7 @@ import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
 import { type MeasurementVersions, measurementVersions } from '../versions.ts';
 import { pendingVersions } from './status.ts';
+import { spawnSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -225,6 +226,18 @@ export function storageRefusal(storage: Machine['storage'], dataDir: string): st
 	}
 }
 
+/** Checked once up front; otherwise a missing runtime surfaces only after each release installs. */
+export function runtimeRefusal(
+	runtime: RunOptions['runtime'],
+	env: NodeJS.ProcessEnv = runnerEnv().env
+): string | undefined {
+	const [command] = runtimeCommand(runtime, '');
+	const result = spawnSync(command, ['--version'], { env, stdio: 'ignore', timeout: 10_000 });
+	if (result.error || result.status !== 0) {
+		return `Cannot run ${runtime} (${command} --version failed${result.error ? `: ${result.error.message}` : ''}); install it or choose another --runtime.`;
+	}
+}
+
 export async function runCommand(
 	options: RunOptions,
 	manifest: Manifest,
@@ -395,6 +408,11 @@ async function benchmarkReleases(
 	const storageError = storageRefusal(machine.storage, paths.dataDir);
 	if (storageError) {
 		console.error(storageError);
+		return 1;
+	}
+	const runtimeError = runtimeRefusal(options.runtime);
+	if (runtimeError) {
+		console.error(runtimeError);
 		return 1;
 	}
 	const dropped = runnerEnv().dropped;

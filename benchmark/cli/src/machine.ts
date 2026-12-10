@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import {
 	closeSync,
+	existsSync,
 	linkSync,
 	openSync,
 	readSync,
@@ -125,6 +126,10 @@ export function detectLinuxPower(supplies: string): Machine['power'] {
 	for (const name of names) {
 		try {
 			const read = (file: string) => readFileSync(join(supplies, name, file), 'utf8').trim();
+			// A wireless mouse or keyboard battery; a supply without a scope file is the system's.
+			if (existsSync(join(supplies, name, 'scope')) && read('scope') === 'Device') {
+				continue;
+			}
 			const type = read('type');
 			if (type === 'Battery') {
 				discharging ||= read('status') === 'Discharging';

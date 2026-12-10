@@ -4,6 +4,7 @@ import {
 	platformRefusal,
 	storageRefusal,
 	powerRefusal,
+	runtimeRefusal,
 	selectVersions,
 } from '../src/commands/run.ts';
 import type { Packument } from '../src/install.ts';
@@ -66,6 +67,18 @@ describe('platformRefusal', () => {
 		expect(platformRefusal('win32')).toMatch(/Windows is not supported/);
 		expect(platformRefusal('darwin')).toBeUndefined();
 		expect(platformRefusal('linux')).toBeUndefined();
+	});
+});
+
+describe('runtimeRefusal', () => {
+	it('refuses a runtime that cannot be started', () => {
+		const empty = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-path-'));
+		try {
+			expect(runtimeRefusal('bun', { PATH: empty })).toMatch(/Cannot run bun/);
+		} finally {
+			rmSync(empty, { recursive: true, force: true });
+		}
+		expect(runtimeRefusal('node', process.env)).toBeUndefined();
 	});
 });
 
