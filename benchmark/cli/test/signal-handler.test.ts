@@ -62,6 +62,14 @@ describe('signalHandler', () => {
 		expect(error).toHaveBeenCalledWith('kept');
 	});
 
+	it('exits on a quick deliberate second press', () => {
+		const { onSignal, exit, clock } = setup({ stoppedNow: false });
+		onSignal('SIGINT');
+		clock.now = 150;
+		onSignal('SIGINT');
+		expect(exit).toHaveBeenCalledWith(130);
+	});
+
 	it('releases the run on a second signal once the child is already gone', () => {
 		const { onSignal, release, exit, clock } = setup({ stoppedNow: true });
 		onSignal('SIGTERM');

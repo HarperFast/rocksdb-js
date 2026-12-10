@@ -74,11 +74,26 @@ describe('runtimeRefusal', () => {
 	it('refuses a runtime that cannot be started', () => {
 		const empty = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-path-'));
 		try {
-			expect(runtimeRefusal('bun', { PATH: empty })).toMatch(/Cannot run bun/);
+			expect(runtimeRefusal('bun', { PATH: empty })).toEqual({
+				message: expect.stringMatching(/Cannot run bun/),
+			});
 		} finally {
 			rmSync(empty, { recursive: true, force: true });
 		}
 		expect(runtimeRefusal('node', process.env)).toBeUndefined();
+	});
+
+	it('reports a probe stopped by Ctrl-C as an interrupt, not a missing runtime', () => {
+		const bin = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-path-'));
+		try {
+			writeFileSync(join(bin, 'bun'), '#!/bin/sh\nkill -INT $$\n', { mode: 0o755 });
+			expect(runtimeRefusal('bun', { PATH: bin })).toEqual({
+				message: 'Interrupted',
+				signal: 'SIGINT',
+			});
+		} finally {
+			rmSync(bin, { recursive: true, force: true });
+		}
 	});
 });
 

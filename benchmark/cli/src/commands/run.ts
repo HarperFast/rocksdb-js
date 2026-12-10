@@ -38,9 +38,10 @@ const POWER_SAMPLE_MS = 60_000;
 const CHILD_EXIT_WAIT_MS = 10_000;
 /**
  * A terminal's Ctrl-C or hangup reaches this process and, through `rocksdb-js bench`, a forwarded
- * copy of the same signal; repeats this soon after the first are that one delivery.
+ * copy of the same signal; repeats this soon after the first are that one delivery. Short enough
+ * that a deliberate second press is never mistaken for the copy.
  */
-const REPEAT_SIGNAL_MS = 500;
+const REPEAT_SIGNAL_MS = 50;
 /** Set by a signal; the release loop stops at the next step rather than starting more work. */
 let interrupted = false;
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
@@ -226,15 +227,27 @@ export function storageRefusal(storage: Machine['storage'], dataDir: string): st
 	}
 }
 
+interface RuntimeRefusal {
+	message: string;
+	/** Set when Ctrl-C or a hangup stopped the probe: the run was interrupted, not refused. */
+	signal?: NodeJS.Signals;
+}
+
 /** Checked once up front; otherwise a missing runtime surfaces only after each release installs. */
 export function runtimeRefusal(
 	runtime: RunOptions['runtime'],
 	env: NodeJS.ProcessEnv = runnerEnv().env
-): string | undefined {
+): RuntimeRefusal | undefined {
 	const [command] = runtimeCommand(runtime, '');
 	const result = spawnSync(command, ['--version'], { env, stdio: 'ignore', timeout: 10_000 });
+	// The probe shares this process's group; a timeout also ends in a signal, but sets `error`.
+	if (!result.error && result.signal && result.signal in SIGNAL_EXIT_CODES) {
+		return { message: 'Interrupted', signal: result.signal };
+	}
 	if (result.error || result.status !== 0) {
-		return `Cannot run ${runtime} (${command} --version failed${result.error ? `: ${result.error.message}` : ''}); install it or choose another --runtime.`;
+		return {
+			message: `Cannot run ${runtime} (${command} --version failed${result.error ? `: ${result.error.message}` : ''}); install it or choose another --runtime.`,
+		};
 	}
 }
 
@@ -412,8 +425,8 @@ async function benchmarkReleases(
 	}
 	const runtimeError = runtimeRefusal(options.runtime);
 	if (runtimeError) {
-		console.error(runtimeError);
-		return 1;
+		console.error(runtimeError.message);
+		return runtimeError.signal ? SIGNAL_EXIT_CODES[runtimeError.signal]! : 1;
 	}
 	const dropped = runnerEnv().dropped;
 	if (dropped.length > 0) {
