@@ -7,6 +7,8 @@ import {
 } from '../src/harness/index.ts';
 
 const SMALL_DATASET = 100;
+// A fixed time, so the stored records are the same on every run.
+const RECORD_TIME = 1_700_000_000_000;
 
 describe('Key encoding', () => {
 	describe('ordered-binary keys - strings (100 records)', () => {
@@ -152,7 +154,7 @@ describe('Value encoding', () => {
 					id: i,
 					name: `Object ${i}`,
 					data: randomString(50),
-					timestamp: Date.now(),
+					timestamp: RECORD_TIME,
 					nested: { prop1: `value-${i}`, prop2: i * 2, array: [i, i + 1, i + 2] },
 				},
 			}));
@@ -179,7 +181,7 @@ describe('Value encoding', () => {
 					id: i,
 					content: randomString(10_000),
 					metadata: {
-						created: new Date(),
+						created: new Date(RECORD_TIME),
 						tags: Array.from({ length: 100 }, (_, j) => `tag-${j}`),
 						properties: Object.fromEntries(
 							Array.from({ length: 50 }, (_, k) => [`prop${k}`, `value${k}`])

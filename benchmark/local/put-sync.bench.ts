@@ -74,7 +74,7 @@ describe('putSync()', () => {
 		});
 	});
 
-	describe('sequential keys - insert (100 records)', () => {
+	describe('sequential keys - update (100 records)', () => {
 		benchmark({
 			setup(ctx) {
 				ctx.data = generateSequentialKeys(SMALL_DATASET);
@@ -124,7 +124,7 @@ describe('putSync()', () => {
 		});
 	});
 
-	describe('get 10MB value (100 records)', () => {
+	describe('put 10MB value (100 records)', () => {
 		const value = randomString(10 * 1024 * 1024);
 
 		function setup(ctx) {

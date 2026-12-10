@@ -35,6 +35,11 @@ import semver from 'semver';
 
 const POWER_SAMPLE_MS = 60_000;
 const CHILD_EXIT_WAIT_MS = 10_000;
+/**
+ * A terminal's Ctrl-C or hangup reaches this process and, through `rocksdb-js bench`, a forwarded
+ * copy of the same signal; repeats this soon after the first are that one delivery.
+ */
+const REPEAT_SIGNAL_MS = 500;
 /** Set by a signal; the release loop stops at the next step rather than starting more work. */
 let interrupted = false;
 const SIGNAL_EXIT_CODES: Partial<Record<NodeJS.Signals, number>> = {
@@ -282,11 +287,13 @@ interface SignalHandlerOptions {
 	stopChild?: (waitMs: number) => Promise<boolean>;
 	stopped?: () => boolean;
 	exit?: (code: number) => never;
+	now?: () => number;
 }
 
 /**
- * The first signal stops the child and waits for it before releasing the run. A second one exits
- * at once; the run is still released if the child is already gone, and otherwise keeps its lock.
+ * The first signal stops the child and waits for it before releasing the run. A later one, past
+ * `REPEAT_SIGNAL_MS`, exits at once; the run is still released if the child is already gone, and
+ * otherwise keeps its lock.
  */
 export function signalHandler({
 	keptLockMessage,
@@ -294,8 +301,9 @@ export function signalHandler({
 	stopChild = stopActiveChild,
 	stopped = childrenStopped,
 	exit = (code) => process.exit(code),
+	now = () => performance.now(),
 }: SignalHandlerOptions): (signal: NodeJS.Signals) => void {
-	let stopping = false;
+	let stoppingAt: number | undefined;
 	const finish = (signal: NodeJS.Signals, childGone: boolean): never => {
 		if (childGone) {
 			release();
@@ -305,11 +313,13 @@ export function signalHandler({
 		return exit(SIGNAL_EXIT_CODES[signal] ?? 1);
 	};
 	return (signal) => {
-		if (stopping) {
-			finish(signal, stopped());
+		if (stoppingAt !== undefined) {
+			if (now() - stoppingAt >= REPEAT_SIGNAL_MS) {
+				finish(signal, stopped());
+			}
 			return;
 		}
-		stopping = true;
+		stoppingAt = now();
 		interrupted = true;
 		refuseNewChildren();
 		console.error(

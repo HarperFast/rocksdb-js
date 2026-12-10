@@ -6,14 +6,16 @@ function setup({ childStopped = true, stoppedNow = false } = {}) {
 	const stopChild = vi.fn(() => new Promise<boolean>((resolve) => (resolveStop = resolve)));
 	const release = vi.fn();
 	const exit = vi.fn();
+	const clock = { now: 0 };
 	const onSignal = signalHandler({
 		keptLockMessage: 'kept',
 		release,
 		stopChild,
 		stopped: () => stoppedNow,
 		exit: exit as unknown as (code: number) => never,
+		now: () => clock.now,
 	});
-	return { onSignal, stopChild, release, exit, finishStop: () => resolveStop(childStopped) };
+	return { onSignal, stopChild, release, exit, clock, finishStop: () => resolveStop(childStopped) };
 }
 
 // Its own file: the handler refuses new children for the rest of the process.
@@ -39,9 +41,20 @@ describe('signalHandler', () => {
 		expect(error).toHaveBeenCalledWith('kept');
 	});
 
-	it('exits at once on a second signal, keeping the lock while the child may run', () => {
-		const { onSignal, stopChild, release, exit } = setup({ stoppedNow: false });
+	it('counts a copy forwarded with the first signal as the same signal', () => {
+		const { onSignal, stopChild, release, exit, clock } = setup({ stoppedNow: false });
 		onSignal('SIGINT');
+		clock.now = 5;
+		onSignal('SIGINT');
+		expect(stopChild).toHaveBeenCalledOnce();
+		expect(exit).not.toHaveBeenCalled();
+		expect(release).not.toHaveBeenCalled();
+	});
+
+	it('exits at once on a second signal, keeping the lock while the child may run', () => {
+		const { onSignal, stopChild, release, exit, clock } = setup({ stoppedNow: false });
+		onSignal('SIGINT');
+		clock.now = 1_000;
 		onSignal('SIGINT');
 		expect(stopChild).toHaveBeenCalledOnce();
 		expect(exit).toHaveBeenCalledWith(130);
@@ -50,8 +63,9 @@ describe('signalHandler', () => {
 	});
 
 	it('releases the run on a second signal once the child is already gone', () => {
-		const { onSignal, release, exit } = setup({ stoppedNow: true });
+		const { onSignal, release, exit, clock } = setup({ stoppedNow: true });
 		onSignal('SIGTERM');
+		clock.now = 1_000;
 		onSignal('SIGTERM');
 		expect(exit).toHaveBeenCalledWith(143);
 		expect(release).toHaveBeenCalledOnce();

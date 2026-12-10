@@ -1328,8 +1328,9 @@ function shellQuote(arg) {
 function forward(command, args) {
 	return new Promise((resolvePromise) => {
 		const child = spawn(command, args, { stdio: 'inherit' });
-		// A terminal's Ctrl-C reaches the child directly, and it ignores a repeat; a signal sent to
-		// this process alone is passed on, and this process waits for the child's cleanup either way.
+		// A terminal's Ctrl-C reaches the child directly, and the benchmark CLI counts this forwarded
+		// copy, arriving just after, as the same signal. A signal sent to this process alone is passed
+		// on, and this process waits for the child's cleanup either way.
 		const onSignal = (signal) => child.kill(signal);
 		for (const signal of BENCH_SIGNALS) process.on(signal, onSignal);
 		const settle = (result) => {
