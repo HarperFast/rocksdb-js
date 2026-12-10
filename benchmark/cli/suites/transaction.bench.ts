@@ -41,8 +41,12 @@ describe('transaction', () => {
 		});
 
 		describe('read-write operations (100 records)', () => {
+			// Seeded, and written back at the same size, so every iteration reads and writes the same records.
 			function setup(ctx) {
 				ctx.data = smallDataset();
+				for (const item of ctx.data) {
+					ctx.db.putSync(item.key, item.value);
+				}
 			}
 
 			benchmark({
@@ -51,8 +55,8 @@ describe('transaction', () => {
 					for (let i = 0; i < SMALL_DATASET; i++) {
 						const key = data[i].key;
 						await db.transaction(async (txn) => {
-							const existing = await txn.get(key);
-							await txn.put(key, `modified-${existing}`);
+							await txn.get(key);
+							await txn.put(key, data[i].value);
 						});
 					}
 				},
