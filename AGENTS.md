@@ -53,7 +53,12 @@ git and still fails `fmt:check` on the merge ref**, because both sides claim the
 onto `main` and renumber before pushing rather than reading the red check as unrelated;
 `git merge-tree --write-tree origin/main HEAD` builds the tree CI actually formats, so you can check
 it without pushing. (oxfmt leaves lazy `1.` numbering alone, but the invariants are cited by number
-in prose, so they are numbered explicitly on purpose.)
+in prose, so they are numbered explicitly on purpose.) Markdown prose
+is reflowed to 100 columns (`proseWrap: "always"`, scoped to `*.md` because the option also rewraps
+YAML), so a line break inside a paragraph carries no meaning; use a list, a new paragraph, or a
+trailing `\` for one that must survive. oxfmt skips gitignored paths, so a tracked file under an
+ignored directory needs a `!` exception in `.gitignore` (as `benchmark/data/README.md` has) or it is
+never checked.
 
 ### Development Workflow
 
@@ -744,8 +749,8 @@ larger cleanup; legacy mode stays as the documented operational escape hatch.
    cross-writer protection is forfeited only where it was unattainable. Native opens the handle with
    `O_CLOEXEC` (POSIX) / non-inheritable (Windows) so a spawned child can't inherit it and hold the lock
    past release. On Windows the locked byte sits far past EOF because Windows range locks are mandatory and
-   would otherwise block a contender from reading the file. The file is **never unlinked** — unlink-on-
-   release races a concurrent acquirer holding a handle to the removed inode (two "winners" on different
+   would otherwise block a contender from reading the file. The file is **never unlinked** — unlink-on-release
+    races a concurrent acquirer holding a handle to the removed inode (two "winners" on different
    inodes); an unlocked, empty `.backup.lock` is the steady state. Contention **rejects**; it does not queue, so a caller issuing
    overlapping backups to one directory must handle the "locked" error (e.g. retry).
    `backups.restore` holds the same lock in **shared** mode (`tryFileLock(file, true)` → `flock`
