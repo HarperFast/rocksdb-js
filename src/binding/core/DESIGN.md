@@ -9,13 +9,12 @@ version left in a shared slot by key B would answer FRESH for key A after A was 
 read.
 
 `VerificationTable::slotRefFor()` therefore returns the slot together with a 63-bit tag taken from
-the same hash (`h >> 1`; keys sharing a slot share only its index bits, leaving 47 independent bits at
-128K slots), and every version that is compared with or stored into a slot goes through
+the same hash (`h >> 1`; keys sharing a slot share only its index bits, leaving 47 independent bits
+at 128K slots), and every version that is compared with or stored into a slot goes through
 `vtEncodeVersion(version, tag)` (`version ^ tag`, bit 63 kept clear). Callers hold a `VtSlotRef` on
 every verify and populate path; the bare-pointer primitives are named `*Encoded` so a plain version
-is not passed to them by mistake. Lock and settle operations work on `slotFor()`'s bare pointer because
-they never compare versions. An
-encoding of 0 is unpublishable and never matches.
+is not passed to them by mistake. Lock and settle operations work on `slotFor()`'s bare pointer
+because they never compare versions. An encoding of 0 is unpublishable and never matches.
 
 `test/verification-table-collision.test.ts` reproduces the stale read with a 16-slot table, and
 `test/native/verification_table_test.cc` covers the encoding directly.
@@ -54,28 +53,28 @@ the parks still waiting on it. `test/fixtures/fork-park-wake-registration.mts` c
   `writerMutex_` that `wake()` already runs under. The list is a separate `shared_ptr` allocation
   that outlives the tracker while any registration holds it, so a registration's iterator stays
   valid until it lets go: only its own `cancel()` erases its node.
-- **It is created by the first registration, not with the tracker.** `lockSlotForWrite()` installs
-  a tracker under `writerMutex_` on every transactional write; only contended locks get a list.
+- **It is created by the first registration, not with the tracker.** `lockSlotForWrite()` installs a
+  tracker under `writerMutex_` on every transactional write; only contended locks get a list.
 - **Cancelling cannot recall a claimed callback.** `wake()` marks the list drained under its mutex,
-  then runs the callbacks in place, unlocked; once drained, nothing else modifies the list. A
-  cancel that loses that race leaves its node alone and the callback runs anyway, which is why the
-  park's closure keeps its weak references and exactly-once gate.
+  then runs the callbacks in place, unlocked; once drained, nothing else modifies the list. A cancel
+  that loses that race leaves its node alone and the callback runs anyway, which is why the park's
+  closure keeps its weak references and exactly-once gate.
 - **`wake()` does not allocate.** Callers hold `writerMutex_`, and `releaseWriteIntent()` runs after
   the releasing transaction's commit has landed, so a throw there has no recovery. Running the
-  callbacks in place is what avoids a second container (an empty `std::list` allocates a sentinel
-  on MSVC).
+  callbacks in place is what avoids a second container (an empty `std::list` allocates a sentinel on
+  MSVC).
 - **Lock order:** `wakeCallbacksMutex -> WakeList::mutex` when adding, and the registry's mutex
-  `-> WakeList::mutex` when a park cancels. Nothing is called while a list mutex is held, so it is
-  a leaf.
-- **A park cancels before it resolves.** `ParkTimeoutRegistry::resolve()` cancels before calling
-  the TSFN, so JavaScript that observes a park's result never sees it still registered.
+  `-> WakeList::mutex` when a park cancels. Nothing is called while a list mutex is held, so it is a
+  leaf.
+- **A park cancels before it resolves.** `ParkTimeoutRegistry::resolve()` cancels before calling the
+  TSFN, so JavaScript that observes a park's result never sees it still registered.
 
 ## Participation is per column family
 
 Slots are keyed by database epoch and column family, not by handle, and outlive the handle that
 seeded them. Every write path checks its own handle's `enableVerificationTable`, so that flag must
-agree across every handle on a column family once any of them participates.
-`DBRegistry::OpenDB` keeps it on `ColumnFamilyDescriptor`:
+agree across every handle on a column family once any of them participates. `DBRegistry::OpenDB`
+keeps it on `ColumnFamilyDescriptor`:
 
 - **A later handle inherits participation.** Once a `verificationTable: true` handle attaches, every
   handle that attaches to that generation participates, for as long as the generation lives in that
@@ -101,17 +100,18 @@ agree across every handle on a column family once any of them participates.
   that is closing on another thread. The one earlier release is `abandonStagedWrites()`:
   `abandonWrites()`, a write refused for a dropped family, or a commit refused at admission for one
   sets `writesAbandoned`, which bars every later write and commit, so the staged writes can never
-  land. It runs only where `close()` and `resetTransaction()` are excluded (an admitted call, or
-  the commit's registered async work); an abort that defers to a teardown close leaves the release
-  to it. Retryable `IsBusy` / `IsTryAgain` conflicts call `resetTransaction()`, discarding the staged
+  land. It runs only where `close()` and `resetTransaction()` are excluded (an admitted call, or the
+  commit's registered async work); an abort that defers to a teardown close leaves the release to
+  it. Retryable `IsBusy` / `IsTryAgain` conflicts call `resetTransaction()`, discarding the staged
   writes and releasing their counts; the caller must re-run the transaction body. Other commit
-  failures that retain the staged writes keep their counts until reset, close or abandonment. Staging
-  through a handle is sequenced before that handle's `close()` on its owner thread, so `OpenDB`
-  reads the handle count first and the writer count second. The count (`NonVerifyingWriterCount`)
-  is its own allocation and doubles as its reference count: holding the `ColumnFamilyDescriptor`
-  instead would let a transaction outliving its database destroy the column-family handle after it.
-  Activity on other column families never blocks the switch. Once a non-participating handle has
-  detached (`nonVerifyingHandleDetached`), the switch also settles every slot, since that handle
-  could seed a slot (`populateVersion()`) that its own writes left stale.
+  failures that retain the staged writes keep their counts until reset, close or abandonment.
+  Staging through a handle is sequenced before that handle's `close()` on its owner thread, so
+  `OpenDB` reads the handle count first and the writer count second. The count
+  (`NonVerifyingWriterCount`) is its own allocation and doubles as its reference count: holding the
+  `ColumnFamilyDescriptor` instead would let a transaction outliving its database destroy the
+  column-family handle after it. Activity on other column families never blocks the switch. Once a
+  non-participating handle has detached (`nonVerifyingHandleDetached`), the switch also settles
+  every slot, since that handle could seed a slot (`populateVersion()`) that its own writes left
+  stale.
 
 `test/verification-table.test.ts` (`participation is per column family`) covers both.

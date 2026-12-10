@@ -60,8 +60,9 @@ await db.backup('/path/to/backups', {
 });
 ```
 
-Both overloads support `transactionLogs: true`; see [transaction log snapshots](#transaction-log-snapshots)
-for replay positions, supported source handles, and retention.
+Both overloads support `transactionLogs: true`; see
+[transaction log snapshots](#transaction-log-snapshots) for replay positions, supported source
+handles, and retention.
 
 ### Managing backups
 
@@ -139,8 +140,8 @@ concurrently but a writer (`db.backup()` / `delete` / `purge`) and a restore exc
 Because the restore only reads, the source may be a **read-only backup directory** — an
 immutable/WORM store or a read-only-mounted volume — even though writers require a writable one. The
 lock is taken read-only on the existing lock file; if the media is read-only for every process it
-degrades to a no-op (no writer can be racing), but a plain permission denial fails loudly rather than
-skip coordination, since a more-privileged writer could still be active.
+degrades to a no-op (no writer can be racing), but a plain permission denial fails loudly rather
+than skip coordination, since a more-privileged writer could still be active.
 
 ### Caveats
 
@@ -171,10 +172,10 @@ await db.backup(out);
 
 Stream backups produce a **tar archive** of the database's live files and write it to a
 `WritableStream` — with **no intermediate copy on disk**. The native layer enumerates the consistent
-set of live files (via RocksDB's `GetLiveFilesStorageInfo`), reads each one, and the bytes are framed
-into a [USTAR](<https://en.wikipedia.org/wiki/Tar_(computing)#UStar_format>) archive and written to the
-stream. The result is byte-for-byte a snapshot of the database directory, so it unpacks with any tar
-tool into a directory that opens directly as a RocksDB database.
+set of live files (via RocksDB's `GetLiveFilesStorageInfo`), reads each one, and the bytes are
+framed into a [USTAR](<https://en.wikipedia.org/wiki/Tar_(computing)#UStar_format>) archive and
+written to the stream. The result is byte-for-byte a snapshot of the database directory, so it
+unpacks with any tar tool into a directory that opens directly as a RocksDB database.
 
 **Backpressure is honored end to end.** Exactly one chunk is in flight at a time, and the native
 producer waits for each `stream.write()` to drain before reading the next chunk. A slow consumer
@@ -191,8 +192,9 @@ await db.backup(stream, {
 });
 ```
 
-For `transactionLogs: true`, see the shared [transaction log snapshot guidance](#transaction-log-snapshots),
-including the retention pin held while a stream is in flight.
+For `transactionLogs: true`, see the shared
+[transaction log snapshot guidance](#transaction-log-snapshots), including the retention pin held
+while a stream is in flight.
 
 Set `gzip: true` to compress the archive on the fly (via the runtime's `CompressionStream`),
 producing a `.tar.gz` stream. Compression sits downstream of the tar encoder, so backpressure is
@@ -220,8 +222,8 @@ The archive contains the standard RocksDB files for the snapshot (`CURRENT`, a `
 
 ### Caveats
 
-- **Not resumable.** The stream is a single, ordered pass over a live snapshot; there is no offset or
-  manifest to resume against, and the source snapshot is not retained after the call. If the
+- **Not resumable.** The stream is a single, ordered pass over a live snapshot; there is no offset
+  or manifest to resume against, and the source snapshot is not retained after the call. If the
   connection drops or the consumer errors partway through, the backup is incomplete and must be
   **restarted from the beginning**. Treat a stream backup as valid only once it has been written and
   closed in full. (For interrupted-transfer detection, the archive ends with the standard tar
@@ -240,21 +242,21 @@ The archive contains the standard RocksDB files for the snapshot (`CURRENT`, a `
   stream is in flight aborts the stream and makes the backup promise reject. `destroy()` waits for
   the native producer to release its in-flight claim, then closes every handle for the path and
   removes the database; it never tears the native database down underneath the copy.
-- **A consumer error aborts the backup.** If `stream.write()` rejects (or the stream is aborted), the
-  backup promise rejects and the native producer stops.
+- **A consumer error aborts the backup.** If `stream.write()` rejects (or the stream is aborted),
+  the backup promise rejects and the native producer stops.
 
 ---
 
 ## Transaction log snapshots
 
-Both `db.backup(dir, { transactionLogs: true })` and
-`db.backup(stream, { transactionLogs: true })` opt in to copying transaction log stores. This is
-separate from RocksDB's write-ahead log. Directory backups store the snapshot under
-`transaction_logs/<backupId>/`; `backups.restore()` restores it into the database directory. Stream
-backups include `transaction_logs/<store>/` in the archive, ready for extraction with the data.
+Both `db.backup(dir, { transactionLogs: true })` and `db.backup(stream, { transactionLogs: true })`
+opt in to copying transaction log stores. This is separate from RocksDB's write-ahead log. Directory
+backups store the snapshot under `transaction_logs/<backupId>/`; `backups.restore()` restores it
+into the database directory. Stream backups include `transaction_logs/<store>/` in the archive,
+ready for extraction with the data.
 
-Each store's replay position (`txn.state`) is captured before the backup lists its table files, so
-a restore never skips a write the files lack. The position is conservative: it may lag the files, as
+Each store's replay position (`txn.state`) is captured before the backup lists its table files, so a
+restore never skips a write the files lack. The position is conservative: it may lag the files, as
 it does during normal recovery, so replay must remain idempotent. When the listing flushes
 (`flushBeforeBackup`, or any pessimistic database), the backup flushes and records that flush's
 position first, so a database with no concurrent writes gets a position that matches its files. Log
@@ -263,10 +265,9 @@ the capture is copied without a replay position, so a restore replays all of its
 
 Take the backup on the primary. For a directory backup, you can instead stop the writer, let its
 pending flushes and close finish, then open a **fresh read-only view** and keep the writer stopped
-until the backup finishes.
-An existing read-only or secondary view can still be stale after the primary stops, while the shared
-`txn.state` has advanced past writes missing from that view. Backing up that pairing is unsupported
-and can skip writes on restore.
+until the backup finishes. An existing read-only or secondary view can still be stale after the
+primary stops, while the shared `txn.state` has advanced past writes missing from that view. Backing
+up that pairing is unsupported and can skip writes on restore.
 
 The capture pins log retention until the backup releases its snapshot, preventing purges of entries
 needed by its captured replay position. A slow or stalled stream consumer therefore delays log
@@ -289,23 +290,23 @@ shares the same "copy the whole database" shape.
 
 ### How it works
 
-RocksDB **hard-links** the SST and blob files into the target directory when that directory is on the
-**same filesystem** as the database, and **copies** them otherwise. Other files (the manifest, etc.)
-are always copied. On the same filesystem this makes a checkpoint near-instant and near-zero extra
-space — the hard links share the underlying data blocks until compaction diverges them.
+RocksDB **hard-links** the SST and blob files into the target directory when that directory is on
+the **same filesystem** as the database, and **copies** them otherwise. Other files (the manifest,
+etc.) are always copied. On the same filesystem this makes a checkpoint near-instant and near-zero
+extra space — the hard links share the underlying data blocks until compaction diverges them.
 
 ### Caveats
 
 - **Hard linking requires the same filesystem and filesystem/OS support.** When the target is on a
   different filesystem or volume, RocksDB falls back to a full **copy** (slower, full space). The
-  same fallback applies on platforms/filesystems that don't support hard links — notably **Windows**,
-  where checkpoints generally **copy** rather than link. Do not assume a checkpoint is cheap unless
-  you know it lands on the same Unix filesystem as the database.
+  same fallback applies on platforms/filesystems that don't support hard links — notably
+  **Windows**, where checkpoints generally **copy** rather than link. Do not assume a checkpoint is
+  cheap unless you know it lands on the same Unix filesystem as the database.
 - **The target path must not already exist.** RocksDB creates the checkpoint directory; an existing
   path is rejected with `Create checkpoint failed: target path exists`. Parent directories are
   created for you, and cleanup of the directory is the caller's responsibility.
-- **It writes to local disk.** Unlike a stream backup, a checkpoint is materialized on disk (as links
-  or copies); it is not a way to avoid touching the filesystem.
+- **It writes to local disk.** Unlike a stream backup, a checkpoint is materialized on disk (as
+  links or copies); it is not a way to avoid touching the filesystem.
 
 ---
 
@@ -315,5 +316,5 @@ space — the hard links share the underlying data blocks until compaction diver
   listing/verify/purge API, and a restore command.
 - **Send a backup off-host without scratch disk** (upload to object storage, pipe over a socket) →
   stream backups. Just remember they are full snapshots and cannot be resumed.
-- **A fast local copy to branch from or snapshot before a risky operation** → checkpoints, ideally on
-  the same filesystem.
+- **A fast local copy to branch from or snapshot before a risky operation** → checkpoints, ideally
+  on the same filesystem.

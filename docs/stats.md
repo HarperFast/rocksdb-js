@@ -2,9 +2,8 @@
 
 ## Overview
 
-`rocksdb-js` provides database-level RocksDB and transaction log stats using
-`db.getStats()` or `db.getStat(statName)` as well as per-store transaction log
-stats using `log.getStats()`.
+`rocksdb-js` provides database-level RocksDB and transaction log stats using `db.getStats()` or
+`db.getStat(statName)` as well as per-store transaction log stats using `log.getStats()`.
 
 There are three types of stats:
 
@@ -85,23 +84,22 @@ By default, `db.getStats()` returns properties only.
 
 The `WriteBufferManager` is a **singleton shared by every database opened in this process**,
 `worker_threads` included. These five keys therefore describe the whole process no matter which
-database's `getStats()` returned them — two databases in one process always report identical
-values, and the numbers do not attribute memory to the database you asked. They appear regardless
-of `enableStats`, like the `txnlog.*` and `commitPipeline.*` keys.
-`getWriteBufferManagerStats()` returns the same values plus the manager's
-configuration and its live column-family inventory.
+database's `getStats()` returned them — two databases in one process always report identical values,
+and the numbers do not attribute memory to the database you asked. They appear regardless of
+`enableStats`, like the `txnlog.*` and `commitPipeline.*` keys. `getWriteBufferManagerStats()`
+returns the same values plus the manager's configuration and its live column-family inventory.
 
-`writeBufferManager.stallActive` is the only signal that distinguishes a `WriteBufferManager`
-stall from an idle database. RocksDB's own stall accounting does not cover it:
-`rocksdb.stall.micros`, `rocksdb.db.write.stall` and the `'writeStall'` event all track the
-`WriteController` (L0 and pending-compaction triggers), while a `WriteBufferManager` stall blocks
-writers on a separate queue and touches none of them. Through an eight-hour production wedge all
-three read `0` (HarperFast/rocksdb-js#822).
+`writeBufferManager.stallActive` is the only signal that distinguishes a `WriteBufferManager` stall
+from an idle database. RocksDB's own stall accounting does not cover it: `rocksdb.stall.micros`,
+`rocksdb.db.write.stall` and the `'writeStall'` event all track the `WriteController` (L0 and
+pending-compaction triggers), while a `WriteBufferManager` stall blocks writers on a separate queue
+and touches none of them. Through an eight-hour production wedge all three read `0`
+(HarperFast/rocksdb-js#822).
 
 ### Basic + Curated Stats
 
-If `enableStats` is `true` when the database was opened, then `db.getStats()`
-returns everything above plus the following curated list of stats:
+If `enableStats` is `true` when the database was opened, then `db.getStats()` returns everything
+above plus the following curated list of stats:
 
 | Name                                        | Description                                                                                                                  | Type      |
 | ------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | --------- |
@@ -145,8 +143,8 @@ returns everything above plus the following curated list of stats:
 
 ### All Stats
 
-If `enableStats` is `true`, calling `db.getStats(true)` returns all stats,
-which includes all of the stats above plus the following:
+If `enableStats` is `true`, calling `db.getStats(true)` returns all stats, which includes all of the
+stats above plus the following:
 
 | Name                                                               | Description                                                                                                                                   | Type      |
 | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | --------- |
@@ -500,8 +498,8 @@ const stats: TransactionLogStats = log.getStats();
 - `name: string` The name of the transaction log store.
 - `path: string` Filesystem path to the log store's directory.
 - `fileCount: number` Number of sequence log files on disk for this log. `0` does not mean the log
-  was never written: retention can purge every file of an idle log. A log that has never been written
-  reports `currentSequenceNumber` 1; one emptied by retention reports a higher one.
+  was never written: retention can purge every file of an idle log. A log that has never been
+  written reports `currentSequenceNumber` 1; one emptied by retention reports a higher one.
 - `currentSequenceNumber: number` Sequence number of the active write file.
 - `oldestSequenceNumber: number` Sequence number of the oldest file still on disk.
 - `totalSizeBytes: number` Total on-disk size of all of this log's files.
@@ -515,8 +513,8 @@ const stats: TransactionLogStats = log.getStats();
 - `memory: object`
   - `mappedBytes: number` Virtual address space reserved for memory-mapped files (the active write
     file maps the full configured `maxFileSize` on POSIX), not resident memory.
-  - `overlayBytes: number` File-backed overlay portion (POSIX only; `0` on Windows) — a closer
-    proxy for real memory consumption than `mappedBytes`.
+  - `overlayBytes: number` File-backed overlay portion (POSIX only; `0` on Windows) — a closer proxy
+    for real memory consumption than `mappedBytes`.
   - `activeMaps: number` Number of log files currently memory-mapped.
 - `nextLogPosition: object` Position where the next log entry will be written.
   - `sequence: number` The log file sequence number.
@@ -559,5 +557,5 @@ const stats: TransactionLogStats = log.getStats();
   - `maxAgeThreshold: number` Configured age threshold (a float between `0` and `1`) at which files
     become purge-eligible.
 
-A summarized subset of these stats is also rolled up into `db.getStats()` under the `txnlog.*`
-keys documented above (summed across all of a database's logs).
+A summarized subset of these stats is also rolled up into `db.getStats()` under the `txnlog.*` keys
+documented above (summed across all of a database's logs).

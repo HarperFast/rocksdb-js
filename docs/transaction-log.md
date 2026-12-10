@@ -58,7 +58,10 @@ The token is used to validate that the file is indeed a transaction log.
 
 #### `version`
 
-The transaction log file format version. Currently, version `1` is the latest. Opening a database whose newest transaction-log segments include one with a higher version (written by a newer release) fails with an error naming the segment, rather than skipping it, and this release never appends after such a segment. A malformed or unreadable segment is still skipped.
+The transaction log file format version. Currently, version `1` is the latest. Opening a database
+whose newest transaction-log segments include one with a higher version (written by a newer release)
+fails with an error naming the segment, rather than skipping it, and this release never appends
+after such a segment. A malformed or unreadable segment is still skipped.
 
 #### `timestamp`
 
@@ -206,9 +209,9 @@ await db.transaction((txn) => {
   higher sequence; `txn.state` stays behind as the record of the highest sequence used, and a
   restart appends past it. Before deleting a store's last file, retention syncs `txn.state` and its
   directory; on a filesystem that rejects a directory fsync it keeps that file and warns once.
-- `txn.state` is rewritten in place (8 bytes at offset 0, not synced on each flush). Retention relies
-  on storage writing that range atomically: a power loss that tears it into a mix of old and new
-  bytes can name a later position than was flushed, and retention would then treat unflushed
+- `txn.state` is rewritten in place (8 bytes at offset 0, not synced on each flush). Retention
+  relies on storage writing that range atomically: a power loss that tears it into a mix of old and
+  new bytes can name a later position than was flushed, and retention would then treat unflushed
   entries below it as flushed.
 - A reader that starts from the last flushed position, or one already inside a purged file,
   continues at the next retained sequence after that position (or at the next write when nothing is
@@ -227,30 +230,31 @@ entry key in every file the store deleted. Keys are not ordered within or across
 so neither file age nor the keys still in the log bound what a purge removed; only the deleted files
 themselves did, and they are gone.
 
-- Every purge (`db.purgeLogs()` and the retention that runs when a database opens) raises the
-  record to the largest key of each file it is about to delete and syncs it before the first file is
+- Every purge (`db.purgeLogs()` and the retention that runs when a database opens) raises the record
+  to the largest key of each file it is about to delete and syncs it before the first file is
   deleted. A crash in between leaves the record above the files that survived, never below a file
   that was deleted. A record that cannot be written stops the purge and warns through `log.warn`.
   Closing a database and rotating a file delete nothing.
-- The largest key of a file this process wrote is tracked as entries are appended. A file written
-  by an earlier process is read once, before deletion, by the same scan that
+- The largest key of a file this process wrote is tracked as entries are appended. A file written by
+  an earlier process is read once, before deletion, by the same scan that
   [the timestamp floor](#the-timestamp-floor-at-open) uses; one purge run spends at most 2 seconds
-  on these reads (`ROCKSDB_JS_PURGE_SCAN_MS`, read once per process), and files it could not read wait
-  for the next run. A deployment whose files take longer than that to read raises the budget. A file whose keys cannot be
-  proven because it is corrupt is still deleted, and the watermark becomes unknown.
+  on these reads (`ROCKSDB_JS_PURGE_SCAN_MS`, read once per process), and files it could not read
+  wait for the next run. A deployment whose files take longer than that to read raises the budget. A
+  file whose keys cannot be proven because it is corrupt is still deleted, and the watermark becomes
+  unknown.
 - The record is reported as known only when every file deletion in the store's history was recorded
-  this way. A store whose files an older release deleted after the record was written (detected
-  when a sequence after the record's is missing), or whose record cannot be read, reports unknown
+  this way. A store whose files an older release deleted after the record was written (detected when
+  a sequence after the record's is missing), or whose record cannot be read, reports unknown
   permanently. Files deleted outside rocksdb-js cannot be detected in general.
 - A store created before 2.14 has no record. The first writable open starts one at its oldest
   surviving file and records every deletion from then on; it stays unknown until the application
-  supplies a bound on what was deleted earlier with `log.setPurgeBaseline()`. That is refused once
-  a deletion since the record began went unrecorded, for a hole in the files at the first open, and
+  supplies a bound on what was deleted earlier with `log.setPurgeBaseline()`. That is refused once a
+  deletion since the record began went unrecorded, for a hole in the files at the first open, and
   for a record 2.14.0 wrote, since it cannot say why it is unknown.
 - `purgeLogs({ destroy: true })` marks the record unknown before it deletes anything, and leaves the
   store open, with its files, if it cannot. A log recreated under the same name after the destroy
-  finishes starts a new history; one kept open by a bound transaction, or recreated while the destroy
-  runs, keeps the unknown record until a later destroy.
+  finishes starts a new history; one kept open by a bound transaction, or recreated while the
+  destroy runs, keeps the unknown record until a later destroy.
 - Backups capture the record with the files they copy, so a restored store keeps its watermark.
 
 ### Error Handling
@@ -277,10 +281,9 @@ entry can carry a smaller timestamp; an entry that adopted an origin timestamp w
 `txn.setTimestamp()` carries that origin's clock instead. Timestamps are not unique: the monotonic
 clock never issues the same value twice within a process, but a restart after the wall clock moved
 backwards can reissue one unless the floor below is seeded, and `txn.setTimestamp()` can assign any
-value — including one already
-in the log — to as many transactions as the caller likes. Deduplicating on the timestamp alone is
-therefore never safe; a consumer that needs identity has to supply it (Harper pairs the timestamp
-with the originating node).
+value — including one already in the log — to as many transactions as the caller likes.
+Deduplicating on the timestamp alone is therefore never safe; a consumer that needs identity has to
+supply it (Harper pairs the timestamp with the originating node).
 
 When reading the transaction log file, each transaction entry header must be read and indexed. The
 index records only the entries whose timestamp is greater than every earlier one in the file — a
@@ -299,8 +302,8 @@ Opening with the `timestampFloorLog` option names the log whose keys this proces
 segment of that store is then walked once, after open-time recovery has decided which bytes are
 still durable, and the process clock is raised above the largest key found — before the database
 handle is returned, so no transaction can be constructed below it. Keys are not ordered within or
-across segments, and a segment header records the store's latest timestamp only as of that
-segment's creation, so there is no shortcut: every segment is read.
+across segments, and a segment header records the store's latest timestamp only as of that segment's
+creation, so there is no shortcut: every segment is read.
 
 Retention can purge every segment of the named log. The walk then finds no keys and leaves the clock
 alone, so a backward step after restart can reissue a key that was only in purged segments. With
@@ -331,36 +334,34 @@ rotation does not truncate it — so a segment's bytes past its last entry are z
 walk has to read that padding to prove nothing durable hides in it (see fail closed, below). So on
 Windows the walk also scales with `segments x transactionLogMaxSize`. Measured on Linux against
 deliberately Windows-shaped segments, 80 MiB of padding across 5 segments added ~148 ms to the open
-with a warm page cache; a cold cache or slower storage is proportionally worse, and this has not been
-measured on Windows itself. Size the budget below with that in mind before enabling the option on a
-Windows deployment with a long retention window.
+with a warm page cache; a cold cache or slower storage is proportionally worse, and this has not
+been measured on Windows itself. Size the budget below with that in mind before enabling the option
+on a Windows deployment with a long retention window.
 
-Retention bounds a log's age, not its entry count, so
-the walk is bounded directly instead: `ROCKSDB_JS_TIMESTAMP_FLOOR_SCAN_MS` (default `2000`) caps it,
-newest segment first, and a walk that runs out of budget rejects an open that names the log. The
-rejection reports the segments and bytes the walk covered, so the budget can be sized from what the
-store actually costs.
-The deadline is checked before each physical read; sequential headers share a 64 KiB window, so the
-small amount of already-buffered header parsing can finish after the deadline but one large segment
-cannot run unbounded.
-The value is honored literally between `0` (scan nothing, and reject) and one day, and there is no
-unbounded setting — the failure it bounds is an `open()` that does not return, so a deployment that
-would rather wait raises the number. Above a day it is clamped, because the deadline is a monotonic
-clock time point and a larger value overflows its resolution and wraps into the past.
+Retention bounds a log's age, not its entry count, so the walk is bounded directly instead:
+`ROCKSDB_JS_TIMESTAMP_FLOOR_SCAN_MS` (default `2000`) caps it, newest segment first, and a walk that
+runs out of budget rejects an open that names the log. The rejection reports the segments and bytes
+the walk covered, so the budget can be sized from what the store actually costs. The deadline is
+checked before each physical read; sequential headers share a 64 KiB window, so the small amount of
+already-buffered header parsing can finish after the deadline but one large segment cannot run
+unbounded. The value is honored literally between `0` (scan nothing, and reject) and one day, and
+there is no unbounded setting — the failure it bounds is an `open()` that does not return, so a
+deployment that would rather wait raises the number. Above a day it is clamped, because the deadline
+is a monotonic clock time point and a larger value overflows its resolution and wraps into the past.
 A database opened without `timestampFloorLog` pays none of it. The walk runs while database opens
 and closes are serialized process-wide, so increasing its budget can delay unrelated opens and
-closes too — and the budget is **per database path**, not per process, so a process that opens twenty
-opted-in databases can spend twenty times the number set here, serialized.
+closes too — and the budget is **per database path**, not per process, so a process that opens
+twenty opted-in databases can spend twenty times the number set here, serialized.
 
 The seed is fail closed when `timestampFloorLog` is set, and it asks a stronger question of each
-segment than recovery does. Recovery decides where it is safe to truncate; this has to establish that
-it observed every durable key, so the walk may stop short of a segment's extent only on a proof that
-no complete frame can remain: the framed entries reach the extent, or everything past them is zero,
-or fewer than 13 bytes remain (too few to open an entry header). Anything else — a framing break, a
-declared length that overruns, bytes that are neither framed nor padding — rejects the open, as does a
-segment that cannot be opened or scanned, an exhausted budget, or a key more than ten years ahead of
-the wall clock. Entries past a break can still be durable and `query()` resyncs to them, which is
-exactly why this walk cannot treat them as absent.
+segment than recovery does. Recovery decides where it is safe to truncate; this has to establish
+that it observed every durable key, so the walk may stop short of a segment's extent only on a proof
+that no complete frame can remain: the framed entries reach the extent, or everything past them is
+zero, or fewer than 13 bytes remain (too few to open an entry header). Anything else — a framing
+break, a declared length that overruns, bytes that are neither framed nor padding — rejects the
+open, as does a segment that cannot be opened or scanned, an exhausted budget, or a key more than
+ten years ahead of the wall clock. Entries past a break can still be durable and `query()` resyncs
+to them, which is exactly why this walk cannot treat them as absent.
 
 The first open that names `timestampFloorLog` must be the writable primary. A read-only or secondary
 handle cannot establish a cross-process snapshot: a primary could durably append a larger key as the
@@ -370,9 +371,9 @@ rule must omit the option.
 
 The writable recovery scan is separately bounded by `ROCKSDB_JS_TRANSACTION_LOG_RECOVERY_SCAN_MS`
 (default `2000`). At a zero end-of-entries marker it proves every remaining byte is zero before a
-POSIX opener durably truncates copied Windows padding; on timeout, non-zero data, or a failed sync it
-refuses the writable open rather than allowing a later `O_APPEND` write to become invisible past the
-marker.
+POSIX opener durably truncates copied Windows padding; on timeout, non-zero data, or a failed sync
+it refuses the writable open rather than allowing a later `O_APPEND` write to become invisible past
+the marker.
 
 Discovery only registers segments whose filename is one the writer could have produced —
 `<sequence>.txnlog`, a positive decimal with no padding or suffix. A `.txnlog` that is not, or a
@@ -390,29 +391,30 @@ process originates stay the caller's responsibility.
 A scan that succeeds after using most of its budget warns, so the growth that would otherwise turn
 into a refusal on some later restart is visible before it does.
 
-A `timestampFloorLog` naming a log the database does not have warns — including on a database with no
-logs at all, which is where a misspelled name is most likely: a newly named locally originated log has
-no existing keys to seed. Callers that need restart-safe uniqueness must provision and name their
-local log consistently before its first write; a missing name can otherwise be a configuration mistake
-that leaves no key to scan.
+A `timestampFloorLog` naming a log the database does not have warns — including on a database with
+no logs at all, which is where a misspelled name is most likely: a newly named locally originated
+log has no existing keys to seed. Callers that need restart-safe uniqueness must provision and name
+their local log consistently before its first write; a missing name can otherwise be a configuration
+mistake that leaves no key to scan.
 
 After that warning, the first use can create a genuinely fresh or empty named directory. It cannot
 adopt a nonempty directory that reappears before that first use: its keys were not covered by the
-missing-log seed, and a transaction's timestamp already exists before `txn.useLog()` could inspect it.
-That use — and a read-only or secondary re-open that discovers the directory — refuses. Close every
-handle for the path and reopen with `timestampFloorLog` so the restored log is scanned before use.
+missing-log seed, and a transaction's timestamp already exists before `txn.useLog()` could inspect
+it. That use — and a read-only or secondary re-open that discovers the directory — refuses. Close
+every handle for the path and reopen with `timestampFloorLog` so the restored log is scanned before
+use.
 
 A floor raised more than a second above the wall clock also warns. Only a backward clock step puts
-durable keys ahead of now, and from that point the process issues timestamps off the floor rather than
-tracking wall time — and each restart re-seeds from the keys it just wrote — so it stays ahead until
-the clock catches up.
+durable keys ahead of now, and from that point the process issues timestamps off the floor rather
+than tracking wall time — and each restart re-seeds from the keys it just wrote — so it stays ahead
+until the clock catches up.
 
 The seed belongs to the physical database path, not to one handle. The first open of a path resolves
 it; a later open of the same path — including a read-only or secondary open, which gets its own
 descriptor — finds it already resolved and does not walk the log again, which also means it never
-scans a store the first handle may be appending to. An open that names a _different_ log than the one
-already resolved for the path, or names one when the path was opened without it, is rejected rather
-than appearing to work.
+scans a store the first handle may be appending to. An open that names a _different_ log than the
+one already resolved for the path, or names one when the path was opened without it, is rejected
+rather than appearing to work.
 
 ### Sequential Read
 
