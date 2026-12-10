@@ -285,6 +285,14 @@ describe('Compaction filter', () => {
 				expect(() => RocksDatabase.open(dbPath, { ...raw, compactionFilter: {} })).toThrow(
 					conflict
 				);
+				expect(() =>
+					RocksDatabase.open(dbPath, {
+						...raw,
+						compactionFilter: {},
+						createColumnFamilies: ['sibling'],
+					})
+				).toThrow(conflict);
+				expect(db.columns).not.toContain('sibling');
 
 				const same = RocksDatabase.open(dbPath, { ...raw, compactionFilter: { ...bothRules } });
 				const inherits = RocksDatabase.open(dbPath, raw);

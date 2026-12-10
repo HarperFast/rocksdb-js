@@ -630,6 +630,35 @@ static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor
 	return message;
 }
 
+/**
+ * Rules are fixed while a handle has the column family open. Returns whether
+ * the request differs from the live rules.
+ */
+static bool throwIfCompactionFilterConflict(
+	const DBDescriptor& descriptor,
+	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
+	const DBOptions& options
+) {
+	if (!options.compactionFilter || !descriptor.compactionFilterFactory) {
+		return false;
+	}
+	const RecordCompactionRules liveRules =
+		descriptor.compactionFilterFactory->getRules(columnDescriptor->column->GetID()).value_or(RecordCompactionRules());
+	const bool rulesDiffer = liveRules != *options.compactionFilter;
+	const bool columnInUse =
+		columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
+	// Rules that remove nothing are the same as none, so a handle that set
+	// them does not stop a later one from turning removal on.
+	if (rulesDiffer && columnInUse && !liveRules.empty()) {
+		throw rocksdb_js::DBException(
+			"ERR_COMPACTION_FILTER_CONFLICT",
+			"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
+				"open it with the same rules or leave the option unset"
+		);
+	}
+	return rulesDiffer;
+}
+
 /** Enforces AGENTS invariant 39. */
 static void throwIfVerificationTableConflict(
 	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
@@ -1135,6 +1164,7 @@ void DBRegistry::OpenDB(
 				// An open refused for its existing target must not create siblings first.
 				if (columnExists) {
 					throwIfVerificationTableConflict(columns[name], options);
+					throwIfCompactionFilterConflict(*entry.descriptor, columns[name], options);
 				}
 				DEBUG_LOG("%p DBRegistry::OpenDB Creating %zu column families, starting with \"%s\"\n", instance, names.size(), names[0].c_str());
 				// Preserve retained settings while applying every per-CF option from
@@ -1230,20 +1260,7 @@ void DBRegistry::OpenDB(
 	const std::shared_ptr<RecordCompactionFilterFactory>& compactionFilterFactory = entry.descriptor->compactionFilterFactory;
 	bool publishCompactionRules = false;
 	if (options.compactionFilter && compactionFilterFactory) {
-		const RecordCompactionRules liveRules =
-			compactionFilterFactory->getRules(columnDescriptor->column->GetID()).value_or(RecordCompactionRules());
-		const bool rulesDiffer = liveRules != *options.compactionFilter;
-		const bool columnInUse =
-			columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
-		// Rules that remove nothing are the same as none, so a handle that set
-		// them does not stop a later one from turning removal on.
-		if (rulesDiffer && columnInUse && !liveRules.empty()) {
-			throw rocksdb_js::DBException(
-				"ERR_COMPACTION_FILTER_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
-					"open it with the same rules or leave the option unset"
-			);
-		}
+		const bool rulesDiffer = throwIfCompactionFilterConflict(*entry.descriptor, columnDescriptor, options);
 		if (rulesDiffer) {
 			// retireColumnFamily() forgets a dropped family's rules under this
 			// mutex, so a reservation made here is for a family still registered.
