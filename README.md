@@ -85,6 +85,25 @@ Creates a new database instance.
   - `compressionForAllColumnFamilies: boolean` When `true`, applies `compression` to every column
     family opened for the database rather than only the column family specified by `name`. Requires
     an explicit `compression`. Defaults to `false`. See [Compression](#compression).
+  - `createColumnFamilies: string[]` Further column families to create, if missing, together with
+    `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column
+    family, on each create, so creating many families one open at a time costs time that grows with
+    the square of their count; on an optimistic database (the default), families created together
+    cost one OPTIONS write (on top of the one opening a database makes). Each is created with this
+    open's column family options. Only a handle's first successful open uses the list, so reopening
+    it does not recreate a family dropped since, and views from
+    [`db.use()`](#dbusename-options-rocksdatabase) do not inherit it. A family whose dropped
+    generation is still being reclaimed is left to its own open, and a `pessimistic` database
+    creates the families one at a time, each with its own OPTIONS write. An open that throws may
+    already have created some of them; they remain. If the failure left RocksDB's OPTIONS file,
+    which records their options, unsaved, the next writable open or close of the still-open database
+    saves it first and throws if it cannot (a read-only open of the same path, which does not share
+    that database, reads the file as it is; a close that throws leaves the database quarantined, as
+    a failed flush does in [`db.close()`](#dbclose)); a failed first open tries before closing the
+    database, and its error says when their options are lost (they then reopen with the open's base
+    options). On a database that is already open, one RocksDB created without returning a usable
+    handle opens only after every handle to the database has closed, and the error names it when it
+    can list the database's families.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family
@@ -235,13 +254,15 @@ memtables and waits for that flush, then cancels background compaction instead o
 running compaction is abandoned and redone later, so close does not wait for the compaction backlog
 (the flush itself still waits out a write stall). A flush failure leaves the native database
 quarantined so `shutdown()` can retry without losing unflushed data; an explicit `destroy()` can
-instead delete it. A failure from RocksDB's own final close is reported after native teardown
-completes; the optional `compactOnClose` pass still runs to completion before background work is
-cancelled, but it is best-effort and its errors do not fail the close, since a skipped compaction
-loses no data. All native close errors emit `database:closeFailed`. The quarantine applies to both
-writable and read-only opens because both modes share the physical path lifecycle. Calling `close()`
-or `destroy()` from JavaScript that runs inside one of the same database's own synchronous calls (an
-options getter, for example) throws instead.
+instead delete it. So does a failure to save an OPTIONS file that a failed
+[`createColumnFamilies`](#new-rocksdatabasepath-options) create left unsaved. A failure from
+RocksDB's own final close is reported after native teardown completes; the optional `compactOnClose`
+pass still runs to completion before background work is cancelled, but it is best-effort and its
+errors do not fail the close, since a skipped compaction loses no data. All native close errors emit
+`database:closeFailed`. The quarantine applies to both writable and read-only opens because both
+modes share the physical path lifecycle. Calling `close()` or `destroy()` from JavaScript that runs
+inside one of the same database's own synchronous calls (an options getter, for example) throws
+instead.
 
 A transaction commit dispatched before its handle closes still commits while another handle keeps
 the database open. One with transaction-log entries that has not yet started its log write is
@@ -2557,6 +2578,7 @@ underlying architecture is thread safe.
 
 - `log.addEntry()`
 - `log.equals()`
+- `log.getLastCommitted()`
 - `log.getPurgeWatermark()`
 - `log.setPurgeBaseline()`
 - `log.path`
@@ -2608,6 +2630,56 @@ log.equals(db.useLog('bar')); // false
 
 A log destroyed with `purgeLogs({ destroy: true })` and recreated under the same name still compares
 equal to wrappers of the old one.
+
+#### `log.getLastCommitted(): TransactionLogLastCommitted | undefined`
+
+Returns where the committed part of the log ends and the last transaction a query returns before
+that point, without reading the log forwards to find it:
+
+```typescript
+const { endPosition, transaction } = log.getLastCommitted()!;
+if (transaction) {
+	for (const entry of log.query({ startPosition: transaction.startPosition })) {
+		if (entry.endTxn) break; // a transaction that commits after the call follows it
+	}
+}
+// everything committed after the call
+const later = log.query({ startPosition: endPosition });
+```
+
+- `endPosition: { sequence, offset }` The same position as `getStats().lastCommittedPosition`.
+  Always set, including on a log nothing has been written to yet.
+- `transaction: { startPosition: { sequence, offset }, timestamp } | undefined` Where that
+  transaction's first entry is, and the timestamp each of its entries carries.
+  - It is `undefined` until `endPosition` passes a transaction a query returns that was logged since
+    the process opened the log (so on an empty log, and again after a restart or once every handle
+    on the database has closed and it is reopened), and once retention removes the segment it starts
+    in. A caller that needs it then reads the log forwards.
+  - It can stay `undefined`, or behind, while an earlier transaction is still committing: it follows
+    `endPosition`, not the newest commit.
+  - Without `transactionLogAbortMarkers`, a logged transaction that then fails to commit stays in
+    the log and a query returns it, so it can be the one reported.
+- Both parts are from one publication, so they agree with each other however many threads are
+  committing. After the transaction's last entry (`endTxn`), the iterator's `position` is
+  `endPosition`, with two exceptions: after a rotation `endPosition` is the start of the next
+  segment while the iterator is at the end of the transaction's segment, and transactions marked
+  aborted (`transactionLogAbortMarkers`) can lie between, which a query does not return.
+- The value is shared by every handle and thread of the process that uses the log. It does not keep
+  the segment from being purged, and is subject to the same crash-durability limits as any position
+  (see `startPosition`).
+- It takes no lock: it does not wait for a commit, a purge or a `getStats()` call on any thread,
+  including one paused part-way, and its cost does not grow with the number of log files. A commit
+  that moves `endPosition` during the read makes it read again, so the number of repeats is not
+  bounded while commits keep landing inside reads. The one exception to taking no lock is the first
+  read of a log's committed position in a process, which sets the starting position under the log's
+  locks. Use it rather than `getStats()` when reading these often.
+- Successive calls never go backwards, until the log is destroyed (`purgeLogs({ destroy: true })`):
+  the log that replaces it numbers its files from 1 again. Offset `0` and the offset of a file's
+  first entry are the same place, and `endPosition` can report either.
+- Returns `undefined` when the log has no open store: once every handle on its database has closed
+  or its store is closing, and after `purgeLogs({ destroy: true })` until this log next writes or
+  `getStats()` is called on it. A log from a closed handle keeps answering while another handle on
+  the same database is open.
 
 #### `log.getPurgeWatermark(): TransactionLogPurgeWatermark`
 
@@ -2724,12 +2796,12 @@ Returns an iterable/iterator that streams all log entries for the given filter.
   - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or after
     this position, in log order, whatever its timestamp. A transaction with an earlier timestamp
     that commits after the position is still returned, which no `start` timestamp can express. Pass
-    an iterator's `position`, or `log.getStats().lastCommittedPosition` to read everything committed
+    an iterator's `position`, or `log.getLastCommitted().endPosition` to read everything committed
     after now, including on a log nothing has been written to yet. It combines with `end`, `until`
     and `readUncommitted`, and throws a `TypeError` with `start`, `exactStart`, `exclusiveStart` or
     `startFromLastFlushed`. Offset `0` means the start of the segment.
-    - **The position must be one this log returned**: an iterator's `position` or
-      `getStats().lastCommittedPosition`. `query()` does not check that the offset is an entry
+    - **The position must be one this log returned**: an iterator's `position`, or a position from
+      `getLastCommitted()` or `getStats()`. `query()` does not check that the offset is an entry
       boundary, and any other value gives undefined results. An entry header (13 bytes: timestamp,
       length, flags) has no checksum or magic number, so an offset inside an entry is read as a
       header: a zero or `NaN` timestamp there reads as the end of the log and the iterator reports
@@ -2883,6 +2955,12 @@ stats.totals.transactionsWritten; // lifetime count of transactions written
 > at the full configured `transactionLogMaxSize` on POSIX, so it does not reflect resident memory.
 > `memory.overlayBytes` (POSIX only) is the file-backed portion and is the closer proxy for real
 > consumption.
+
+`lastCommittedPosition` and `lastCommittedTransaction` (`{ sequence, offset, timestamp }`, or
+`undefined`) are the two parts of
+[`log.getLastCommitted()`](#loggetlastcommitted-transactionloglastcommitted--undefined) as part of
+this snapshot, for monitoring. Code that reads them to follow the log should call
+`log.getLastCommitted()`, which does not take the locks `getStats()` takes.
 
 The `purge.retainedUnflushedFiles` gauge is useful for diagnosing why logs are not being cleaned up:
 a file can be older than the retention period but still retained because its transactions have not
@@ -3627,6 +3705,24 @@ The REPL and one-shot mode share one command table. Available commands:
 - `use [column]` Create a new column family or switch to an existing one (REPL only; use `--column`
   in one-shot mode)
 - `verify-logs [name]` Validate the transaction log store files (all stores if no name)
+
+### Benchmarks
+
+`rocksdb-js bench` (or `benchmark`) runs `rocksdb-js-bench` from
+[`@harperfast/rocksdb-js-bench`](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli),
+which benchmarks published releases, passing its arguments through unchanged and exiting with its
+exit code. `bench run` without `--version`, `--versions` or `--missing` benchmarks the release the
+CLI came from, freshly installed from npm rather than the copy you have. If `rocksdb-js-bench` is
+not on `PATH`, it prints how to install it and, in a terminal, offers to run it once through
+`npm exec`. Run from a rocksdb-js checkout, it runs that checkout's `benchmark/cli` build
+(`pnpm build`) instead, never an installed copy. It does not run on Windows. A database directory
+named `bench` or `benchmark` is addressed as `./bench` or `./benchmark`.
+
+```bash
+rocksdb-js bench run                       # benchmark this release
+rocksdb-js bench run --versions '>=2.10.0' # and every release in a range
+rocksdb-js bench --help                    # the benchmark CLI's own options
+```
 
 ## Development
 

@@ -26,6 +26,9 @@
 - [Transaction-log abort markers](src/binding/transaction_log/DESIGN.md#abort-markers) — a logged
   transaction that ends without committing gets its batch marked, synced, before its position is
   released; failures fail closed.
+- [Transaction-log last committed transaction](src/binding/transaction_log/DESIGN.md#last-committed-transaction)
+  — each pending watermark key carries the last readable batch released behind it, published when
+  the head passes.
 - [Write-intent refusal](src/binding/transaction/DESIGN.md#write-intent-refusal) — with abort
   markers and `transactionLogWriteIntents` on, an attempt behind an older write intent is refused
   before it logs.
@@ -58,3 +61,6 @@
 - [C++ exceptions in async work](src/binding/napi/DESIGN.md#c-exceptions-in-async-work): async entry
   points, execute and complete callbacks turn an exception into a rejection, and what each wrapped
   entry must own for that to be safe.
+- [Benchmark CLI](benchmark/cli/DESIGN.md): benchmark ids are static, feature gates come from the
+  release table rather than probing, the workload hash covers every module a benchmark reaches, and
+  a failed worker fails its benchmark.

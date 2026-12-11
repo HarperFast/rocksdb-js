@@ -1475,8 +1475,8 @@ export class RocksDatabase extends DBI<DBITransactional> {
 	 * The view's store is derived by {@link Store#createColumnFamilyStore}, which
 	 * builds an independent store of the same class with its own codec state (so
 	 * views never share a mutable encoder/decoder) and inherits the options this
-	 * store was constructed with; pass `options` to override them for this column
-	 * family. A database configured with a pre-constructed encoder/decoder
+	 * store was constructed with, except `createColumnFamilies`; pass `options`
+	 * to override them for this column family. A database configured with a pre-constructed encoder/decoder
 	 * instance cannot derive views (its state would be shared) — use an encoder
 	 * factory (`{ Encoder }`) or a named `encoding`, or override
 	 * `createColumnFamilyStore` on a custom `Store`.

@@ -7,13 +7,16 @@ import {
 	validateTransactionLogStore,
 	versions,
 } from '../dist/index.mjs';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { mkdir, readdir, stat } from 'node:fs/promises';
+import { constants as osConstants } from 'node:os';
 import { join, resolve } from 'node:path';
 import { stderr, stdin, stdout } from 'node:process';
 import { createInterface } from 'node:readline/promises';
 import repl from 'node:repl';
+import { fileURLToPath } from 'node:url';
 import { inspect, parseArgs, stripVTControlCharacters, styleText } from 'node:util';
 
 const BACKUP_SUBCOMMANDS = ['backup', 'restore', 'verify', 'delete', 'purge'];
@@ -231,12 +234,23 @@ function resolveAccess(def, args) {
 	return typeof def.access === 'function' ? def.access(args) : def.access;
 }
 
+// `bench` runs the benchmark CLI with its arguments untouched: they are that CLI's options, not
+// this one's, so none of them are parsed here.
+const BENCH_PACKAGE = '@harperfast/rocksdb-js-bench';
+const BENCH_BIN = 'rocksdb-js-bench';
+// The benchmark CLI major this release's `bench` forwards to.
+const BENCH_RANGE = '^0';
+const BENCH_SELECTORS = ['--version', '--versions', '--missing'];
+const BENCH_SIGNALS = ['SIGINT', 'SIGTERM', 'SIGHUP'];
+const NPM_VIEW_TIMEOUT_MS = 30_000;
+const benchMode = process.argv[2] === 'bench' || process.argv[2] === 'benchmark';
+
 let argv;
 let positionals;
 try {
 	({ values: argv, positionals } = parseArgs({
 		allowPositionals: true,
-		args: process.argv.slice(2),
+		args: benchMode ? [] : process.argv.slice(2),
 		options: {
 			column: { type: 'string', short: 'c' },
 			help: { type: 'boolean', short: 'h' },
@@ -1237,14 +1251,27 @@ async function runCommand(def, args) {
 	await emitResult(def, result);
 }
 
+const USAGE_FORMS = [
+	['rocksdb-js [dbpath] [options]', 'Start the interactive REPL'],
+	['rocksdb-js [dbpath] <command> [args...] [options]', 'Run one command and exit'],
+	['rocksdb-js bench [args...]', 'Benchmark published releases'],
+];
+
 function printHelp(log = console.log) {
+	const width = Math.max(...USAGE_FORMS.map(([form]) => form.length));
+	const usage = USAGE_FORMS.map(([form, summary]) => `  ${hl(form.padEnd(width))} ${summary}`);
 	log(`Usage:
-  ${hl('rocksdb-js [dbpath] [options]')}                    Start the interactive REPL
-  ${hl('rocksdb-js [dbpath] <command> [args...] [options]')} Run one command and exit
+${usage.join('\n')}
 
 ${hl('dbpath')} defaults to the current directory. If the first argument is a command name, the
 current directory is used; address a database directory that shares a command's name as
 ${hl('./<name>')}. Put ${hl('--')} before arguments that start with "-".
+
+${hl('bench')} (or ${hl('benchmark')}) runs ${BENCH_BIN} from ${BENCH_PACKAGE} with its arguments
+unchanged; ${hl('rocksdb-js bench --help')} lists them. ${hl('bench run')} without a release benchmarks
+v${versions['rocksdb-js']}, freshly installed from npm, not a working tree (that is ${hl('pnpm bench')}). If
+${BENCH_BIN} is not installed, it offers to run it through npm exec. In a rocksdb-js checkout it
+runs that checkout's build (${hl('pnpm build')}) instead.
 
 A one-shot command prints its result to stdout and errors to stderr, and exits 0 on
 success, 1 on failure, and 2 on a usage error. Commands that only read open the database
@@ -1265,7 +1292,10 @@ Commands:`);
 		COMMANDS.map(({ name, usage, summary, replOnly }) => ({
 			command: commandSignature(name, usage),
 			summary: replOnly ? `${summary} (REPL only)` : summary,
-		})),
+		})).concat({
+			command: 'bench [args...]',
+			summary: 'Benchmark published releases (no dbpath; not in the REPL)',
+		}),
 		log
 	);
 	log(`
@@ -1275,7 +1305,180 @@ Examples:
   ${hl('rocksdb-js ./data get user:1 --json')}      Print one value as JSON
   ${hl('rocksdb-js ./data -c users query a m')}     Query a range of the "users" column family
   ${hl('rocksdb-js ./data verify-logs')}            Exit non-zero if any transaction log is invalid
-  ${hl('rocksdb-js ./data backups ./bk backup')}    Create a backup in ./bk`);
+  ${hl('rocksdb-js ./data backups ./bk backup')}    Create a backup in ./bk
+  ${hl('rocksdb-js bench run')}                     Benchmark the installed release`);
+}
+
+/** Without a release selector, `bench run` benchmarks the release this CLI came from. */
+function benchArgs(args) {
+	if (args[0] !== 'run') return args;
+	const end = args.indexOf('--');
+	const options = end === -1 ? args : args.slice(0, end);
+	const selected = options.some((arg) =>
+		BENCH_SELECTORS.some((flag) => arg === flag || arg.startsWith(`${flag}=`))
+	);
+	return selected ? args : ['run', '--version', versions['rocksdb-js'], ...args.slice(1)];
+}
+
+function shellQuote(arg) {
+	return /^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`;
+}
+
+/** Runs a command on this terminal; resolves its exit code, or the spawn error. */
+function forward(command, args) {
+	return new Promise((resolvePromise) => {
+		const child = spawn(command, args, { stdio: 'inherit' });
+		// A terminal's Ctrl-C reaches the child directly, and the benchmark CLI counts this forwarded
+		// copy, arriving just after, as the same signal. A signal sent to this process alone is passed
+		// on, and this process waits for the child's cleanup either way.
+		const onSignal = (signal) => child.kill(signal);
+		for (const signal of BENCH_SIGNALS) process.on(signal, onSignal);
+		const settle = (result) => {
+			for (const signal of BENCH_SIGNALS) process.off(signal, onSignal);
+			resolvePromise(result);
+		};
+		child.once('error', (error) => {
+			if (child.pid === undefined) settle({ error });
+		});
+		child.once('exit', (code, signal) =>
+			settle({ code: code ?? 128 + (osConstants.signals[signal] ?? 0) })
+		);
+	});
+}
+
+function benchNpmEnv() {
+	return Object.fromEntries(
+		Object.entries(process.env).filter(([key]) => key.toUpperCase() !== 'ROCKSDB_JS_BENCH_TOKEN')
+	);
+}
+
+/** 'published', 'unpublished', or 'unknown' when npm cannot say (missing, offline, slow). */
+function benchAvailability() {
+	return new Promise((resolvePromise) => {
+		let output = '';
+		let child;
+		try {
+			child = spawn('npm', ['view', `${BENCH_PACKAGE}@${BENCH_RANGE}`, 'version', '--json'], {
+				stdio: ['ignore', 'pipe', 'pipe'],
+				env: benchNpmEnv(),
+				timeout: NPM_VIEW_TIMEOUT_MS,
+			});
+		} catch {
+			resolvePromise('unknown');
+			return;
+		}
+		child.stdout.on('data', (chunk) => (output += chunk));
+		child.stderr.on('data', (chunk) => (output += chunk));
+		child.once('error', () => resolvePromise('unknown'));
+		child.once('close', (code, signal) => {
+			if (signal) resolvePromise('unknown');
+			else if (code === 0) resolvePromise(output.trim() ? 'published' : 'unpublished');
+			// No release in the range is a 404 as well.
+			else resolvePromise(/\bE404\b/.test(output) ? 'unpublished' : 'unknown');
+		});
+	});
+}
+
+/** Fetches the benchmark CLI into npm's cache and resolves its binary's path. */
+function npmExecBinPath() {
+	return new Promise((resolvePromise, reject) => {
+		const child = spawn(
+			'npm',
+			[
+				'exec',
+				'--yes',
+				`--package=${BENCH_PACKAGE}@${BENCH_RANGE}`,
+				'-c',
+				`command -v ${BENCH_BIN}`,
+			],
+			{ stdio: ['ignore', 'pipe', 'inherit'], env: benchNpmEnv() }
+		);
+		let output = '';
+		child.stdout.on('data', (chunk) => (output += chunk));
+		child.once('error', reject);
+		child.once('close', (code) => {
+			const binPath = output.trim().split('\n').at(-1);
+			resolvePromise(code === 0 && binPath ? binPath : undefined);
+		});
+	});
+}
+
+/** This checkout's benchmark CLI entry point; a published rocksdb-js ships no `benchmark/cli`. */
+function checkoutBenchCli() {
+	const dir = fileURLToPath(new URL('../benchmark/cli/', import.meta.url));
+	let pkg;
+	try {
+		pkg = JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'));
+	} catch {
+		return undefined;
+	}
+	return pkg.name === BENCH_PACKAGE ? join(dir, pkg.bin[BENCH_BIN]) : undefined;
+}
+
+async function runBench(rawArgs) {
+	if (process.platform === 'win32') {
+		throw new CLIError(
+			`"rocksdb-js bench" does not run on Windows yet; run ${BENCH_BIN} directly.`
+		);
+	}
+	const args = benchArgs(rawArgs);
+	// A checkout runs its own benchmark CLI, never an installed one that may be another version.
+	const checkoutCli = checkoutBenchCli();
+	if (checkoutCli) {
+		if (!existsSync(checkoutCli)) {
+			const root = resolve(fileURLToPath(new URL('..', import.meta.url)));
+			throw new CLIError(
+				`This checkout's ${BENCH_BIN} is not built; build it with:\n` +
+					`  pnpm -C ${shellQuote(root)} build:bench-cli`
+			);
+		}
+		const result = await forward(process.execPath, [checkoutCli, ...args]);
+		if (result.error) throw result.error;
+		return result.code;
+	}
+	const installed = await forward(BENCH_BIN, args);
+	if (!installed.error) return installed.code;
+	if (installed.error.code !== 'ENOENT') throw installed.error;
+
+	const availability = await benchAvailability();
+	if (availability === 'unpublished') {
+		throw new CLIError(
+			`${BENCH_PACKAGE}@${BENCH_RANGE} is not published to npm yet, so there is nothing to run.\n` +
+				'See https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli'
+		);
+	}
+	const npmExec = [
+		'npm',
+		'exec',
+		'--yes',
+		`--package=${BENCH_PACKAGE}@${BENCH_RANGE}`,
+		'--',
+		BENCH_BIN,
+		...args,
+	];
+	console.error(
+		`${BENCH_BIN} is not installed. Install it with:\n` +
+			`  npm install --global ${shellQuote(`${BENCH_PACKAGE}@${BENCH_RANGE}`)}\n` +
+			`or run it once without installing:\n  ${npmExec.map(shellQuote).join(' ')}`
+	);
+	// Downloading and running a package is the user's call, so only a terminal is asked.
+	if (availability !== 'published' || !stdin.isTTY || !stdout.isTTY) return 1;
+	const prompt = createInterface({ input: stdin, output: stdout });
+	// A hung-up terminal reports a stdin error and never answers, so the error answers no.
+	const hangUp = new AbortController();
+	prompt.on('error', () => hangUp.abort());
+	const answer = await prompt
+		.question('Run it now with npm exec? [y/N] ', { signal: hangUp.signal })
+		.catch(() => '');
+	prompt.close();
+	if (!/^y(es)?$/i.test(answer.trim())) return 1;
+	// npm passes on only SIGINT and SIGTERM, so it fetches the package and names its binary, which
+	// then runs directly: any signal sent to this process reaches the benchmark CLI itself.
+	const binPath = await npmExecBinPath();
+	if (!binPath) throw new CLIError(`npm exec did not report where it put ${BENCH_BIN}`);
+	const result = await forward(binPath, args);
+	if (result.error) throw result.error;
+	return result.code;
 }
 
 function versionString() {
@@ -1355,6 +1558,16 @@ async function runREPL() {
 }
 
 async function main() {
+	if (benchMode) {
+		try {
+			process.exitCode = await runBench(process.argv.slice(3));
+		} catch (error) {
+			reportError(error);
+			process.exitCode = 1;
+		}
+		return;
+	}
+
 	// `rocksdb-js db query | head` closes the pipe early; that is not a failure.
 	// macOS stdio sockets can report ENOTCONN instead of EPIPE.
 	stdout.on('error', (error) => {

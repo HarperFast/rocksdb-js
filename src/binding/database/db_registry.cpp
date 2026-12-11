@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <optional>
 #include <cstdio>
@@ -605,6 +606,72 @@ static unsigned columnFamilyReclaimWaitMs() {
 	return ms;
 }
 
+/** Only a cold open lists a family committed without a usable handle. Caller holds `columnsMutex`. */
+static std::string describeUnopenedColumnFamilies(const DBDescriptor& descriptor, const std::vector<std::string>& names) {
+	if (std::all_of(names.begin(), names.end(), [&](const std::string& name) {
+			return descriptor.columns.find(name) != descriptor.columns.end();
+		})) {
+		return "";
+	}
+	std::vector<std::string> onDisk;
+	if (!rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), descriptor.identityPath, &onDisk).ok()) {
+		return "; if this create committed a column family without opening it, that family opens once every handle "
+			   "on \"" +
+			descriptor.path + "\" is closed";
+	}
+	std::string message;
+	for (const std::string& name : names) {
+		if (descriptor.columns.find(name) == descriptor.columns.end() &&
+			std::find(onDisk.begin(), onDisk.end(), name) != onDisk.end()) {
+			message += "; column family \"" + name + "\" exists but is not open, and opens once every handle on \"" +
+				descriptor.path + "\" is closed";
+		}
+	}
+	return message;
+}
+
+/** Enforces AGENTS invariant 39. */
+static void throwIfVerificationTableConflict(
+	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
+	const DBOptions& options
+) {
+	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
+	if (optsOut && columnDescriptor->verificationTable) {
+		const uint32_t verifying = columnDescriptor->verifyingHandles.load();
+		if (verifying > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is open with verificationTable through " +
+					std::to_string(verifying) + " handle(s) in this process; open it with verificationTable: true or " +
+					"leave the option unset, or close those handles first"
+			);
+		}
+	}
+	// A write staged through a non-participating handle holds no write intent.
+	// Handles before writers: staging precedes its handle's close() on the
+	// owner thread (core/DESIGN.md, participation).
+	if (options.verificationTable && !columnDescriptor->verificationTable) {
+		const uint32_t nonVerifying = columnDescriptor->nonVerifyingHandles.load();
+		if (nonVerifying > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" is already open without verificationTable through " +
+					std::to_string(nonVerifying) + " handle(s) in this process; first close those handles and let " +
+					"transactions that wrote through them finish, then retry opening with verificationTable: true"
+			);
+		}
+		const uint32_t writers = columnDescriptor->nonVerifyingWriters->writers();
+		if (writers > 0) {
+			throw rocksdb_js::DBException(
+				"ERR_VERIFICATION_TABLE_CONFLICT",
+				"Column family \"" + columnDescriptor->name + "\" was open without verificationTable and " +
+					std::to_string(writers) + " transaction(s) holding a write staged through it have not finished; " +
+					"retry the open once they commit or abort"
+			);
+		}
+	}
+}
+
 /**
  * Initialize the singleton instance of the registry.
  */
@@ -988,6 +1055,16 @@ void DBRegistry::OpenDB(
 				retiringCondition->wait_for(lock, std::chrono::milliseconds(20));
 				continue;
 			}
+			if (entry.descriptor->optionsFileStale) {
+				rocksdb::Status saveStatus = rocksdb_js::saveOptionsFile(entry.descriptor->db);
+				if (!saveStatus.ok()) {
+					throw rocksdb_js::DBException(
+						"The OPTIONS file of \"" + path + "\" was not saved after a failed column family create, " +
+						"and saving it again failed: " + saveStatus.ToString()
+					);
+				}
+				entry.descriptor->optionsFileStale = false;
+			}
 			bool columnExists = false;
 			for (auto& it : entry.descriptor->columns) {
 				columns[it.first] = it.second;
@@ -996,44 +1073,7 @@ void DBRegistry::OpenDB(
 					columnExists = true;
 				}
 			}
-			if (!columnExists) {
-				if (entry.descriptor->readOnly) {
-					throw rocksdb_js::DBException("Column family \"" + name + "\" not found: cannot create column family in read-only mode");
-				}
-				DEBUG_LOG("%p DBRegistry::OpenDB Creating column family \"%s\"\n", instance, name.c_str());
-				// Preserve retained settings while applying every per-CF option from
-				// the handle creating this family. "Attached" is the descriptor's own record, not
-				// RocksDB's sanitized DBOptions: SanitizeOptions fills a missing manager with a
-				// disabled WriteBufferManager(0), so GetDBOptions().write_buffer_manager is never
-				// null post-open and would clamp every late family regardless of whether one was
-				// ever configured (#823).
-				const rocksdb::WriteBufferManager* attached = entry.descriptor->attachedWriteBufferManager;
-				auto settings = DBSettings::getInstance().snapshotForColumnFamily(!options.noBlockCache, attached);
-				auto cfOptions = buildColumnFamilyOptions(
-					options,
-					attached,
-					settings.writeBufferManagerBudget,
-					std::move(settings.blockCache),
-					entry.descriptor->cfOptions
-				);
-				if (options.compression) {
-					cfOptions.compression = *options.compression;
-					cfOptions.blob_compression_type = *options.compression;
-					cfOptions.compression_opts.level = options.compressionLevel
-						? *options.compressionLevel
-						: rocksdb::CompressionOptions::kDefaultCompressionLevel;
-				}
-				auto column = rocksdb_js::createRocksDBColumnFamily(
-					entry.descriptor->db, name, cfOptions
-				);
-				auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
-					column,
-					name,
-					entry.descriptor->db->GetOptions(column.get()).max_write_buffer_size_to_maintain
-				);
-				columns[name] = columnDescriptor;
-				entry.descriptor->columns[name] = columnDescriptor;
-			} else if (options.compressionExplicit && options.compression) {
+			if (columnExists && options.compressionExplicit && options.compression) {
 				// The column family is already open in this process (the DBDescriptor
 				// is process-global and shared across handles/envs). Compression is
 				// fixed per column family at creation, so a second open explicitly
@@ -1071,6 +1111,69 @@ void DBRegistry::OpenDB(
 					);
 				}
 			}
+			// A listed family whose previous generation is retiring is left to its own
+			// open, which reclaims that generation first.
+			const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(
+				name,
+				options.createColumnFamilies,
+				[&](const std::string& family) {
+					return columns.find(family) == columns.end() && !entry.descriptor->findRetiringLocked(family);
+				}
+			);
+			if (!names.empty()) {
+				if (entry.descriptor->readOnly) {
+					throw rocksdb_js::DBException("Column family \"" + names[0] + "\" not found: cannot create column family in read-only mode");
+				}
+				// An open refused for its existing target must not create siblings first.
+				if (columnExists) {
+					throwIfVerificationTableConflict(columns[name], options);
+				}
+				DEBUG_LOG("%p DBRegistry::OpenDB Creating %zu column families, starting with \"%s\"\n", instance, names.size(), names[0].c_str());
+				// Preserve retained settings while applying every per-CF option from
+				// the handle creating this family. "Attached" is the descriptor's own record, not
+				// RocksDB's sanitized DBOptions: SanitizeOptions fills a missing manager with a
+				// disabled WriteBufferManager(0), so GetDBOptions().write_buffer_manager is never
+				// null post-open and would clamp every late family regardless of whether one was
+				// ever configured (#823).
+				const rocksdb::WriteBufferManager* attached = entry.descriptor->attachedWriteBufferManager;
+				auto settings = DBSettings::getInstance().snapshotForColumnFamily(!options.noBlockCache, attached);
+				auto cfOptions = buildColumnFamilyOptions(
+					options,
+					attached,
+					settings.writeBufferManagerBudget,
+					std::move(settings.blockCache),
+					entry.descriptor->cfOptions
+				);
+				if (options.compression) {
+					cfOptions.compression = *options.compression;
+					cfOptions.blob_compression_type = *options.compression;
+					cfOptions.compression_opts.level = options.compressionLevel
+						? *options.compressionLevel
+						: rocksdb::CompressionOptions::kDefaultCompressionLevel;
+				}
+				std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>> created;
+				entry.descriptor->optionsFileStale = true;
+				rocksdb::Status createStatus = rocksdb_js::createRocksDBColumnFamilies(
+					entry.descriptor->db, names, cfOptions, entry.descriptor->mode == DBMode::Optimistic, created
+				);
+				// Registered even when the status failed: they exist in RocksDB, and an
+				// unregistered one would make every later open of it fail "already exists".
+				for (const std::shared_ptr<rocksdb::ColumnFamilyHandle>& column : created) {
+					auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
+						column,
+						column->GetName(),
+						entry.descriptor->db->GetOptions(column.get()).max_write_buffer_size_to_maintain
+					);
+					columns[column->GetName()] = columnDescriptor;
+					entry.descriptor->columns[column->GetName()] = columnDescriptor;
+				}
+				if (!createStatus.ok()) {
+					throw rocksdb_js::DBException(
+						createStatus.ToString() + describeUnopenedColumnFamilies(*entry.descriptor, names)
+					);
+				}
+				entry.descriptor->optionsFileStale = false;
+			}
 		} else {
 			try {
 				entry.descriptor = DBDescriptor::open(path, identityPath, options);
@@ -1103,46 +1206,12 @@ void DBRegistry::OpenDB(
 		columnDescriptor = columns[rocksdb::kDefaultColumnFamilyName];
 	}
 
-	// AGENTS invariant 39. With no participant attached, an explicit opt-out
-	// ends participation; the next opt-in's checks below settle their slots.
+	throwIfVerificationTableConflict(columnDescriptor, options);
 	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
-	if (optsOut && columnDescriptor->verificationTable) {
-		const uint32_t verifying = columnDescriptor->verifyingHandles.load();
-		if (verifying > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" is open with verificationTable through " +
-					std::to_string(verifying) + " handle(s) in this process; open it with verificationTable: true or " +
-					"leave the option unset, or close those handles first"
-			);
-		}
-	}
-	// A write staged through a non-participating handle holds no write intent.
-	// Handles before writers: staging precedes its handle's close() on the
-	// owner thread (core/DESIGN.md, participation).
-	if (options.verificationTable && !columnDescriptor->verificationTable) {
-		const uint32_t nonVerifying = columnDescriptor->nonVerifyingHandles.load();
-		if (nonVerifying > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" is already open without verificationTable through " +
-					std::to_string(nonVerifying) + " handle(s) in this process; first close those handles and let " +
-					"transactions that wrote through them finish, then retry opening with verificationTable: true"
-			);
-		}
-		const uint32_t writers = columnDescriptor->nonVerifyingWriters->writers();
-		if (writers > 0) {
-			throw rocksdb_js::DBException(
-				"ERR_VERIFICATION_TABLE_CONFLICT",
-				"Column family \"" + columnDescriptor->name + "\" was open without verificationTable and " +
-					std::to_string(writers) + " transaction(s) holding a write staged through it have not finished; " +
-					"retry the open once they commit or abort"
-			);
-		}
-		if (columnDescriptor->nonVerifyingHandleDetached.load()) {
-			if (VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw()) {
-				vt->settleAllSlots();
-			}
+	if (options.verificationTable && !columnDescriptor->verificationTable &&
+		columnDescriptor->nonVerifyingHandleDetached.load()) {
+		if (VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw()) {
+			vt->settleAllSlots();
 		}
 	}
 	const bool participates = options.verificationTable || (!optsOut && columnDescriptor->verificationTable);

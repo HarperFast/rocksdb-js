@@ -2576,7 +2576,7 @@ napi_value Database::ListLogs(napi_env env, napi_callback_info info) {
 /**
  * Opens the RocksDB database. This must be called before any data methods are called.
  */
-napi_value Database::Open(napi_env env, napi_callback_info info) {
+static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_METHOD_ARGV(2);
 	UNWRAP_DB_HANDLE();
 
@@ -2584,9 +2584,18 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 		// already open
 		NAPI_RETURN_UNDEFINED();
 	}
+	if ((*dbHandle)->opening) {
+		::napi_throw_error(env, nullptr, "Cannot open the database while it is already opening");
+		return nullptr;
+	}
 	if (!throwIfOperationInFlight(env, **dbHandle, "Cannot open the database during one of its own operations")) {
 		return nullptr;
 	}
+	struct OpeningScope {
+		DBHandle& handle;
+		~OpeningScope() { this->handle.opening = false; }
+	} openingScope{ **dbHandle };
+	(*dbHandle)->opening = true;
 
 	NAPI_GET_STRING(argv[0], path, "Database path is required");
 	const napi_value options = argv[1];
@@ -2690,6 +2699,37 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 	}
 
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "name", dbHandleOptions.name));
+	{
+		napi_value list;
+		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "createColumnFamilies", &list));
+		napi_valuetype listType;
+		NAPI_STATUS_THROWS(::napi_typeof(env, list, &listType));
+		if (listType != napi_undefined && listType != napi_null) {
+			bool isArray = false;
+			NAPI_STATUS_THROWS(::napi_is_array(env, list, &isArray));
+			if (!isArray) {
+				::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of column family names");
+				return nullptr;
+			}
+			uint32_t length = 0;
+			NAPI_STATUS_THROWS(::napi_get_array_length(env, list, &length));
+			for (uint32_t i = 0; i < length; ++i) {
+				napi_value element;
+				NAPI_STATUS_THROWS(::napi_get_element(env, list, i, &element));
+				napi_valuetype elementType;
+				NAPI_STATUS_THROWS(::napi_typeof(env, element, &elementType));
+				std::string columnName;
+				if (elementType == napi_string) {
+					NAPI_STATUS_THROWS(rocksdb_js::getString(env, element, columnName));
+				}
+				if (columnName.empty()) {
+					::napi_throw_type_error(env, nullptr, "createColumnFamilies must be an array of non-empty column family names");
+					return nullptr;
+				}
+				dbHandleOptions.createColumnFamilies.push_back(std::move(columnName));
+			}
+		}
+	}
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "noBlockCache", dbHandleOptions.noBlockCache));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "readOnly", dbHandleOptions.readOnly));
 
@@ -2927,6 +2967,19 @@ napi_value Database::Open(napi_env env, napi_callback_info info) {
 	}
 
 	NAPI_RETURN_UNDEFINED();
+}
+
+napi_value Database::Open(napi_env env, napi_callback_info info) {
+	// Parsing the options allocates; an exception must not cross the N-API boundary.
+	try {
+		return openDatabase(env, info);
+	} catch (const std::exception& e) {
+		::napi_throw_error(env, nullptr, e.what());
+		return nullptr;
+	} catch (...) {
+		::napi_throw_error(env, nullptr, "Database open failed with an unknown native error");
+		return nullptr;
+	}
 }
 
 /**

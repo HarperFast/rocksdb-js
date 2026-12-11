@@ -531,6 +531,12 @@ const stats: TransactionLogStats = log.getStats();
   `RangeError` until the next commit; see `startPosition` in the README.
   - `sequence: number` The log file sequence number.
   - `offset: number` The byte offset within that file.
+- `lastCommittedTransaction: object | undefined` The last transaction a query returns before
+  `lastCommittedPosition`, from the same publication: the `transaction` of `log.getLastCommitted()`
+  (see the README for when it is `undefined`), which is the call to use when reading it often.
+  - `sequence: number` The log file the transaction's first entry is in.
+  - `offset: number` The byte offset of that entry.
+  - `timestamp: number` The transaction's timestamp, carried by each of its entries.
 - `purge: object`
   - `oldestFileAgeMs: number` Age in milliseconds of the oldest file on disk.
   - `purgeableFiles: number` Number of files past the retention threshold that lie entirely at or

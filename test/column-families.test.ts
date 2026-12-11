@@ -1,6 +1,13 @@
-import { RocksDatabase, Store } from '../src/index.ts';
+import {
+	type CompressionAlgorithm,
+	RocksDatabase,
+	Store,
+	getRegistryStatus,
+	supportedCompression,
+} from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { rmSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 describe('Column Families', () => {
@@ -35,6 +42,527 @@ describe('Column Families', () => {
 			expect(db.columns).toEqual(['default', 'foo']);
 			expect(db2.columns).toEqual(['default', 'foo']);
 		}));
+});
+
+describe('Creating column families together (createColumnFamilies)', () => {
+	const optionsFileNumber = (dbPath: string) =>
+		Math.max(
+			...readdirSync(dbPath)
+				.filter((file) => /^OPTIONS-\d+$/.test(file))
+				.map((file) => Number(file.slice('OPTIONS-'.length)))
+		);
+
+	const newestOptionsFile = (dbPath: string) =>
+		readFileSync(
+			join(dbPath, `OPTIONS-${String(optionsFileNumber(dbPath)).padStart(6, '0')}`),
+			'utf8'
+		);
+
+	const sorted = (names: string[]) => [...names].sort();
+
+	it('should create the listed families with the one the first open creates', () =>
+		dbRunner(
+			{ dbOptions: [{ name: 't/', createColumnFamilies: ['t/a', 't/b'] }] },
+			async ({ db }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			}
+		));
+
+	it('should create the listed families with one a later open creates', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{},
+					{ name: 't/', createColumnFamilies: ['t/a', 't/b', 't/a', 't/', 'default'] },
+				],
+			},
+			async ({ db }, { db: table, dbPath }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+				const index = RocksDatabase.open(dbPath, { name: 't/a' });
+				try {
+					await table.put('k', 'table');
+					await index.put('k', 'index');
+					expect(table.get('k')).toBe('table');
+					expect(index.get('k')).toBe('index');
+				} finally {
+					index.close();
+				}
+			}
+		));
+
+	it('should write the OPTIONS file once for the whole list', () => {
+		const dbPath = generateDBPath();
+		const opened = [RocksDatabase.open(dbPath)];
+		try {
+			let before = optionsFileNumber(dbPath);
+			opened.push(RocksDatabase.open(dbPath, { name: 'one' }));
+			const oneFamily = optionsFileNumber(dbPath) - before;
+			before = optionsFileNumber(dbPath);
+			opened.push(
+				RocksDatabase.open(dbPath, {
+					name: 't/',
+					createColumnFamilies: ['t/a', 't/b', 't/c', 't/d'],
+				})
+			);
+			expect(optionsFileNumber(dbPath) - before).toBe(oneFamily);
+		} finally {
+			for (const handle of opened.reverse()) {
+				handle.close();
+			}
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it.skipIf(!supportedCompression.includes('lz4'))(
+		"should create the listed families with this open's compression",
+		() =>
+			dbRunner(
+				{ dbOptions: [{}, { name: 't/', compression: 'none', createColumnFamilies: ['t/a'] }] },
+				async (_, { dbPath }) => {
+					const listed = RocksDatabase.open(dbPath, { name: 't/a' });
+					const plain = RocksDatabase.open(dbPath, { name: 'plain' });
+					try {
+						expect(listed.compression).toEqual({ algorithm: 'none' });
+						expect(plain.compression).not.toEqual({ algorithm: 'none' });
+					} finally {
+						plain.close();
+						listed.close();
+					}
+				}
+			)
+	);
+
+	it('should create the missing listed families when the named family exists', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{ name: 't/', createColumnFamilies: ['t/a'] },
+					{ name: 't/', createColumnFamilies: ['t/a', 't/b'] },
+				],
+			},
+			async (_, { db: later }) => {
+				expect(sorted(later.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			}
+		));
+
+	it('should create the listed families with a new database', () =>
+		dbRunner({ dbOptions: [{ createColumnFamilies: ['t/a', 't/b'] }] }, async ({ db }) => {
+			expect(sorted(db.columns)).toEqual(['default', 't/a', 't/b']);
+		}));
+
+	it('should not recreate a dropped family when the handle reopens', async () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/a'] });
+			try {
+				const index = RocksDatabase.open(dbPath, { name: 't/a' });
+				try {
+					await index.drop();
+				} finally {
+					index.close();
+				}
+			} finally {
+				db.close();
+			}
+			db.open();
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/']);
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should refuse to create a listed family in read-only mode', () => {
+		const dbPath = generateDBPath();
+		try {
+			RocksDatabase.open(dbPath, { name: 't/' }).close();
+			expect(() =>
+				RocksDatabase.open(dbPath, { name: 't/', readOnly: true, createColumnFamilies: ['t/a'] })
+			).toThrow('Column family "t/a" not found: cannot create column family in read-only mode');
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should create nothing when the open is refused for a verificationTable conflict', () => {
+		const dbPath = generateDBPath();
+		const participant = RocksDatabase.open(dbPath, { name: 't/', verificationTable: true });
+		try {
+			expect(() =>
+				RocksDatabase.open(dbPath, {
+					name: 't/',
+					verificationTable: false,
+					createColumnFamilies: ['t/a'],
+				})
+			).toThrow(expect.objectContaining({ code: 'ERR_VERIFICATION_TABLE_CONFLICT' }));
+			expect(sorted(participant.columns)).toEqual(['default', 't/']);
+		} finally {
+			participant.close();
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should create the listed families in a pessimistic database', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{ pessimistic: true },
+					{ name: 't/', pessimistic: true, createColumnFamilies: ['t/a', 't/b'] },
+				],
+			},
+			async ({ db }, { dbPath }) => {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+				const index = RocksDatabase.open(dbPath, { name: 't/b', pessimistic: true });
+				try {
+					await index.transaction(async (txn) => {
+						txn.putSync('k', 'index');
+					});
+					expect(index.get('k')).toBe('index');
+				} finally {
+					index.close();
+				}
+			}
+		));
+
+	it('should keep the created families across a reopen', () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/a'] });
+			db.close();
+			const reopened = RocksDatabase.open(dbPath);
+			try {
+				expect(sorted(reopened.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should not pass the list on to a view', async () => {
+		const dbPath = generateDBPath();
+		try {
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: ['t/z'] });
+			try {
+				const listed = RocksDatabase.open(dbPath, { name: 't/z' });
+				try {
+					await listed.drop();
+				} finally {
+					listed.close();
+				}
+				const view = db.use('v');
+				try {
+					expect(sorted(db.columns)).toEqual(['default', 't/', 'v']);
+				} finally {
+					view.close();
+				}
+			} finally {
+				db.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should read the list by index and stop at its first invalid name', () => {
+		const dbPath = generateDBPath();
+		try {
+			const listed = ['t/a'];
+			Object.defineProperty(listed, Symbol.iterator, {
+				value: function* () {
+					yield 't/z';
+				},
+			});
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: listed });
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				db.close();
+			}
+
+			let readPastInvalid = false;
+			const invalid: string[] = [''];
+			Object.defineProperty(invalid, 1, {
+				enumerable: true,
+				get() {
+					readPastInvalid = true;
+					return 't/b';
+				},
+			});
+			const rejected = new RocksDatabase(dbPath, { name: 't/', createColumnFamilies: invalid });
+			expect(readPastInvalid).toBe(false);
+			expect(() => rejected.open()).toThrow(
+				'createColumnFamilies must be an array of non-empty column family names'
+			);
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should read the list length once, as the native open does', () => {
+		const dbPath = generateDBPath();
+		try {
+			const growing: string[] = [];
+			Object.defineProperty(growing, 0, {
+				enumerable: true,
+				get() {
+					growing.push('t/b');
+					return 't/a';
+				},
+			});
+			const db = RocksDatabase.open(dbPath, { name: 't/', createColumnFamilies: growing });
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				db.close();
+			}
+
+			const shrinking: string[] = ['t/a', 't/b'];
+			Object.defineProperty(shrinking, 0, {
+				enumerable: true,
+				get() {
+					shrinking.length = 1;
+					return 't/a';
+				},
+			});
+			const rejected = new RocksDatabase(dbPath, { name: 't/', createColumnFamilies: shrinking });
+			try {
+				expect(() => rejected.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+			} finally {
+				rejected.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should read an accessor-backed list option once, and an inherited one', () => {
+		const dbPath = generateDBPath();
+		try {
+			let reads = 0;
+			const options = { name: 't/' };
+			Object.defineProperty(options, 'createColumnFamilies', {
+				enumerable: true,
+				get() {
+					reads++;
+					return ['t/a'];
+				},
+			});
+			const db = RocksDatabase.open(dbPath, options);
+			try {
+				expect(sorted(db.columns)).toEqual(['default', 't/', 't/a']);
+				expect(reads).toBe(1);
+			} finally {
+				db.close();
+			}
+			const inherited = RocksDatabase.open(
+				dbPath,
+				Object.create({ name: 't/', createColumnFamilies: ['t/b'] })
+			);
+			try {
+				expect(sorted(inherited.columns)).toEqual(['default', 't/', 't/a', 't/b']);
+			} finally {
+				inherited.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+		}
+	});
+
+	it('should refuse an open of the same handle from an option getter', () => {
+		const dbPath = generateDBPath();
+		const otherPath = generateDBPath();
+		try {
+			const db = new RocksDatabase(dbPath, { name: 't/' });
+			let nestedError: unknown;
+			const listed: string[] = [];
+			Object.defineProperty(listed, 0, {
+				enumerable: true,
+				get() {
+					try {
+						db.store.db.open(otherPath, {});
+					} catch (error) {
+						nestedError = error;
+					}
+					return 't/a';
+				},
+			});
+			// The native handle directly: the Store copies the list before the getter could run.
+			db.store.db.open(dbPath, { name: 't/', createColumnFamilies: listed });
+			try {
+				expect(String(nestedError)).toContain(
+					'Cannot open the database while it is already opening'
+				);
+				expect(existsSync(otherPath)).toBe(false);
+			} finally {
+				db.store.db.close();
+			}
+			const reopened = RocksDatabase.open(dbPath, { name: 't/' });
+			try {
+				expect(sorted(reopened.columns)).toEqual(['default', 't/', 't/a']);
+			} finally {
+				reopened.close();
+			}
+		} finally {
+			rmSync(dbPath, { force: true, recursive: true });
+			rmSync(otherPath, { force: true, recursive: true });
+		}
+	});
+
+	// With the directory read-only, a create appends to the MANIFEST file it already holds open,
+	// committing the family, and then cannot add the OPTIONS file. Root ignores the mode.
+	const readOnlyDirectoryFaults = process.platform !== 'win32' && process.getuid?.() !== 0;
+	const expectOpenToFail = (dbPath: string, options: object, message: RegExp) =>
+		expect(() => RocksDatabase.open(dbPath, options).close()).toThrow(message);
+	// registryStatus() returns columnFamilies as an object keyed by name.
+	const registeredFamilies = (dbPath: string) =>
+		Object.keys(
+			getRegistryStatus().find((entry) => entry.path.endsWith(basename(dbPath)))?.columnFamilies ??
+				{}
+		);
+	const expectReopenedCompression = (
+		dbPath: string,
+		options: { name: string; pessimistic?: boolean },
+		algorithm: string
+	) => {
+		// With one codec the reopen alone cannot tell a saved file from a fallback.
+		expect(newestOptionsFile(dbPath)).toContain(`[CFOptions "${options.name}"]`);
+		const reopened = RocksDatabase.open(dbPath, options);
+		try {
+			expect(reopened.compression.algorithm).toBe(algorithm);
+		} finally {
+			reopened.close();
+		}
+	};
+	const failBatchCreate = (
+		db: RocksDatabase,
+		dbPath: string,
+		pessimistic: boolean,
+		whileReadOnly?: () => void
+	) => {
+		// A cold reopen tells a saved codec from the base only when the build has another.
+		const compression = (supportedCompression.find(
+			(algorithm) => algorithm !== db.compression.algorithm
+		) ?? db.compression.algorithm) as CompressionAlgorithm;
+		const batch = { name: 't/', compression, createColumnFamilies: ['t/a'], pessimistic };
+		chmodSync(dbPath, 0o555);
+		try {
+			expectOpenToFail(dbPath, batch, /IO error/);
+			whileReadOnly?.();
+		} finally {
+			chmodSync(dbPath, 0o755);
+		}
+		return batch;
+	};
+
+	it.skipIf(!readOnlyDirectoryFaults)(
+		'should save the OPTIONS file before an open after a failed create succeeds',
+		() => {
+			const dbPath = generateDBPath();
+			try {
+				const db = RocksDatabase.open(dbPath);
+				let batch: ReturnType<typeof failBatchCreate>;
+				try {
+					batch = failBatchCreate(db, dbPath, false, () =>
+						expectOpenToFail(
+							dbPath,
+							{ name: 't/a' },
+							/was not saved after a failed column family create/
+						)
+					);
+					expect(registeredFamilies(dbPath)).toEqual(expect.arrayContaining(['t/', 't/a']));
+					// The retry creates nothing, so only the save before it can write OPTIONS; the last
+					// handle's close below would save it too.
+					const before = optionsFileNumber(dbPath);
+					RocksDatabase.open(dbPath, batch).close();
+					expect(optionsFileNumber(dbPath)).toBeGreaterThan(before);
+				} finally {
+					db.close();
+				}
+				expectReopenedCompression(dbPath, { name: 't/a' }, batch.compression);
+			} finally {
+				rmSync(dbPath, { force: true, recursive: true });
+			}
+		}
+	);
+
+	for (const pessimistic of [false, true]) {
+		it.skipIf(!readOnlyDirectoryFaults)(
+			`should save the OPTIONS file a failed create left unsaved when the database closes (pessimistic: ${pessimistic})`,
+			() => {
+				const dbPath = generateDBPath();
+				try {
+					const db = RocksDatabase.open(dbPath, { pessimistic });
+					let batch: ReturnType<typeof failBatchCreate>;
+					try {
+						batch = failBatchCreate(db, dbPath, pessimistic);
+					} finally {
+						db.close();
+					}
+					expectReopenedCompression(dbPath, { name: 't/', pessimistic }, batch.compression);
+				} finally {
+					rmSync(dbPath, { force: true, recursive: true });
+				}
+			}
+		);
+	}
+
+	it.skipIf(!readOnlyDirectoryFaults)(
+		'should name a family a failed create committed without a handle',
+		() => {
+			const dbPath = generateDBPath();
+			try {
+				const db = RocksDatabase.open(dbPath, { pessimistic: true });
+				try {
+					const unopened =
+						/column family "t\/" exists but is not open, and opens once every handle/;
+					chmodSync(dbPath, 0o555);
+					try {
+						expectOpenToFail(dbPath, { name: 't/', pessimistic: true }, unopened);
+					} finally {
+						chmodSync(dbPath, 0o755);
+					}
+					expectOpenToFail(dbPath, { name: 't/', pessimistic: true }, unopened);
+				} finally {
+					db.close();
+				}
+				RocksDatabase.open(dbPath, { name: 't/', pessimistic: true }).close();
+			} finally {
+				rmSync(dbPath, { force: true, recursive: true });
+			}
+		}
+	);
+
+	it('should reject a list that is not of non-empty names', () =>
+		dbRunner(
+			{
+				skipOpen: true,
+				dbOptions: [
+					// @ts-expect-error - intentionally invalid
+					{ name: 't/', createColumnFamilies: 't/a' },
+					// @ts-expect-error - intentionally invalid
+					{ name: 't/', createColumnFamilies: ['t/a', 1] },
+					{ name: 't/', createColumnFamilies: [''] },
+				],
+			},
+			async ({ db }, { db: db2 }, { db: db3 }) => {
+				expect(() => db.open()).toThrow(
+					'createColumnFamilies must be an array of column family names'
+				);
+				expect(() => db2.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+				expect(() => db3.open()).toThrow(
+					'createColumnFamilies must be an array of non-empty column family names'
+				);
+			}
+		));
 });
 
 describe('Column Family Views (use)', () => {

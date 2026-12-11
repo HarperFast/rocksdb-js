@@ -83,6 +83,98 @@ union LogPosition {
 	}
 };
 
+struct LoggedBatch final {
+	LogPosition start = { 0, 0 };
+	double timestamp = 0;
+
+	explicit operator bool() const {
+		return start.logSequenceNumber != 0;
+	}
+};
+
+/** The committed head and the last transaction a committed read returns before it. */
+struct LastCommitted final {
+	LogPosition end = { 0, 0 };
+	LoggedBatch transaction;
+};
+
+/**
+ * Publishes a `LastCommitted` to readers that take no lock. `publish()` callers are serialized by
+ * the store's dataSetsMutex. It writes the slot readers are not directed to, then directs them to
+ * it, so a publisher paused part-way leaves the previous publication readable. `read()` returns a
+ * value that was the published one at some point during the call, so successive reads never go
+ * backwards. It repeats when a publication moved the index during it. See DESIGN.md, "Last committed
+ * transaction".
+ */
+class LastCommittedCell final {
+public:
+	void publish(const LastCommitted& value) {
+		const auto same = [](const LogPosition& a, const LogPosition& b) {
+			return a.positionInLogFile == b.positionInLogFile && a.logSequenceNumber == b.logSequenceNumber;
+		};
+		if (same(this->published.end, value.end) && same(this->published.transaction.start, value.transaction.start) &&
+			this->published.transaction.timestamp == value.transaction.timestamp) {
+			return;
+		}
+		this->published = value;
+		const uint32_t next = this->current.load(std::memory_order_relaxed) ^ 1;
+		Slot& slot = this->slots[next];
+		slot.version.fetch_add(1);
+		slot.endOffset.store(value.end.positionInLogFile);
+		slot.endSequence.store(value.end.logSequenceNumber);
+		slot.startOffset.store(value.transaction.start.positionInLogFile);
+		slot.startSequence.store(value.transaction.start.logSequenceNumber);
+		slot.timestamp.store(value.transaction.timestamp);
+		slot.version.fetch_add(1);
+		this->current.store(next);
+	}
+
+	LastCommitted read() const {
+		for (;;) {
+			const uint32_t index = this->current.load();
+			const Slot& slot = this->slots[index];
+			const uint64_t before = slot.version.load();
+			if (before & 1) {
+				// only after `current` moved to the other slot, which is complete
+				continue;
+			}
+			LastCommitted value;
+			value.end = { slot.endOffset.load(), slot.endSequence.load() };
+			value.transaction.start = { slot.startOffset.load(), slot.startSequence.load() };
+			value.transaction.timestamp = slot.timestamp.load();
+			// The index check rejects a slot refilled for a publication that has not moved the
+			// index yet: returning it would let the next read, still directed at the other slot,
+			// go backwards.
+			if (slot.version.load() == before && this->current.load() == index) {
+				return value;
+			}
+		}
+	}
+
+private:
+	struct Slot final {
+		/** Odd while a publication is writing this slot. */
+		std::atomic<uint64_t> version{ 0 };
+		std::atomic<uint32_t> endOffset{ 0 };
+		std::atomic<uint32_t> endSequence{ 0 };
+		std::atomic<uint32_t> startOffset{ 0 };
+		std::atomic<uint32_t> startSequence{ 0 };
+		std::atomic<double> timestamp{ 0 };
+	};
+	Slot slots[2];
+	std::atomic<uint32_t> current{ 0 };
+	/** The last value published. Publisher only. */
+	LastCommitted published;
+};
+
+/** See DESIGN.md, "Last committed transaction". */
+struct UncommittedPosition final {
+	LogPosition position;
+	LoggedBatch batch;
+	/** Among batches released after `position` and before the next entry. */
+	LoggedBatch lastReleased;
+};
+
 /**
  * A span of the log that holds no entry with a timestamp at or below an exact-start target, so the
  * lookup can jump from `stop` to `tail`. Both are zero when nothing can be skipped.
@@ -136,6 +228,7 @@ struct TransactionLogStoreStats {
 	LogPosition nextLogPosition = { 0, 0 };
 	LogPosition lastCommittedPosition = { 0, 0 };
 	bool hasLastCommittedPosition = false;
+	LoggedBatch lastCommittedTransaction;
 	LogPosition lastFlushedPosition = { 0, 0 };
 	uint64_t replayGapBytes = 0;
 
@@ -343,7 +436,20 @@ struct TransactionLogStore final {
 	 * is faster than std::set for the small sizes seen here (typically 1–16 entries)
 	 * because it avoids per-node heap allocation and is cache-friendly.
 	 */
-	std::vector<LogPosition> uncommittedTransactionPositions;
+	std::vector<UncommittedPosition> uncommittedTransactionPositions;
+
+	/**
+	 * The last batch a committed read returns before `lastCommittedPosition`, among batches released
+	 * in this process. Guarded by dataSetsMutex. See DESIGN.md, "Last committed transaction".
+	 */
+	LoggedBatch lastCommittedBatch;
+
+	/**
+	 * What `getLastCommitted()` and `collectStats()` report: the head with `lastCommittedBatch` while
+	 * that batch is before the head and its segment is registered. Written only by
+	 * `publishLastCommittedLocked()`.
+	 */
+	LastCommittedCell lastCommitted;
 
 	/**
 	 * An array of recent sequence positions to correlate a database sequence number with a transaction log position,
@@ -540,7 +646,7 @@ struct TransactionLogStore final {
 	 * having successfully committed (e.g. commit failed with IsBusy and was
 	 * abandoned without retrying), removing its position from the uncommitted set.
 	 */
-	void commitAborted(LogPosition position);
+	void commitAborted(LogPosition position, bool marked = false);
 
 	/**
 	 * Terminal failure of a logged batch: marks it aborted in place (TRANSACTION_LOG_ENTRY_ABORTED_FLAG
@@ -628,6 +734,13 @@ struct TransactionLogStore final {
 	 * Get the shared represention object representing the last committed position.
 	 **/
 	std::weak_ptr<LogPosition> getLastCommittedPosition();
+
+	/**
+	 * The committed head and the last transaction a committed read returns before it, from one
+	 * publication. Takes no lock, except on a store whose head nothing has seeded yet: that one call
+	 * seeds it under flushedStateMutex, then dataSetsMutex.
+	 */
+	LastCommitted getLastCommitted();
 
 	/**
 	 * Seeds the committed watermark as a first query() does while it is still zero. Caller holds
@@ -1002,19 +1115,48 @@ private:
 	// Sorted-vector helpers for uncommittedTransactionPositions.
 	// All callers must hold dataSetsMutex.
 	void positionInsert(LogPosition pos) {
-		auto it = std::lower_bound(uncommittedTransactionPositions.begin(),
-			uncommittedTransactionPositions.end(), pos);
+		auto it = std::lower_bound(uncommittedTransactionPositions.begin(), uncommittedTransactionPositions.end(), pos,
+			[](const UncommittedPosition& entry, const LogPosition& value) { return entry.position < value; });
 		// Mimic std::set::insert: skip if the element already exists.
-		if (it == uncommittedTransactionPositions.end() || pos < *it) {
-			uncommittedTransactionPositions.insert(it, pos);
+		if (it == uncommittedTransactionPositions.end() || pos < it->position) {
+			uncommittedTransactionPositions.insert(it, UncommittedPosition{ pos, {}, {} });
 		}
 	}
-	void positionErase(LogPosition pos) {
-		auto it = std::lower_bound(uncommittedTransactionPositions.begin(),
-			uncommittedTransactionPositions.end(), pos);
-		if (it != uncommittedTransactionPositions.end() && !(*it < pos) && !(pos < *it)) {
-			uncommittedTransactionPositions.erase(it);
+	void positionErase(LogPosition pos, bool readable = true) {
+		auto it = std::lower_bound(uncommittedTransactionPositions.begin(), uncommittedTransactionPositions.end(), pos,
+			[](const UncommittedPosition& entry, const LogPosition& value) { return entry.position < value; });
+		if (it == uncommittedTransactionPositions.end() || pos < it->position) {
+			return;
 		}
+		LoggedBatch passed = it->lastReleased;
+		if (!passed && readable) {
+			passed = it->batch;
+		}
+		if (passed) {
+			if (it == uncommittedTransactionPositions.begin()) {
+				this->lastCommittedBatch = passed;
+			} else {
+				std::prev(it)->lastReleased = passed;
+			}
+		}
+		uncommittedTransactionPositions.erase(it);
+	}
+	/** Every change to the head, `lastCommittedBatch` or the registered segments ends with this. */
+	void publishLastCommittedLocked() {
+		LastCommitted value;
+		value.end = *this->lastCommittedPosition;
+		if (this->lastCommittedBatch && this->lastCommittedBatch.start < value.end &&
+			this->sequenceFiles.find(this->lastCommittedBatch.start.logSequenceNumber) != this->sequenceFiles.end()) {
+			value.transaction = this->lastCommittedBatch;
+		}
+		this->lastCommitted.publish(value);
+	}
+	void setCommittedHeadLocked(LogPosition head) {
+		*this->lastCommittedPosition = head;
+		this->publishLastCommittedLocked();
+	}
+	LogPosition fullyCommittedPosition() const {
+		return uncommittedTransactionPositions.empty() ? nextLogPosition : uncommittedTransactionPositions.front().position;
 	}
 
 	/**

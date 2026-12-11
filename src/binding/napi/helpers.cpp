@@ -9,6 +9,7 @@
 #include <string>
 #include <sstream>
 #include <thread>
+#include <unordered_set>
 #include "core/debug.h"
 #include "core/exception.h"
 #include "napi/async.h"
@@ -229,17 +230,90 @@ std::string getNapiExtendedError(napi_env env, napi_status& status, const char* 
 	return std::string(errorStr);
 }
 
-std::shared_ptr<rocksdb::ColumnFamilyHandle> createRocksDBColumnFamily(
+rocksdb::Status createRocksDBColumnFamilies(
 	const std::shared_ptr<rocksdb::DB> db,
-	const std::string& name,
-	const rocksdb::ColumnFamilyOptions& cfOptions
+	const std::vector<std::string>& names,
+	const rocksdb::ColumnFamilyOptions& cfOptions,
+	bool batch,
+	std::vector<std::shared_ptr<rocksdb::ColumnFamilyHandle>>& created
 ) {
-	rocksdb::ColumnFamilyHandle* cfHandle;
-	rocksdb::Status status = db->CreateColumnFamily(cfOptions, name, &cfHandle);
-	if (!status.ok()) {
-		throw rocksdb_js::DBException(status.ToString());
+	created.reserve(created.size() + names.size());
+	if (batch) {
+		std::vector<std::unique_ptr<rocksdb::ColumnFamilyHandle>> owned;
+		owned.reserve(names.size());
+		std::vector<rocksdb::ColumnFamilyHandle*> handles;
+		handles.reserve(names.size());
+		rocksdb::Status status;
+		try {
+			status = db->CreateColumnFamilies(cfOptions, names, &handles);
+		} catch (...) {
+			for (rocksdb::ColumnFamilyHandle* handle : handles) {
+				delete handle;
+			}
+			throw;
+		}
+		for (rocksdb::ColumnFamilyHandle* handle : handles) {
+			if (handle) {
+				owned.emplace_back(handle);
+			}
+		}
+		// A shared_ptr that fails to allocate leaves its unique_ptr owning the handle.
+		for (std::unique_ptr<rocksdb::ColumnFamilyHandle>& handle : owned) {
+			created.emplace_back(std::move(handle));
+		}
+		return status;
 	}
-	return std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandle);
+	for (const std::string& name : names) {
+		rocksdb::ColumnFamilyHandle* handle = nullptr;
+		rocksdb::Status status;
+		try {
+			status = db->CreateColumnFamily(cfOptions, name, &handle);
+		} catch (...) {
+			if (handle) {
+				db->DestroyColumnFamilyHandle(handle);
+			}
+			throw;
+		}
+		if (!status.ok()) {
+			if (handle) {
+				db->DestroyColumnFamilyHandle(handle);
+			}
+			return status;
+		}
+		created.emplace_back(handle);
+	}
+	return rocksdb::Status::OK();
+}
+
+rocksdb::Status saveOptionsFile(const std::shared_ptr<rocksdb::DB>& db) {
+	rocksdb::ColumnFamilyHandle* column = db->DefaultColumnFamily();
+	rocksdb::Status status = db->SetOptions(column, { { "report_bg_io_stats", "true" } });
+	// A failed write still installs the value, and restoring it is then a second save.
+	if (!status.ok() && !db->GetOptions(column).report_bg_io_stats) {
+		return status;
+	}
+	return db->SetOptions(column, { { "report_bg_io_stats", "false" } });
+}
+
+std::vector<std::string> columnFamiliesToCreate(
+	const std::string& name,
+	const std::vector<std::string>& extras,
+	const std::function<bool(const std::string&)>& isMissing
+) {
+	std::vector<std::string> names;
+	if (isMissing(name)) {
+		names.push_back(name);
+	}
+	if (extras.empty()) {
+		return names;
+	}
+	std::unordered_set<std::string> seen{ name };
+	for (const std::string& extra : extras) {
+		if (seen.insert(extra).second && isMissing(extra)) {
+			names.push_back(extra);
+		}
+	}
+	return names;
 }
 
 static const char* errorCodeStrings[] = {

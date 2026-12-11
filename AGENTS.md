@@ -5,7 +5,7 @@ GitHub Copilot, and other AI coding assistants when working with code in this re
 
 ### Building
 
-- `pnpm build` - Full production build (TypeScript bundle + native C++ binding)
+- `pnpm build` - Full production build (TypeScript bundle + native C++ binding + `benchmark/cli`)
 - `pnpm build:binding` - Incremental build C++ binding only (production)
 - `pnpm build:binding:debug` - Incremental build C++ binding only (debug)
 - `pnpm build:bundle` - TypeScript only (unminified)
@@ -24,7 +24,15 @@ GitHub Copilot, and other AI coding assistants when working with code in this re
   runtime and is not run in CI (#947), but Deno-specific fixes and test guards are kept
 - `pnpm test:stress` - Run all stress tests with Vitest using Node.js
 - `pnpm test:native` - Build and run C++ GoogleTest unit tests (no Node runtime in test binary)
-- `pnpm bench` - Run all benchmarks with Vitest using Node.js
+- `pnpm bench` - Run the benchmarks against the repo's built `dist` (Vitest 5,
+  `vitest.bench.config.ts`): the published suites in `benchmark/cli/suites` plus the LMDB
+  comparisons in `benchmark/local`. `BENCHMARK_MODE=essential` runs the essential subset;
+  `ROCKSDB_ONLY=1` skips `benchmark/local` and `LMDB_ONLY=1` runs only it. The ~25 minute
+  write-buffer sweep in `benchmark/local` runs only with `BENCH_WRITE_BUFFER_SWEEP=1`.
+  `pnpm bench:bun` does the same under Bun
+- `pnpm build:bench-cli` - Build `@harperfast/rocksdb-js-bench` (`benchmark/cli`), the published CLI
+  that benchmarks published releases and submits the results; see `benchmark/cli/README.md` and
+  `benchmark/cli/DESIGN.md`. Its `test:e2e` script packs it and benchmarks two real releases
 
 ### Code Quality
 
@@ -141,7 +149,7 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      the caller's request **only** to the target CF (`options.name`) — and only when it was
      _explicitly_ requested. A cold open of one CF must never restamp the others (that was the bug
      Kris caught: first-open order used to dictate every CF's algorithm). New CFs
-     (`createRocksDBColumnFamily`) get the request/default. Because the OPTIONS file is the _only_
+     (`createRocksDBColumnFamilies`) get the request/default. Because the OPTIONS file is the _only_
      authoritative source, a non-OK `LoadLatestOptions` for an **existing** DB (missing/corrupt
      OPTIONS) **fails the open** rather than falling back to defaults — falling back would reopen
      the non-target CFs with the base default and silently restamp them. Applying an explicit
@@ -266,9 +274,9 @@ cleanup; legacy mode stays as the documented operational escape hatch.
 - `KEEP_FILES=1` - Don't delete temporary test databases for debugging purposes
 - `ROCKSDB_JS_FATAL_ASSERTS=1` - Read at configure time (`node-gyp rebuild`, `pnpm build`): builds
   the addon with fatal `ROCKSDB_JS_ASSERT` checks. Set by `pr.yml`, `stress.yml` and
-  `benchmark-asan.yml`; not by `benchmark.yml` (it measures the shipped mode) and never by
-  `publish.yml`, whose prebuilds warn and continue. `pnpm test:native` rebuilds the addon too, so
-  set it there to get a fatal addon locally (the GoogleTest target is always fatal)
+  `benchmark-asan.yml`; never by `publish.yml`, whose prebuilds warn and continue (the benchmark CLI
+  measures those published prebuilds). `pnpm test:native` rebuilds the addon too, so set it there to
+  get a fatal addon locally (the GoogleTest target is always fatal)
 - `ROCKSDB_JS_COMMIT_THREAD` - Async-commit execution mode: `0`/`false` = legacy libuv threadpool,
   unset = dedicated per-database commit threads (default; see `commitThreads`), `2` = experimental
   two-lane txnlog→commit pipeline
@@ -489,9 +497,9 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     `.mts` (`test/workers/`) and spawned-child `.mts` (`test/fixtures/`) import `../../src/index.ts`
     directly — so those tests need **no build step** (Vitest resolves its own `.js` specifiers; only
     the native-loaded files must use `.ts`). **Stress tests and benchmarks are the deliberate
-    exception**: their workers import the built `dist` (`stress-test/workers/`,
-    `benchmark/setup.ts`) because they exercise the shipped artifact, not source — so
-    `pnpm test:stress` / `pnpm bench` build first (both CI workflows do).
+    exception**: their workers import the built `dist` (`stress-test/workers/`; benchmarks load the
+    module named by `ROCKSDB_JS_BENCH_TARGET`, which `pnpm bench` points at `dist`) because they
+    exercise the shipped artifact, not source — so `pnpm test:stress` / `pnpm bench` build first.
   - **Mark type-only imports with `type`.** `verbatimModuleSyntax` is enabled: native strip can only
     erase `import type` / `import { type X }`, not a value-style `import { X }` that happens to be a
     type — that would survive to runtime and fail against a module (e.g. `dist`) that never exported

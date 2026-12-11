@@ -1,3 +1,5 @@
+packages:
+  - 'benchmark/cli'
 allowBuilds:
   esbuild: true
   lefthook: true

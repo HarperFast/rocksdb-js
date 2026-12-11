@@ -195,8 +195,8 @@ handed one by default (HarperFast/harper#3253).
 # Positioned starts
 
 `query({ startPosition })` parses from the caller's offset without proving it is an entry boundary:
-the position must be one this log issued (an iterator's `position` or
-`getStats().lastCommittedPosition`), and anything else is undefined. Both consumers only pass
+the position must be one this log issued (an iterator's `position`, or a position from
+`getLastCommitted()` or `getStats()`), and anything else is undefined. Both consumers only pass
 positions they read from this API. Proving a boundary means walking frames from the segment header,
 the only anchor a segment has: 0.4 to 4.4 ms per start on the JS thread for a full 16 MB segment,
 plus deferred state for segments that do not map at query time. Only O(1) checks remain: an offset
@@ -433,3 +433,46 @@ implies it. `setPurgeBaseline(B)` makes a tracked, unknown record known at `max(
   later destroy removes it. Removing it by hand (the documented downgrade step) or losing its name
   on a filesystem without directory sync starts a new record, and a baseline for it has to cover
   everything deleted before it, including what an earlier watermark covered.
+
+# Last committed transaction
+
+`getLastCommitted().transaction` (also `getStats().lastCommittedTransaction`) names the last batch a
+committed read returns before `lastCommittedPosition`. A batch's watermark key is not its address
+(see "Abort markers"), and commits finish out of write order, so the head alone cannot name it. Each
+entry of `uncommittedTransactionPositions` therefore carries its own batch, set by `writeBatch()`
+once the append completed, and the last readable batch released between it and the next entry.
+`positionErase()` is the only release: it hands the later of those to the preceding entry, or
+publishes it as `lastCommittedBatch` when the entry was the head. So the published batch is never
+past the head, and a pinned head costs one candidate per pending key however many batches commit
+behind it.
+
+A batch marked aborted is released as unreadable (`commitAborted(position, marked)`), from both
+`cancelBatch()` and `retryFailedCancellations()`, and still hands on what was released after it. A
+batch released without a marker stays readable, because a reader returns it. The batch is reported
+only while its segment is registered: a purge can remove that segment while the head stays past it.
+Nothing is recovered at open, since the seeded head is not always a boundary the recovery scan
+proved (see "Positioned starts").
+
+Readers take no lock. Every change to the head, to `lastCommittedBatch` or to the registered
+segments happens under `dataSetsMutex` and ends in `publishLastCommittedLocked()`, which writes the
+head and the batch (when it is before the head and its segment is registered) into `lastCommitted`.
+That cell has two slots of atomic fields, each with a version that is odd while it is being written,
+and an index of the slot readers use. A publication writes the other slot and then moves the index,
+and returns early when the value is the one last published (a commit behind a pinned head).
+`getLastCommitted()` reads the indexed slot between two equal even versions, so its two parts are
+from one publication, and then checks the index has not moved. Without that check a reader that
+picked a slot before two publications could return the second one from its refilled slot before the
+index moved to it, and the next read, still directed at the first, would go backwards. It never
+waits on `dataSetsMutex`, which writers and `collectStats()` hold, or on a per-file lock, and a
+publisher paused part-way cannot hold it up: the slot being written is not the indexed one. It
+repeats when a publication moved the index during the read, so the number of repeats has no bound
+under publications that keep landing inside reads; each is a few atomic loads against a commit's log
+write. `collectStats()` reports the same published value. The one lock a reader can take is on a
+store whose head nothing has seeded: that call seeds it like `getLastCommittedPosition()` does,
+under `flushedStateMutex` and then `dataSetsMutex`. A handle whose store was released or is closing
+gets `undefined` rather than resolving a replacement, like `getPurgeWatermark()`.
+
+A key must belong to one batch for this, and for the head itself: a `writeBatch()` that fails before
+any of its entries land gives its key up and zeroes the caller's position, because the tail it was
+handed is the next append's key too, and the failed transaction's close would otherwise release that
+append.
