@@ -1,6 +1,6 @@
 import { ApiError } from './errors.ts';
 
-export type SubmissionsMode = 'off' | 'owners' | 'on';
+type SubmissionsMode = 'off' | 'owners' | 'on';
 
 export interface GithubAppCredentials {
 	clientId: string;
@@ -11,14 +11,12 @@ export interface GithubAppCredentials {
 
 export interface Settings {
 	submissions: SubmissionsMode;
-	/** GitHub ids that may submit while `submissions` is `owners`. */
 	owners: ReadonlySet<number>;
 	githubApiUrl: URL;
 	npmRegistryUrl: URL;
 	githubApp: GithubAppCredentials | undefined;
 }
 
-/** Every setting the app reads, so `config.yaml` can declare each one. */
 export const SETTING_NAMES = [
 	'BENCH_SUBMISSIONS',
 	'BENCH_OWNERS',
@@ -30,7 +28,7 @@ export const SETTING_NAMES = [
 	'GITHUB_APP_INSTALLATION_ID',
 ] as const;
 
-export type SettingName = (typeof SETTING_NAMES)[number];
+type SettingName = (typeof SETTING_NAMES)[number];
 
 const DEFAULT_GITHUB_API_URL = 'https://api.github.com/';
 const DEFAULT_NPM_REGISTRY_URL = 'https://registry.npmjs.org/';

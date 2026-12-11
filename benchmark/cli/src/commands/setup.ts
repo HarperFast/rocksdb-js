@@ -60,7 +60,7 @@ async function readStdin(): Promise<string> {
 	return text;
 }
 
-export interface PromptStreams {
+interface PromptStreams {
 	input: NodeJS.ReadableStream;
 	output: NodeJS.WritableStream;
 }
@@ -102,7 +102,7 @@ function credentialsFor(serverUrl: URL, token: string | undefined): Credentials 
 	return { serverUrl, token, tokenWithheld: false, tokenFromEnv: false };
 }
 
-export interface ClientIdDefaults {
+interface ClientIdDefaults {
 	serverUrl: string | undefined;
 	clientId: string | undefined;
 }
@@ -127,7 +127,7 @@ export async function resolveClientId(
 	return { clientId, pinned: false };
 }
 
-export interface DeviceFlowDependencies {
+interface DeviceFlowDependencies {
 	fetch?: typeof fetch;
 	delay?: (ms: number) => Promise<unknown>;
 	now?: () => number;
@@ -314,7 +314,7 @@ export interface SetupOptions {
 	revokeAll: boolean;
 }
 
-export type SetupDependencies = DeviceFlowDependencies;
+type SetupDependencies = DeviceFlowDependencies;
 
 /**
  * On a terminal, runs GitHub's device flow; otherwise reads a submit token from stdin, for scripts.

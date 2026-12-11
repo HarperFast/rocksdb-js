@@ -76,7 +76,7 @@ async function verifySubmitter(deps: Pick<ProvisionDeps, 'operation' | 'error'>)
 	return false;
 }
 
-export interface SubmitterCheckDeps extends Pick<ProvisionDeps, 'operation' | 'error'> {
+interface SubmitterCheckDeps extends Pick<ProvisionDeps, 'operation' | 'error'> {
 	now: () => number;
 }
 

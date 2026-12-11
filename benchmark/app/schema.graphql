@@ -1,6 +1,5 @@
 # No table is exported: the API's resources are the only way in.
 
-"A verified benchmark run: the compact summary public reads use."
 type Run @table {
 	"SHA-256 of the GitHub id, a newline and the canonical JSON of the document."
 	id: ID @primaryKey
@@ -12,9 +11,9 @@ type Run @table {
 	rocksdbJsVersion: String @indexed
 	runtimeName: String @indexed
 	runtimeVersion: String
+	runtimeMajor: Int @indexed
 	suiteVersion: String
 	suiteMode: String
-	"Per benchmark: id, workloadHash, status and, when skipped, reason."
 	results: Any
 	hidden: Boolean
 	"Epoch milliseconds."
@@ -26,7 +25,6 @@ type RunDocument @table {
 	document: Any
 }
 
-"Read from the verified npm tarball."
 type SuiteManifest @table {
 	id: ID @primaryKey
 	manifest: Any

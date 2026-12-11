@@ -50,7 +50,6 @@ export async function requireMember(
 // Per cache and worker thread, so concurrent first submits of one suite fetch its tarball once.
 const manifestLoads = new WeakMap<ManifestCache, Map<string, Promise<RuleManifest>>>();
 
-/** From the cache, or else from the suite's verified npm tarball, which is then cached. */
 export function loadManifest(
 	deps: Pick<SubmitDeps, 'npm' | 'manifests' | 'now'>,
 	version: string

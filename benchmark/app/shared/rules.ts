@@ -103,8 +103,12 @@ export function computeProfileHash(machine: ProfileFields): string {
 	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
 }
 
+export function runtimeMajor(runtimeVersion: string): number | undefined {
+	return semver.coerce(runtimeVersion)?.major;
+}
+
 export function matchesRuntimeMajor(runtimeVersion: string, runtime: RuntimeFilter): boolean {
-	return runtime.major === undefined || semver.coerce(runtimeVersion)?.major === runtime.major;
+	return runtime.major === undefined || runtimeMajor(runtimeVersion) === runtime.major;
 }
 
 /** A full run also answers for an essential one, since it measures every essential benchmark. */

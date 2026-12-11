@@ -230,7 +230,8 @@ export const resultDocumentSchema: Record<string, unknown> = {
 			required: ['name', 'version'],
 			properties: {
 				name: { enum: ['node', 'bun'] },
-				version: { type: 'string', pattern: '^\\d+\\.\\d+\\.\\d+' },
+				// The server stores the major as a 32-bit integer.
+				version: { type: 'string', pattern: '^\\d{1,9}\\.\\d+\\.\\d+', maxLength: 64 },
 			},
 		},
 		machine: {

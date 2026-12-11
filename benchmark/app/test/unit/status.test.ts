@@ -1,12 +1,13 @@
 import { ApiError } from '../../lib/errors.ts';
-import { type RunRecord, runRecord } from '../../lib/runs.ts';
+import { type RunRecord, runRecord, runSummary } from '../../lib/runs.ts';
 import {
 	MAX_STATUS_REQUEST_ROWS,
-	MAX_STATUS_SCAN_ROWS,
+	MAX_STATUS_RESPONSE_BYTES,
 	parseStatusQuery,
 	readStatus,
 } from '../../lib/status.ts';
 import { MAX_STATUS_VERSIONS, type StatusQuery } from '../../shared/contract.ts';
+import { runtimeMajor } from '../../shared/rules.ts';
 import { resultDocument } from '../fixtures.ts';
 import assert from 'node:assert';
 import { describe, test } from 'node:test';
@@ -61,7 +62,8 @@ describe('parseStatusQuery', () => {
 });
 
 function run(id: string, overrides: Partial<RunRecord>): RunRecord {
-	return { ...runRecord(id, 7, 'alice', resultDocument(), 1000), ...overrides };
+	const record = { ...runRecord(id, 7, 'alice', resultDocument(), 1000), ...overrides };
+	return { ...record, runtimeMajor: runtimeMajor(record.runtimeVersion) };
 }
 
 describe('readStatus', () => {
@@ -124,20 +126,20 @@ describe('readStatus', () => {
 		);
 	});
 
-	test('skips the runs a store should leave out, counting only other major versions per release', async () => {
+	test('skips the runs a store should leave out', async () => {
 		const many = (count: number, overrides: Partial<RunRecord>) =>
 			Array.from({ length: count }, (_, i) => run(`r${i}`, { submittedAt: 10 + i, ...overrides }));
 		const older = run('older', { submittedAt: 1 });
 		const skipped = [
-			...many(MAX_STATUS_SCAN_ROWS * 2, { hidden: true }),
-			...many(MAX_STATUS_SCAN_ROWS * 2, { profileHash: 'f'.repeat(64) }),
+			...many(200, { hidden: true }),
+			...many(200, { profileHash: 'f'.repeat(64) }),
 			older,
 		];
 		assert.strictEqual(
 			(await status(skipped, { profileHash: older.profileHash })).response.releases[0].run?.runId,
 			'older'
 		);
-		const essential = [...many(MAX_STATUS_SCAN_ROWS * 2, {}), run('full', { suiteMode: 'full' })];
+		const essential = [...many(200, {}), run('full', { suiteMode: 'full' })];
 		assert.strictEqual(
 			(await status(essential, { mode: 'full' })).response.releases[0].run?.runId,
 			'full'
@@ -175,25 +177,36 @@ describe('readStatus', () => {
 		error.code === 'too-many-runs' &&
 		pattern.test(error.message);
 
-	test('without profileHash, refuses past the per-release bound on other major versions', async () => {
-		const records = [...otherMajor(MAX_STATUS_SCAN_ROWS * 10), run('older', { submittedAt: 1 })];
-		const { response, yielded } = readInOrder(records, {});
-		await assert.rejects(response, tooMany(/narrow the query with profileHash/));
-		assert.strictEqual(yielded(), MAX_STATUS_SCAN_ROWS + 1);
+	test('skips runs on other major versions without a per-release bound', async () => {
+		const older = run('older', { submittedAt: 1 });
+		const found = readInOrder([...otherMajor(MAX_STATUS_REQUEST_ROWS - 1), older], {});
+		assert.strictEqual((await found.response).releases[0].run?.runId, 'older');
 	});
 
-	test('with profileHash, searches past other major versions up to the request budget', async () => {
+	test('refuses past the request row budget', async () => {
 		const older = run('older', { submittedAt: 1 });
-		const found = readInOrder([...otherMajor(MAX_STATUS_SCAN_ROWS * 5), older], {
-			profileHash: older.profileHash,
-		});
-		assert.strictEqual((await found.response).releases[0].run?.runId, 'older');
-
-		const refused = readInOrder([...otherMajor(MAX_STATUS_REQUEST_ROWS), older], {
-			profileHash: older.profileHash,
-		});
-		await assert.rejects(refused.response, tooMany(/hide runs on other major versions/));
+		const refused = readInOrder([...otherMajor(MAX_STATUS_REQUEST_ROWS), older], {});
+		await assert.rejects(refused.response, tooMany(/fewer versions/));
 		assert.strictEqual(refused.yielded(), MAX_STATUS_REQUEST_ROWS + 1);
+	});
+
+	test('refuses a response over the byte budget, counting across versions', async () => {
+		const results = Array.from({ length: 2000 }, (_, i) => ({
+			id: `${i}`.padStart(512, 'x'),
+			workloadHash: 'h'.repeat(64),
+			status: 'ok' as const,
+		}));
+		const summaryBytes = Buffer.byteLength(JSON.stringify(runSummary(run('x', { results }))));
+		const fit = Math.floor(MAX_STATUS_RESPONSE_BYTES / summaryBytes);
+		const versions = Array.from({ length: fit + 1 }, (_, i) => `2.${i}.0`);
+		const records = versions.map((version) => run(version, { rocksdbJsVersion: version, results }));
+		const within = await status(records, { versions: versions.slice(0, fit) });
+		assert.strictEqual(within.response.releases.at(-1)?.run?.runId, versions[fit - 1]);
+		await assert.rejects(
+			status(records, { versions }),
+			(error) =>
+				error instanceof ApiError && error.statusCode === 422 && error.code === 'response-too-large'
+		);
 	});
 
 	test('the row budget spans every version of a request', async () => {

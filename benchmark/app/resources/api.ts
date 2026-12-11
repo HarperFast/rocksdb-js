@@ -23,9 +23,9 @@ import {
 import { logger, Resource } from 'harper';
 
 /**
- * Each static method owns its authorization: an anonymous request arrives with no user, and a submit
- * token as the permissionless `bench_submitter` user. Harper types `Resource`'s static verbs as its
- * transactional wrappers, which a plain static override cannot satisfy.
+ * Harper types `Resource`'s static verbs as its transactional wrappers, which a plain static override
+ * cannot satisfy. Each method authorizes its own requests, since a submit token arrives as the
+ * permissionless `bench_submitter` user.
  */
 const ApiResource = Resource as unknown as abstract new () => object;
 
@@ -122,6 +122,8 @@ export class Status extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const query = parseStatusQuery(target);
+			// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
+			logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
 			await reserveForAddress(
 				counters,
 				RATE_RULES.statusAddress,
