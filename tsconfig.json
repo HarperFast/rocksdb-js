@@ -28,5 +28,6 @@
     "typeRoots": ["./node_modules/@types"],
     "types": ["node"]
   },
-  "include": ["./benchmark", "./scripts", "./src", "./stress-test", "./test", "./tsdown.config.ts"]
+  "include": ["./benchmark", "./scripts", "./src", "./stress-test", "./test", "./tsdown.config.ts"],
+  "exclude": ["./benchmark/app"]
 }

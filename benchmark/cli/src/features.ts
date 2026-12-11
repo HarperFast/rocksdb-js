@@ -1,5 +1,3 @@
-import semver from 'semver';
-
 /**
  * The releases that provide each feature a benchmark can `require`. Built from the published
  * packages rather than git tags: release tags name the commit before the version bump. A benchmark
@@ -14,12 +12,6 @@ export const FEATURES: Readonly<Record<string, string>> = {
 
 /** The oldest release the suites' API calls are written against. */
 export const MINIMUM_VERSION = '2.0.0';
-
-export function featuresFor(version: string): string[] {
-	return Object.entries(FEATURES)
-		.filter(([, range]) => semver.satisfies(version, range))
-		.map(([feature]) => feature);
-}
 
 export function unknownFeatures(names: Iterable<string>): string[] {
 	return [...names].filter((name) => !(name in FEATURES));

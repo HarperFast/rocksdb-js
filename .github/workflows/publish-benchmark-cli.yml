@@ -53,6 +53,37 @@ jobs:
       - name: Build the CLI and its manifest
         run: pnpm build:bench-cli
 
+      # A published CLI cannot be pointed at its server afterwards, and without a pinned client id
+      # the server would choose the GitHub App users authorize. Checked in the bundle that ships.
+      - name: Require the default server and GitHub App
+        env:
+          DRY_RUN: ${{ inputs.dry-run }}
+        run: |
+          problems=$(node --input-type=module -e "
+            const config = await import('./benchmark/cli/dist/src/config.mjs');
+            const problems = [];
+            let url;
+            try {
+              url = new URL(config.DEFAULT_SERVER_URL);
+            } catch {}
+            if (url?.protocol !== 'https:') {
+              problems.push('DEFAULT_SERVER_URL is not an https: URL');
+            }
+            if (typeof config.DEFAULT_GITHUB_CLIENT_ID !== 'string' || !config.DEFAULT_GITHUB_CLIENT_ID.trim()) {
+              problems.push('DEFAULT_GITHUB_CLIENT_ID is empty');
+            }
+            console.log(problems.join('; '));
+          ")
+          if [ -n "$problems" ]; then
+            message="$problems in benchmark/cli/src/config.ts; set both before publishing"
+            if [ "$DRY_RUN" = "true" ]; then
+              echo "::warning::$message"
+            else
+              echo "::error::$message"
+              exit 1
+            fi
+          fi
+
       - name: Check the version is unpublished
         if: ${{ !inputs.dry-run }}
         working-directory: benchmark/cli

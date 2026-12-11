@@ -1,0 +1,137 @@
+import {
+	MAX_STATUS_VERSIONS,
+	RESPONSE_TOO_LARGE_CODE,
+	type RunSummary,
+	type StatusQuery,
+	type StatusResponse,
+} from '../shared/contract.ts';
+import { runMatches, STABLE_VERSION } from '../shared/rules.ts';
+import { ApiError } from './errors.ts';
+import { type RunRecord, runSummary } from './runs.ts';
+
+interface QueryParameters {
+	get(name: string): string | null;
+}
+
+function invalid(message: string): ApiError {
+	return new ApiError(400, 'invalid-request', message);
+}
+
+function positiveInteger(value: string, name: string): number {
+	const parsed = /^\d{1,15}$/.test(value) ? Number(value) : NaN;
+	if (!Number.isSafeInteger(parsed)) {
+		throw invalid(`${name} must be a non-negative integer`);
+	}
+	return parsed;
+}
+
+/**
+ * Rows one request reads across all its versions. The store applies every filter, so a release's
+ * first row matches; the bound covers a store that does not.
+ */
+export const MAX_STATUS_REQUEST_ROWS = 5 * MAX_STATUS_VERSIONS;
+/** A summary can carry thousands of results, so the row budget alone does not bound the body. */
+export const MAX_STATUS_RESPONSE_BYTES = 8 * 1024 * 1024;
+
+export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
+	const githubId = positiveInteger(parameters.get('githubId') ?? '', 'githubId');
+	if (githubId === 0) {
+		throw invalid('githubId must be positive');
+	}
+	const versions = (parameters.get('versions') ?? '').split(',').map((version) => version.trim());
+	if (versions.length > MAX_STATUS_VERSIONS) {
+		throw invalid(`At most ${MAX_STATUS_VERSIONS} versions per request`);
+	}
+	if (versions.some((version) => !STABLE_VERSION.test(version))) {
+		throw invalid('versions must be comma-separated stable release versions');
+	}
+	if (new Set(versions).size !== versions.length) {
+		throw invalid('versions must not repeat');
+	}
+	const runtime = parameters.get('runtime');
+	if (runtime !== 'node' && runtime !== 'bun') {
+		throw invalid('runtime must be node or bun');
+	}
+	const mode = parameters.get('mode');
+	if (mode !== 'essential' && mode !== 'full') {
+		throw invalid('mode must be essential or full');
+	}
+	const query: StatusQuery = { githubId, versions, runtime, mode };
+	const runtimeMajor = parameters.get('runtimeMajor');
+	if (runtimeMajor !== null) {
+		query.runtimeMajor = positiveInteger(runtimeMajor, 'runtimeMajor');
+	}
+	const profileHash = parameters.get('profileHash');
+	if (profileHash !== null) {
+		if (!/^[0-9a-f]{64}$/.test(profileHash)) {
+			throw invalid('profileHash must be 64 lowercase hex digits');
+		}
+		query.profileHash = profileHash;
+	}
+	return query;
+}
+
+/**
+ * The runs of `query.githubId` for one release on `query.runtime`, newest first. A store should leave
+ * out every run `couldMatch` refuses; any it returns are skipped, though they still count against the
+ * request's row budget.
+ */
+type RunCandidates = (query: StatusQuery, version: string) => AsyncIterable<RunRecord>;
+
+function couldMatch(record: RunRecord, query: StatusQuery): boolean {
+	return (
+		!record.hidden &&
+		(query.runtimeMajor === undefined || record.runtimeMajor === query.runtimeMajor) &&
+		(query.profileHash === undefined || record.profileHash === query.profileHash) &&
+		(query.mode === 'essential' || record.suiteMode === 'full')
+	);
+}
+
+function tooManyRows(): ApiError {
+	return new ApiError(
+		422,
+		'too-many-runs',
+		`More than ${MAX_STATUS_REQUEST_ROWS} runs to search for this request; ask for fewer versions`
+	);
+}
+
+function tooLarge(): ApiError {
+	return new ApiError(
+		422,
+		RESPONSE_TOO_LARGE_CODE,
+		`The response would exceed ${MAX_STATUS_RESPONSE_BYTES} bytes; ask for fewer versions`
+	);
+}
+
+export async function readStatus(
+	query: StatusQuery,
+	candidates: RunCandidates
+): Promise<StatusResponse> {
+	const runtime = { name: query.runtime, major: query.runtimeMajor };
+	let rows = 0;
+	let bytes = 0;
+	const find = async (version: string): Promise<RunSummary | null> => {
+		for await (const record of candidates(query, version)) {
+			if (++rows > MAX_STATUS_REQUEST_ROWS) {
+				throw tooManyRows();
+			}
+			if (!couldMatch(record, query)) {
+				continue;
+			}
+			const summary = runSummary(record);
+			if (runMatches(summary, version, query.mode, runtime)) {
+				bytes += Buffer.byteLength(JSON.stringify({ version, run: summary })) + 1;
+				if (bytes > MAX_STATUS_RESPONSE_BYTES) {
+					throw tooLarge();
+				}
+				return summary;
+			}
+		}
+		return null;
+	};
+	const releases: StatusResponse['releases'] = [];
+	for (const version of query.versions) {
+		releases.push({ version, run: await find(version) });
+	}
+	return { releases };
+}

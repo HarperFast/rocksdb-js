@@ -1,13 +1,23 @@
 import type { Credentials } from './config.ts';
 import {
 	type ErrorResponse,
+	type GithubAuthResponse,
+	type HideRequest,
+	type HideResponse,
+	MAX_STATUS_VERSIONS,
+	RESPONSE_TOO_LARGE_CODE,
 	ROUTES,
-	type RunsQuery,
-	type RunsResponse,
+	type RunSummary,
+	type StatusQuery,
+	type StatusResponse,
 	type SubmitResponse,
+	TOKEN_PREFIX,
+	type TokenRequest,
+	type TokenResponse,
 	type WhoamiResponse,
 } from './contract.ts';
 import type { ResultDocument } from './result.ts';
+import { runMatches, STABLE_VERSION } from './rules.ts';
 
 const REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 3;
@@ -25,7 +35,7 @@ export class ApiError extends Error {
 }
 
 interface RequestOptions {
-	method: 'GET' | 'POST';
+	method: 'GET' | 'POST' | 'DELETE';
 	authenticated: boolean;
 	body?: unknown;
 	fetch?: typeof fetch;
@@ -70,7 +80,7 @@ export async function request<T>(
 		if (response.status >= 300 && response.status < 400) {
 			await response.body?.cancel();
 			const location = response.headers.get('location');
-			// Only 307 and 308 keep the method and body; a POST is never replayed as anything else.
+			// Only 307 and 308 keep the method and body; a POST or DELETE is never replayed as anything else.
 			const followable =
 				options.method === 'GET'
 					? [301, 302, 303, 307, 308].includes(response.status)
@@ -122,7 +132,7 @@ function isNonemptyString(value: unknown): value is string {
 	return typeof value === 'string' && value.trim().length > 0;
 }
 
-function isRunSummary(value: unknown): boolean {
+function isRunSummary(value: unknown): value is RunSummary {
 	return (
 		isRecord(value) &&
 		isNonemptyString(value.runId) &&
@@ -181,23 +191,144 @@ export function submitResult(
 	});
 }
 
-export function listRuns(
+/**
+ * The newest matching run for each of `query.versions`, asking for each release once (the server
+ * refuses repeats) in batches it accepts. Each answer must name the requested versions in order and
+ * carry only runs that match the query, since `status` treats a release without one as missing and
+ * `run --missing` re-runs it.
+ */
+export async function runStatus(
 	credentials: Credentials,
-	query: RunsQuery,
+	query: StatusQuery,
 	doFetch?: typeof fetch
-): Promise<RunsResponse> {
-	const params = new URLSearchParams({ login: query.login });
-	if (query.profileHash) {
-		params.set('profileHash', query.profileHash);
+): Promise<StatusResponse> {
+	for (const version of query.versions) {
+		if (!STABLE_VERSION.test(version)) {
+			throw new Error(`Not a stable release version: ${JSON.stringify(version)}`);
+		}
 	}
-	if (query.runtime) {
-		params.set('runtime', query.runtime);
+	const runtime = { name: query.runtime, major: query.runtimeMajor };
+	const unique = [...new Set(query.versions)];
+	const runs = new Map<string, RunSummary | null>();
+	const fetchBatch = async (versions: string[]): Promise<void> => {
+		const params = new URLSearchParams({
+			githubId: String(query.githubId),
+			versions: versions.join(','),
+			runtime: query.runtime,
+			mode: query.mode,
+		});
+		if (query.runtimeMajor !== undefined) {
+			params.set('runtimeMajor', String(query.runtimeMajor));
+		}
+		if (query.profileHash !== undefined) {
+			params.set('profileHash', query.profileHash);
+		}
+		let batch: StatusResponse;
+		try {
+			batch = await request<StatusResponse>(credentials, `${ROUTES.status}?${params}`, {
+				validate: (value) =>
+					isRecord(value) &&
+					Array.isArray(value.releases) &&
+					value.releases.length === versions.length &&
+					value.releases.every(
+						(entry, index) =>
+							isRecord(entry) &&
+							entry.version === versions[index] &&
+							(entry.run === null ||
+								(isRunSummary(entry.run) &&
+									runMatches(entry.run, versions[index], query.mode, runtime) &&
+									(query.profileHash === undefined || entry.run.profileHash === query.profileHash)))
+					),
+				method: 'GET',
+				authenticated: false,
+				fetch: doFetch,
+			});
+		} catch (error) {
+			if (
+				error instanceof ApiError &&
+				error.code === RESPONSE_TOO_LARGE_CODE &&
+				versions.length > 1
+			) {
+				const half = Math.ceil(versions.length / 2);
+				await fetchBatch(versions.slice(0, half));
+				await fetchBatch(versions.slice(half));
+				return;
+			}
+			throw error;
+		}
+		for (const { version, run } of batch.releases) {
+			runs.set(version, run);
+		}
+	};
+	for (let start = 0; start < unique.length; start += MAX_STATUS_VERSIONS) {
+		await fetchBatch(unique.slice(start, start + MAX_STATUS_VERSIONS));
 	}
-	return request(credentials, `${ROUTES.runs}?${params}`, {
+	return {
+		releases: query.versions.map((version) => ({ version, run: runs.get(version) ?? null })),
+	};
+}
+
+export function githubAuth(
+	credentials: Credentials,
+	doFetch?: typeof fetch
+): Promise<GithubAuthResponse> {
+	return request(credentials, ROUTES.githubAuth, {
 		validate: (value) =>
-			isRecord(value) && Array.isArray(value.runs) && value.runs.every(isRunSummary),
+			isRecord(value) &&
+			typeof value.clientId === 'string' &&
+			/^[A-Za-z0-9._-]{1,128}$/.test(value.clientId),
 		method: 'GET',
 		authenticated: false,
+		fetch: doFetch,
+	});
+}
+
+/** Exchanges a GitHub device-flow user token for a submit token. */
+export function createToken(
+	credentials: Credentials,
+	body: TokenRequest,
+	doFetch?: typeof fetch
+): Promise<TokenResponse> {
+	return request(credentials, ROUTES.tokens, {
+		validate: (value) =>
+			isRecord(value) &&
+			typeof value.token === 'string' &&
+			value.token.startsWith(TOKEN_PREFIX) &&
+			value.token.length > TOKEN_PREFIX.length &&
+			isNonemptyString(value.expiresAt) &&
+			Number.isFinite(Date.parse(value.expiresAt)) &&
+			isNonemptyString(value.login) &&
+			Number.isSafeInteger(value.githubId) &&
+			(value.githubId as number) > 0,
+		method: 'POST',
+		authenticated: false,
+		body,
+		fetch: doFetch,
+	});
+}
+
+/** Revokes the token `credentials` carries. */
+export async function revokeToken(credentials: Credentials, doFetch?: typeof fetch): Promise<void> {
+	await request(credentials, ROUTES.currentToken, {
+		method: 'DELETE',
+		authenticated: true,
+		fetch: doFetch,
+	});
+}
+
+/** Only the run's submitter may hide or unhide it; a hidden run leaves every status answer. */
+export function hideRun(
+	credentials: Credentials,
+	runId: string,
+	hidden: boolean,
+	doFetch?: typeof fetch
+): Promise<HideResponse> {
+	const body: HideRequest = { hidden };
+	return request(credentials, ROUTES.runHidden.replace('{runId}', encodeURIComponent(runId)), {
+		validate: (value) => isRecord(value) && value.runId === runId && value.hidden === hidden,
+		method: 'POST',
+		authenticated: true,
+		body,
 		fetch: doFetch,
 	});
 }

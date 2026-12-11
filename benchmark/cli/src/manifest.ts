@@ -1,7 +1,8 @@
 import type { BenchmarkMode } from './harness/registry.ts';
+import type { RuleBenchmark, RuleManifest } from './rules.ts';
 import { readFileSync } from 'node:fs';
 
-export interface ManifestBenchmark {
+export interface ManifestBenchmark extends RuleBenchmark {
 	id: string;
 	file: string;
 	mode: BenchmarkMode;
@@ -18,7 +19,7 @@ export interface ManifestBenchmark {
 }
 
 /** `dist/manifest.json`, generated at build time and published with the CLI. */
-export interface Manifest {
+export interface Manifest extends RuleManifest {
 	schemaVersion: 1;
 	package: string;
 	version: string;
@@ -31,10 +32,4 @@ export interface Manifest {
 
 export function loadManifest(url: URL = new URL('../manifest.json', import.meta.url)): Manifest {
 	return JSON.parse(readFileSync(url, 'utf8'));
-}
-
-export function benchmarksForMode(manifest: Manifest, mode: BenchmarkMode): ManifestBenchmark[] {
-	return manifest.benchmarks.filter(
-		(benchmark) => mode === 'full' || benchmark.mode === 'essential'
-	);
 }
