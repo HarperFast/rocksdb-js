@@ -74,10 +74,14 @@ describe('submitRun', () => {
 	test('reports a resubmission as a duplicate without verifying it again', async () => {
 		await submitRun(deps, 7, resultDocument());
 		npm.calls.length = 0;
+		memberships.length = 0;
+		const quota = [...deps.quota.counts.values()];
 		const again = await submitRun(deps, 7, resultDocument());
 		assert.strictEqual(again.created, false);
 		assert.strictEqual(again.response.duplicate, true);
 		assert.deepStrictEqual(npm.calls, []);
+		assert.deepStrictEqual(memberships, []);
+		assert.deepStrictEqual([...deps.quota.counts.values()], quota);
 	});
 
 	test('the submissions switch refuses before any other work', async () => {
@@ -145,6 +149,25 @@ describe('submitRun', () => {
 });
 
 describe('loadManifest', () => {
+	test('concurrent loads of one suite fetch it once', async () => {
+		const npm = await startNpmMock();
+		try {
+			const manifests = memoryManifests();
+			const client = createNpmClient(new URL(npm.url));
+			const loaded = await Promise.all(
+				Array.from({ length: 4 }, () =>
+					loadManifest({ npm: client, manifests, now: () => 1 }, SUITE_VERSION)
+				)
+			);
+			assert.ok(
+				loaded.every((manifest) => JSON.stringify(manifest) === JSON.stringify(suiteManifest()))
+			);
+			assert.strictEqual(npm.calls.filter((call) => call.endsWith('.tgz')).length, 1);
+		} finally {
+			await npm.close();
+		}
+	});
+
 	test('serves a cached manifest without the registry', async () => {
 		const manifests = memoryManifests();
 		await manifests.put(SUITE_VERSION, suiteManifest(), 'sha512-x', 1);

@@ -15,7 +15,7 @@ const SUITE_TAR_LIMITS: TarLimits = {
 	maxEntryBytes: 4 * 1024 * 1024,
 };
 
-/** The fields of a registry version document (`GET /<name>/<version>`) the checks read. */
+/** From `GET /<name>/<version>`. */
 export interface RegistryVersion {
 	name: string;
 	version: string;
@@ -29,7 +29,7 @@ export interface RegistryVersion {
 
 export interface NpmClient {
 	registry: URL;
-	/** The version document, or undefined when the registry has no such version. */
+	/** Undefined when the registry has no such version. */
 	version(name: string, version: string): Promise<RegistryVersion | undefined>;
 	tarball(url: URL): Promise<Buffer>;
 }
@@ -129,10 +129,8 @@ function unverified(code: string, message: string): ApiError {
 }
 
 /**
- * Checks the claimed rocksdb-js release against npm: published, root integrity equal to the
- * registry's, and the prebuild the root lists for the claimed machine, at that version, with equal
- * integrity and an `os`/`cpu`/`libc` that match the machine. A Linux machine with no detected libc
- * counts as glibc, as the CLI maps it (`prebuildName`).
+ * The prebuild checked is the one the release lists for the claimed machine. A Linux machine with no
+ * detected libc counts as glibc, as the CLI maps it (`prebuildName`).
  */
 export async function verifyRelease(npm: NpmClient, claim: ReleaseClaim): Promise<void> {
 	const { rocksdbJs, machine } = claim;
@@ -196,9 +194,8 @@ export interface FetchedSuite {
 }
 
 /**
- * Downloads the published suite tarball for `version`, verifies it against the registry's SHA-512
- * integrity, and reads `package/dist/manifest.json` from it under the archive caps. The tarball must
- * be served by the configured registry, so registry metadata cannot point the fetch anywhere else.
+ * The tarball must be served by the configured registry, so registry metadata cannot point the fetch
+ * anywhere else, and must match the registry's SHA-512 integrity.
  */
 export async function fetchSuiteManifest(npm: NpmClient, version: string): Promise<FetchedSuite> {
 	const published = await npm.version(SUITE_PACKAGE, version);

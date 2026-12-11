@@ -190,9 +190,10 @@ export function submitResult(
 }
 
 /**
- * The newest matching run for each of `query.versions`, asked in batches the server accepts. Each
- * answer must name the requested versions in order and carry only runs that match the query, since
- * `status` treats a release without one as missing and `run --missing` re-runs it.
+ * The newest matching run for each of `query.versions`, asking for each release once (the server
+ * refuses repeats) in batches it accepts. Each answer must name the requested versions in order and
+ * carry only runs that match the query, since `status` treats a release without one as missing and
+ * `run --missing` re-runs it.
  */
 export async function runStatus(
 	credentials: Credentials,
@@ -205,9 +206,10 @@ export async function runStatus(
 		}
 	}
 	const runtime = { name: query.runtime, major: query.runtimeMajor };
-	const releases: StatusResponse['releases'] = [];
-	for (let start = 0; start < query.versions.length; start += MAX_STATUS_VERSIONS) {
-		const versions = query.versions.slice(start, start + MAX_STATUS_VERSIONS);
+	const unique = [...new Set(query.versions)];
+	const runs = new Map<string, RunSummary | null>();
+	for (let start = 0; start < unique.length; start += MAX_STATUS_VERSIONS) {
+		const versions = unique.slice(start, start + MAX_STATUS_VERSIONS);
 		const params = new URLSearchParams({
 			githubId: String(query.githubId),
 			versions: versions.join(','),
@@ -238,9 +240,13 @@ export async function runStatus(
 			authenticated: false,
 			fetch: doFetch,
 		});
-		releases.push(...batch.releases);
+		for (const { version, run } of batch.releases) {
+			runs.set(version, run);
+		}
 	}
-	return { releases };
+	return {
+		releases: query.versions.map((version) => ({ version, run: runs.get(version) ?? null })),
+	};
 }
 
 export function githubAuth(
@@ -291,6 +297,7 @@ export async function revokeToken(credentials: Credentials, doFetch?: typeof fet
 	});
 }
 
+/** Only the run's submitter may hide or unhide it; a hidden run leaves every status answer. */
 export function hideRun(
 	credentials: Credentials,
 	runId: string,

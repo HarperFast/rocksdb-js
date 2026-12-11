@@ -1,16 +1,28 @@
 /**
- * Runs once per worker thread: claims this site's bearer tokens and makes sure the user they
- * authenticate as exists. Exports no resources.
+ * Runs once per worker thread and exports no resources. The bearer validator is registered only
+ * once the user it authenticates as is confirmed to hold the permissionless role, so a submit token
+ * can never act with any other role's permissions. Not awaited: the role may come from a plugin
+ * that loads after this module.
  */
+import { provisionSubmitter } from '../lib/provision.ts';
 import { validateBearerToken } from '../server/auth.ts';
-import { provisionSubmitter } from '../server/provision.ts';
 import { logger, server } from 'harper';
+import { setTimeout as sleep } from 'node:timers/promises';
 
-// Registered through the component's scoped server, so a failed load rolls it back.
-export const disposeBearerValidator: () => void = server.registerBearerValidator((token) =>
-	validateBearerToken(token)
-);
+async function enableSubmitTokens(): Promise<void> {
+	try {
+		const ready = await provisionSubmitter({
+			operation: (body) => server.operation(body, {}, false),
+			sleep,
+			error: (message) => logger.error?.(message),
+		});
+		if (ready) {
+			// Through the component's scoped server, so unloading the component unregisters it.
+			server.registerBearerValidator((token) => validateBearerToken(token));
+		}
+	} catch (error) {
+		logger.error?.('Could not enable submit tokens; they will be refused', error);
+	}
+}
 
-provisionSubmitter().catch((error) => {
-	logger.error?.('Could not create the bench_submitter user; submit tokens will be refused', error);
-});
+void enableSubmitTokens();

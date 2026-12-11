@@ -80,4 +80,22 @@ describe('fetchBounded', () => {
 			(error: Error) => !error.message.includes('secret') && !error.message.includes('token')
 		);
 	});
+
+	test('a body that fails to cancel is still an upstream failure', async () => {
+		const failingBody = () =>
+			new ReadableStream({
+				cancel() {
+					throw new Error('cancel failed');
+				},
+			});
+		for (const response of [
+			() => new Response(failingBody(), { status: 302, headers: { location: '/elsewhere' } }),
+			() => new Response(failingBody(), { status: 200, headers: { 'content-length': '17' } }),
+		]) {
+			await assert.rejects(
+				fetchBounded(new URL(`${base}/any`), {}, limits, async () => response()),
+				failsWith(/redirected|more than 16/)
+			);
+		}
+	});
 });

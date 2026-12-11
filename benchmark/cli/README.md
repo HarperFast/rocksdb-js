@@ -49,8 +49,9 @@ pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
 | `run ... --runtime bun` | Run under Bun instead of Node.js.                                                                                                                                                                                                                                                                     |
 | `run ... --submit`      | Submit each result as it finishes. Every result is also written to a file (`--out`, default the current directory).                                                                                                                                                                                   |
 | `submit <file>`         | Submit a saved result file.                                                                                                                                                                                                                                                                           |
+| `hide <runId>`          | Hides one of your runs (`submit` prints its id) so `status` no longer counts it; `--unhide` shows it again. Only the run's submitter may.                                                                                                                                                             |
 | `status`                | List each release as `ok`, `missing`, `stale` (some benchmarks, or the releases that provide a feature they need, changed since you submitted it), `below-minimum`, or `no-prebuild`. `--user <login>` shows someone else's runs and needs no token; `--all-profiles` ignores this machine's profile. |
-| `setup`                 | Gets a submission token through GitHub's device flow (see below), checks it with the server, and saves it. Without a terminal it reads a token from stdin instead. `--revoke-all` revokes every token your account holds first (see below).                                                           |
+| `setup`                 | Gets a submission token through GitHub's device flow (see below) and saves it. Without a terminal it reads a token from stdin instead, and saves it only once the server accepts it. `--revoke-all` revokes every token your account holds first (see below).                                         |
 | `whoami`                | Shows the GitHub account and org membership of the saved token.                                                                                                                                                                                                                                       |
 
 Each release runs in its own process with a deadline (`--timeout`, minutes, default 120). Only one
@@ -78,8 +79,9 @@ revoke every token your account holds before it issues the new one, so every oth
 run `setup` again.
 
 The CLI knows which GitHub app belongs to its default server. If `ROCKSDB_JS_BENCH_URL` points at
-another server, that server names the app to authorize, and `setup` warns you before you do. Only
-continue if you trust that server.
+another server, that server names the app to authorize, and `setup` warns you and asks you to type
+`y` before you do. Only continue if you trust that server. Without a terminal to ask on, `setup`
+refuses to authorize such an app.
 
 You do not need a token to look at results: `status --user <login>` shows anyone's runs.
 

@@ -81,6 +81,12 @@ export interface GithubMock extends MockServer {
 	/** Device-flow user tokens: token → account id and the client id of the App that issued it. */
 	userTokens: Map<string, { accountId: number; clientId: string }>;
 	revoked: string[];
+	/** Installation tokens GitHub has minted, oldest first. */
+	installationTokens: string[];
+	/** Installation tokens GitHub refuses with 401 before they expire. */
+	revokedInstallationTokens: Set<string>;
+	/** Refuses every installation token with 401, as if each were revoked once minted. */
+	refuseInstallationTokens: boolean;
 	calls: string[];
 	outage: boolean;
 	/** Holds revocation responses until this many are waiting, then answers them together. */
@@ -110,12 +116,14 @@ export class Barrier {
 /** GitHub as the site uses it: token check and revocation, installation tokens, users, memberships. */
 export async function startGithubMock(): Promise<GithubMock> {
 	const { privateKey, publicKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
-	const installationToken = 'ghs_installationtoken';
 	const basic = `Basic ${Buffer.from(`${GITHUB_APP.clientId}:${GITHUB_APP.clientSecret}`).toString('base64')}`;
 	const state = {
 		accounts: new Map<number, GithubAccount>(),
 		userTokens: new Map<string, { accountId: number; clientId: string }>(),
 		revoked: [] as string[],
+		installationTokens: [] as string[],
+		revokedInstallationTokens: new Set<string>(),
+		refuseInstallationTokens: false,
 		calls: [] as string[],
 		outage: false,
 		revocationBarrier: undefined as Barrier | undefined,
@@ -171,17 +179,22 @@ export async function startGithubMock(): Promise<GithubMock> {
 			};
 		}
 		if (/^\/app\/installations\/\d+\/access_tokens$/.test(path) && request.method === 'POST') {
-			return verifyJwt(request.headers.authorization)
-				? {
-						status: 201,
-						body: {
-							token: installationToken,
-							expires_at: new Date(Date.now() + 3_600_000).toISOString(),
-						},
-					}
-				: { status: 401, body: { message: 'Bad credentials' } };
+			if (!verifyJwt(request.headers.authorization)) {
+				return { status: 401, body: { message: 'Bad credentials' } };
+			}
+			const token = `ghs_installation${state.installationTokens.length}`;
+			state.installationTokens.push(token);
+			return {
+				status: 201,
+				body: { token, expires_at: new Date(Date.now() + 3_600_000).toISOString() },
+			};
 		}
-		if (request.headers.authorization !== `Bearer ${installationToken}`) {
+		const bearer = request.headers.authorization?.replace(/^Bearer /, '') ?? '';
+		if (
+			state.refuseInstallationTokens ||
+			!state.installationTokens.includes(bearer) ||
+			state.revokedInstallationTokens.has(bearer)
+		) {
 			return { status: 401, body: { message: 'Bad credentials' } };
 		}
 		const user = /^\/user\/(\d+)$/.exec(path);

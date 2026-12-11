@@ -1,7 +1,7 @@
 import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
 import { isRecord } from '../lib/http.ts';
-import { RATE_RULES, reserve } from '../lib/rate-limit.ts';
+import { RATE_RULES, reserve, reserveForAddress } from '../lib/rate-limit.ts';
 import { parseStatusQuery, readStatus } from '../lib/status.ts';
 import { requireMember, submitRun } from '../lib/submit.ts';
 import { authenticate } from '../server/auth.ts';
@@ -23,11 +23,9 @@ import {
 import { logger, Resource } from 'harper';
 
 /**
- * The base of the v1 API's resources (`shared/contract.ts`). Each static method owns its
- * authorization: an anonymous request arrives with no user, and a submit token arrives as the
- * permissionless `bench_submitter` user. Harper types `Resource`'s static verbs as its
- * transactional wrappers, which a plain static override cannot satisfy; at runtime these classes
- * extend `Resource` unchanged.
+ * Each static method owns its authorization: an anonymous request arrives with no user, and a submit
+ * token as the permissionless `bench_submitter` user. Harper types `Resource`'s static verbs as its
+ * transactional wrappers, which a plain static override cannot satisfy.
  */
 const ApiResource = Resource as unknown as abstract new () => object;
 
@@ -95,11 +93,7 @@ async function setHidden(runId: string, data: unknown, context: RequestContext):
 	return json(200, response);
 }
 
-/**
- * Serves `ROUTES.runs` and `ROUTES.runHidden`. Harper 5.4 routes a request under a static resource
- * path to that resource ahead of a parameterized route that matches it in full
- * (`Resources.getMatch`), so `/api/v1/runs/{runId}/hidden` arrives here as a sub-path.
- */
+/** Also serves `ROUTES.runHidden`, which Harper 5.4 routes here as a sub-path (DESIGN.md). */
 export class Runs extends ApiResource {
 	static path = ROUTES.runs;
 
@@ -125,9 +119,10 @@ export class Runs extends ApiResource {
 export class Status extends ApiResource {
 	static path = ROUTES.status;
 
-	static async get(target: RequestTarget): Promise<Response> {
+	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const query = parseStatusQuery(target);
+			await reserveForAddress(counters, RATE_RULES.statusAddress, context.ip, Date.now());
 			const response = await inTransaction((context) =>
 				readStatus(query, (statusQuery, version) =>
 					runStore.candidates(statusQuery, version, context)
@@ -178,11 +173,11 @@ export class Tokens extends ApiResource {
 export class CurrentToken extends ApiResource {
 	static path = ROUTES.currentToken;
 
-	/** Needs no membership check, so a removed member, or anyone during a GitHub outage, can revoke. */
+	/** No membership check and no write but the revocation, so it works for a removed member and during outages. */
 	static async delete(_target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const now = Date.now();
-			const token = await authenticate(context, now);
+			const token = await authenticate(context, now, { recordUse: false });
 			await tokenStore.revoke(token.id, now);
 			return new Response(null, { status: 204 });
 		});

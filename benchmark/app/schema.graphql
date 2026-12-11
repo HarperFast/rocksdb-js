@@ -21,13 +21,13 @@ type Run @table {
 	submittedAt: Long @indexed
 }
 
-"The whole validated submission of a run, keyed by the run's id."
+"Keyed by the run's id."
 type RunDocument @table {
 	id: ID @primaryKey
 	document: Any
 }
 
-"A suite manifest read from its verified npm tarball, keyed by suite version."
+"Read from the verified npm tarball, keyed by suite version."
 type SuiteManifest @table {
 	id: ID @primaryKey
 	manifest: Any
@@ -43,6 +43,7 @@ type Token @table {
 	createdAt: Long
 	expiresAt: Long
 	revokedAt: Long
+	"Best effort; nothing decides anything by it."
 	lastUsedAt: Long
 }
 

@@ -9,7 +9,7 @@ import {
 	savedToken,
 	TOKEN_KEY,
 } from '../config.ts';
-import { TOKEN_LIMIT_CODE } from '../contract.ts';
+import { TOKEN_LIMIT_CODE, type TokenResponse } from '../contract.ts';
 import { deviceFlowToken } from '../github.ts';
 import { constants as osConstants, hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
@@ -103,18 +103,29 @@ export interface DeviceFlowDependencies {
 	delay?: (ms: number) => Promise<unknown>;
 	now?: () => number;
 	defaults?: ClientIdDefaults;
+	interactive?: boolean;
+	confirm?: (question: string) => Promise<boolean>;
+}
+
+/** The user declined, or could not be asked, to authorize a GitHub App another server chose. */
+export class AuthorizationDeclined extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'AuthorizationDeclined';
+	}
 }
 
 /**
  * Authorizes the GitHub App through the device flow and exchanges the GitHub token for a submit
  * token. The GitHub token goes only to the server, which revokes it; it is never printed or saved.
- * `revokeExisting` has the server revoke every token the account holds, on every machine.
+ * `revokeExisting` has the server revoke every token the account holds, on every machine. An App a
+ * non-default server chose is authorized only after an explicit yes on a terminal.
  */
 export async function obtainToken(
 	serverUrl: URL,
 	dependencies: DeviceFlowDependencies = {},
 	revokeExisting = false
-): Promise<string> {
+): Promise<TokenResponse> {
 	const { clientId, pinned } = await resolveClientId(
 		serverUrl,
 		dependencies.fetch,
@@ -129,6 +140,14 @@ export async function obtainToken(
 				'',
 			].join('\n')
 		);
+		if (!(dependencies.interactive ?? Boolean(process.stdin.isTTY))) {
+			throw new AuthorizationDeclined(
+				`Refusing to authorize an App ${serverUrl.origin} chose without a terminal to confirm it.`
+			);
+		}
+		if (!(await (dependencies.confirm ?? confirm)(`Authorize client id ${clientId}? [y/N] `))) {
+			throw new AuthorizationDeclined('Not authorized; no token was saved.');
+		}
 	}
 	const githubToken = await deviceFlowToken(clientId, {
 		fetch: dependencies.fetch,
@@ -144,18 +163,46 @@ export async function obtainToken(
 			);
 		},
 	});
-	const { token } = await createToken(
+	return createToken(
 		credentialsFor(serverUrl, undefined),
 		{ githubToken, name: hostname(), revokeExisting },
 		dependencies.fetch
 	);
-	return token;
 }
 
 /**
- * Checks `token` with the server and saves it, then revokes `replaced`, the token it replaces for
- * this server. Another machine's token is never touched, and a failed revocation only warns: the
- * new token is already saved and the old one expires on its own.
+ * Saves a token the exchange just issued. The exchange already proved membership, and the server may
+ * have revoked every other token in issuing it, so the token is saved before anything else can fail;
+ * `whoami` only confirms it, and a failure there warns.
+ */
+export async function installIssuedToken(
+	paths: Paths,
+	serverUrl: URL,
+	issued: TokenResponse,
+	replaced: string | undefined,
+	doFetch?: typeof fetch
+): Promise<number> {
+	saveCredentials(paths, issued.token, serverUrl.href);
+	console.log(`Saved the token for ${issued.login} to ${paths.configFile}`);
+	try {
+		const identity = await whoami(credentialsFor(serverUrl, issued.token), doFetch);
+		if (!identity.member) {
+			console.warn(
+				`Warning: the server no longer reports ${identity.login} as a HarperFast member; submissions will be refused.`
+			);
+		}
+	} catch (error) {
+		console.warn(
+			`Warning: could not confirm the new token with the server (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
+		);
+	}
+	await retire(serverUrl, issued.token, replaced, doFetch);
+	return 0;
+}
+
+/**
+ * For a token read from stdin, which carries no proof of membership: checked with the server before
+ * it is saved.
  */
 export async function installToken(
 	paths: Paths,
@@ -177,6 +224,21 @@ export async function installToken(
 	}
 	saveCredentials(paths, token, serverUrl.href);
 	console.log(`Saved the token for ${identity.login} to ${paths.configFile}`);
+	await retire(serverUrl, token, replaced, doFetch);
+	return 0;
+}
+
+/**
+ * Revokes `replaced`, the token `token` replaces for this server. Another machine's token is never
+ * touched, and a failed revocation only warns: the new token is already saved and the old one
+ * expires on its own.
+ */
+async function retire(
+	serverUrl: URL,
+	token: string,
+	replaced: string | undefined,
+	doFetch: typeof fetch | undefined
+): Promise<void> {
 	if (replaced && replaced !== token) {
 		try {
 			await revokeToken(credentialsFor(serverUrl, replaced), doFetch);
@@ -193,7 +255,6 @@ export async function installToken(
 	if (process.env[TOKEN_KEY]) {
 		console.warn(`Warning: ${TOKEN_KEY} is set in your environment and overrides the saved token.`);
 	}
-	return 0;
 }
 
 export interface SetupOptions {
@@ -201,10 +262,7 @@ export interface SetupOptions {
 	revokeAll: boolean;
 }
 
-export interface SetupDependencies extends DeviceFlowDependencies {
-	interactive?: boolean;
-	confirm?: (question: string) => Promise<boolean>;
-}
+export type SetupDependencies = DeviceFlowDependencies;
 
 /**
  * On a terminal, runs GitHub's device flow; otherwise reads a submit token from stdin, for scripts.
@@ -237,17 +295,21 @@ export async function setupCommand(
 		}
 	}
 
-	let token: string;
 	if (interactive) {
 		if (options.revokeAll) {
 			console.log(
 				'--revoke-all: every token for your account will be revoked, signing out every machine.'
 			);
 		}
+		let issued: TokenResponse;
 		try {
-			token = await exitOnSignal(() => obtainToken(serverUrl, dependencies, options.revokeAll));
+			issued = await exitOnSignal(() =>
+				obtainToken(serverUrl, { ...dependencies, interactive }, options.revokeAll)
+			);
 		} catch (error) {
-			if (error instanceof ApiError && error.code === TOKEN_LIMIT_CODE) {
+			if (error instanceof AuthorizationDeclined) {
+				console.error(error.message);
+			} else if (error instanceof ApiError && error.code === TOKEN_LIMIT_CODE) {
 				console.error(
 					[
 						'Could not get a token: your account already holds as many tokens as it may.',
@@ -260,19 +322,19 @@ export async function setupCommand(
 			}
 			return 1;
 		}
-	} else {
-		token = (await readStdin()).trim();
-		if (!token) {
-			console.error('No token on stdin.');
-			return 1;
-		}
+		// --revoke-all already revoked the replaced token with every other one.
+		return installIssuedToken(
+			paths,
+			serverUrl,
+			issued,
+			options.revokeAll ? undefined : replaced,
+			dependencies.fetch
+		);
 	}
-	// --revoke-all already revoked the replaced token with every other one.
-	return installToken(
-		paths,
-		serverUrl,
-		token,
-		options.revokeAll ? undefined : replaced,
-		dependencies.fetch
-	);
+	const token = (await readStdin()).trim();
+	if (!token) {
+		console.error('No token on stdin.');
+		return 1;
+	}
+	return installToken(paths, serverUrl, token, replaced, dependencies.fetch);
 }

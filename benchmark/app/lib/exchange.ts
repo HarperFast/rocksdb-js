@@ -2,7 +2,7 @@ import { TOKEN_LIMIT_CODE, type TokenRequest, type TokenResponse } from '../shar
 import { ApiError } from './errors.ts';
 import type { GithubClient } from './github.ts';
 import { isRecord } from './http.ts';
-import { type CounterStore, RATE_RULES, reserve } from './rate-limit.ts';
+import { type CounterStore, RATE_RULES, reserve, reserveForAddress } from './rate-limit.ts';
 import { requireMember } from './submit.ts';
 import {
 	generateToken,
@@ -14,25 +14,18 @@ import {
 
 export interface TokenStore {
 	activeCount(githubId: number, now: number): Promise<number>;
-	/**
-	 * Stores `record` unless its account already holds `limit` active tokens, atomically per account;
-	 * true when it stored it.
-	 */
+	/** False, storing nothing, when the account already holds `limit` active tokens; atomic per account. */
 	create(record: TokenRecord, limit: number, now: number): Promise<boolean>;
-	/**
-	 * Revokes every active token of `record`'s account and stores `record`, atomically with `create`
-	 * for the same account.
-	 */
+	/** Revokes every active token of the account and stores `record`, atomically with `create`. */
 	replaceAll(record: TokenRecord, now: number): Promise<void>;
 }
 
 export interface ExchangeDeps {
 	now: () => number;
-	/** Rate-limit counters; a key reserved with limit 1 is also a single-use claim. */
+	/** A key reserved with limit 1 is also a single-use claim. */
 	quota: CounterStore;
 	github: GithubClient;
 	tokens: TokenStore;
-	/** Reports a revocation that failed after the exchange had already been refused. */
 	warn: (message: string) => void;
 }
 
@@ -69,11 +62,10 @@ function tokenLimitError(): ApiError {
 }
 
 /**
- * Exchanges a GitHub device-flow user token for a submit token. The global and per-address quotas
- * are reserved before any GitHub call, and the GitHub token is claimed once, so a replay is refused
- * without reaching GitHub. Once GitHub confirms this App issued the token, it is revoked whatever
- * the outcome, and it is never stored or logged. `revokeExisting` skips the token cap: the new
- * token replaces every token the account holds.
+ * The quotas are reserved and the GitHub token claimed before any GitHub call, so a flood or a replay
+ * never reaches GitHub. The per-address quota comes first: an address past its own allowance must
+ * not also spend the global one, or a single client could keep everyone else out. Once GitHub
+ * confirms this App issued the token, it is revoked whatever the outcome, and never stored or logged.
  */
 export async function exchangeToken(
 	deps: ExchangeDeps,
@@ -81,8 +73,8 @@ export async function exchangeToken(
 	body: unknown
 ): Promise<TokenResponse> {
 	const request = parseTokenRequest(body);
+	await reserveForAddress(deps.quota, RATE_RULES.exchangeAddress, address, deps.now());
 	await reserve(deps.quota, RATE_RULES.exchange, 'all', deps.now());
-	await reserve(deps.quota, RATE_RULES.exchangeAddress, address ?? 'unknown', deps.now());
 	if (!(await deps.quota.reserve(`exchange-claim:${hashToken(request.githubToken)}`, 1))) {
 		throw new ApiError(409, 'token-reused', 'This GitHub token was already exchanged');
 	}

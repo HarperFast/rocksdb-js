@@ -108,6 +108,8 @@ describe('exchangeToken', () => {
 
 	const exchange = (token = GITHUB_TOKEN, address = '10.0.0.1', revokeExisting?: boolean) =>
 		exchangeToken(deps, address, { githubToken: token, name: 'laptop', revokeExisting });
+	const withoutAddress = (token: string) =>
+		exchangeToken(deps, undefined, { githubToken: token, name: 'laptop' });
 
 	test('issues a token for a member, storing only its hash, and revokes the GitHub token', async () => {
 		const response = await exchange();
@@ -260,5 +262,42 @@ describe('exchangeToken', () => {
 			refusedWith(429, 'rate-limited')
 		);
 		assert.deepStrictEqual(calls, []);
+	});
+
+	test('an address past its own quota does not spend the global one', async () => {
+		user = undefined;
+		for (let i = 0; i < RATE_RULES.exchangeAddress.limit; i++) {
+			await assert.rejects(
+				exchange(`${GITHUB_TOKEN}${i}`),
+				refusedWith(401, 'github-token-invalid')
+			);
+		}
+		for (let i = 0; i < RATE_RULES.exchange.limit * 2; i++) {
+			await assert.rejects(exchange(`${GITHUB_TOKEN}x${i}`), refusedWith(429, 'rate-limited'));
+		}
+		calls = [];
+		await assert.rejects(
+			exchange(`${GITHUB_TOKEN}other`, '10.0.0.2'),
+			refusedWith(401, 'github-token-invalid')
+		);
+		assert.deepStrictEqual(calls, ['check']);
+	});
+
+	test('requests without an address share no per-address key', async () => {
+		user = undefined;
+		for (let i = 0; i < RATE_RULES.exchangeAddress.limit + 5; i++) {
+			await assert.rejects(
+				withoutAddress(`${GITHUB_TOKEN}${i}`),
+				refusedWith(401, 'github-token-invalid')
+			);
+		}
+		assert.ok(
+			[...deps.quota.counts.keys()].every((key) => !key.startsWith('exchange-address:')),
+			JSON.stringify([...deps.quota.counts.keys()])
+		);
+		for (let i = RATE_RULES.exchangeAddress.limit + 5; i < RATE_RULES.exchange.limit; i++) {
+			await withoutAddress(`${GITHUB_TOKEN}${i}`).catch(() => {});
+		}
+		await assert.rejects(withoutAddress(`${GITHUB_TOKEN}last`), refusedWith(429, 'rate-limited'));
 	});
 });

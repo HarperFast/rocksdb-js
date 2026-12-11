@@ -1,14 +1,20 @@
+import { ApiError } from '../../lib/errors.ts';
 import {
+	authenticateBearer,
 	bearerToken,
 	generateToken,
 	hashToken,
 	isActive,
 	isSubmitToken,
+	SUBMITTER_USERNAME,
+	type TokenLookup,
+	type TokenRecord,
 } from '../../lib/tokens.ts';
 import { TOKEN_PREFIX } from '../../shared/contract.ts';
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { describe, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 describe('tokens', () => {
 	test('generates distinct prefixed tokens of 32 random bytes', () => {
@@ -41,5 +47,90 @@ describe('tokens', () => {
 		assert.ok(isActive({ expiresAt: 2, revokedAt: null }, 1));
 		assert.ok(!isActive({ expiresAt: 1, revokedAt: null }, 1));
 		assert.ok(!isActive({ expiresAt: 2, revokedAt: 1 }, 1));
+	});
+});
+
+describe('authenticateBearer', () => {
+	const token = generateToken();
+	const record: TokenRecord = {
+		id: hashToken(token),
+		githubId: 7,
+		name: 'laptop',
+		createdAt: 1,
+		expiresAt: 10_000,
+		revokedAt: null,
+		lastUsedAt: null,
+	};
+	const request = (username = SUBMITTER_USERNAME, authorization = `Bearer ${token}`) => ({
+		user: { username },
+		headers: { get: (name: string) => (name === 'authorization' ? authorization : null) },
+	});
+
+	function lookup(touch: TokenLookup['touch']): TokenLookup & { touched: string[] } {
+		const touched: string[] = [];
+		return {
+			touched,
+			async get(id) {
+				return id === record.id ? record : undefined;
+			},
+			touch(id, now) {
+				touched.push(id);
+				return touch(id, now);
+			},
+		};
+	}
+
+	const noRecordError = (error: unknown) => assert.fail(`unexpected record error: ${error}`);
+
+	test('returns the token record without waiting on the last-use write', async () => {
+		const tokens = lookup(() => new Promise(() => {}));
+		const authenticated = await Promise.race([
+			authenticateBearer(tokens, request(), 5, { recordUse: true, onRecordError: noRecordError }),
+			sleep(1000).then(() => assert.fail('waited on the last-use write')),
+		]);
+		assert.strictEqual(authenticated, record);
+		await sleep(0);
+		assert.deepStrictEqual(tokens.touched, [record.id]);
+	});
+
+	test('a failed last-use write only reports', async () => {
+		const errors: unknown[] = [];
+		const tokens = lookup(async () => {
+			throw new Error('write failed');
+		});
+		const authenticated = await authenticateBearer(tokens, request(), 5, {
+			recordUse: true,
+			onRecordError: (error) => errors.push(error),
+		});
+		assert.strictEqual(authenticated, record);
+		await sleep(0);
+		assert.strictEqual(errors.length, 1);
+	});
+
+	test('records nothing when asked not to', async () => {
+		const tokens = lookup(async () => {});
+		await authenticateBearer(tokens, request(), 5, {
+			recordUse: false,
+			onRecordError: noRecordError,
+		});
+		await sleep(0);
+		assert.deepStrictEqual(tokens.touched, []);
+	});
+
+	test('refuses another user, another credential, or an inactive token', async () => {
+		const tokens = lookup(async () => {});
+		const options = { recordUse: true, onRecordError: noRecordError };
+		for (const [refused, now] of [
+			[request('admin'), 5],
+			[request(SUBMITTER_USERNAME, 'Basic abc'), 5],
+			[request(SUBMITTER_USERNAME, `Bearer ${generateToken()}`), 5],
+			[request(), 10_000],
+		] as const) {
+			await assert.rejects(
+				authenticateBearer(tokens, refused, now, options),
+				(error) => error instanceof ApiError && error.statusCode === 401
+			);
+		}
+		assert.deepStrictEqual(tokens.touched, []);
 	});
 });

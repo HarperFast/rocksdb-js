@@ -9,7 +9,7 @@ A Harper v5 application that verifies and stores benchmark runs submitted by the
 | `GET /api/v1/whoami`               | token                | Login, GitHub id, HarperFast membership, token expiry                                                                |
 | `POST /api/v1/runs`                | token, member        | Submit a result document                                                                                             |
 | `POST /api/v1/runs/{runId}/hidden` | token, member, owner | Hide or unhide one of your runs                                                                                      |
-| `GET /api/v1/status`               | public               | The newest matching run for each requested release (at most 200)                                                     |
+| `GET /api/v1/status`               | public, rate-limited | The newest matching run for each requested release (at most 200, none repeated)                                      |
 | `GET /api/v1/auth/github`          | public               | The GitHub App's client id for the device flow                                                                       |
 | `POST /api/v1/tokens`              | public, rate-limited | Exchange a device-flow GitHub token for a submit token; `revokeExisting` first revokes every token the account holds |
 | `DELETE /api/v1/tokens/current`    | token                | Revoke the token the request carries                                                                                 |
@@ -79,7 +79,18 @@ restart. Without the GitHub App settings, `GET /status` still works and everythi
 ## Cluster setup (once)
 
 The app runs on a dedicated Fabric cluster, because the deploy role `harper deploy setup` creates
-can deploy any component on its cluster.
+can deploy any component on its cluster. That cluster must be **one node, or replicate through a
+cluster lock transport**. The rate limits, the token cap, the single-use token exchange and the
+duplicate-run check each hold a Harper record lock across a read and a write
+([DESIGN.md](DESIGN.md)), and without a lock transport a record lock excludes only the worker
+threads of its own node. Across several nodes, each node could then admit one request past a limit,
+one GitHub token could be exchanged once per node, and a revoked token keeps working on other nodes
+until the revocation replicates.
+
+The per-address limits key on Harper's client address: the connecting socket's peer, or the source
+address a front proxy passes with the PROXY protocol. A front proxy that passes neither makes every
+client share its address, so those limits then bound all clients together. A request with no address
+skips the per-address limits; the token exchange still has its global and per-account limits.
 
 1. Set the request body cap in the cluster's root configuration. Harper buffers a request body
    before any handler runs, and a chunked body has no `Content-Length`, so this setting is the only
@@ -101,8 +112,18 @@ can deploy any component on its cluster.
 
 The `bench_submitter` role comes from `roles.yaml`, which Harper reconciles on every deploy, and the
 app creates the `bench_submitter` user at startup if it is missing (with a random password nobody
-keeps; the user is only reached through the bearer validator). Nothing else needs a manual
-operation.
+keeps; the user is only reached through the bearer validator). A `bench_submitter` user that already
+exists with any other role, or inactive, is not used: submit tokens stay refused and the app logs an
+error until the user is fixed and the app restarted. Nothing else needs a manual operation.
 
-Open the switch to everyone with `BENCH_SUBMISSIONS=on` once an owner's first submit has proved the
-npm manifest path in production.
+Before the owner's first submit, check from the deployed network that the registry serves a
+per-version document for a scoped package without a redirect, and that its `dist.tarball` does too.
+The site refuses every redirect, so a 3xx from either fails every submit:
+
+```sh
+curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js/<version>' | head -1
+curl -sS -i --max-redirs 0 '<dist.tarball from that document>' | head -1
+```
+
+Both must answer `200`. Open the switch to everyone with `BENCH_SUBMISSIONS=on` once an owner's
+first submit has proved the npm manifest path in production.

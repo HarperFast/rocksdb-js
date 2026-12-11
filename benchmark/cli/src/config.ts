@@ -8,7 +8,8 @@ export const URL_KEY = 'ROCKSDB_JS_BENCH_URL';
 
 /**
  * The results site. Unset until it is deployed; `ROCKSDB_JS_BENCH_URL` supplies it meanwhile. The
- * publish workflow refuses to publish while this or `DEFAULT_GITHUB_CLIENT_ID` is unset.
+ * publish workflow refuses to publish unless this is an `https:` URL and `DEFAULT_GITHUB_CLIENT_ID`
+ * is set.
  */
 export const DEFAULT_SERVER_URL: string | undefined = undefined;
 

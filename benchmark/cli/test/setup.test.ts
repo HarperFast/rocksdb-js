@@ -1,4 +1,11 @@
-import { installToken, obtainToken, resolveClientId, setupCommand } from '../src/commands/setup.ts';
+import {
+	AuthorizationDeclined,
+	installIssuedToken,
+	installToken,
+	obtainToken,
+	resolveClientId,
+	setupCommand,
+} from '../src/commands/setup.ts';
 import {
 	type Paths,
 	resolvePaths,
@@ -115,7 +122,7 @@ describe('obtainToken', () => {
 				delay: async () => {},
 				defaults: { serverUrl: serverUrl.href, clientId: 'Iv1.pinned' },
 			})
-		).resolves.toBe('rjsb_new');
+		).resolves.toMatchObject({ token: 'rjsb_new', login: 'octo' });
 		const exchange = calls.find((call) => call.url.endsWith('/api/v1/tokens'))!;
 		expect(JSON.parse(exchange.body!)).toEqual({
 			githubToken: 'ghu_for_Iv1.pinned',
@@ -142,13 +149,101 @@ describe('obtainToken', () => {
 			fetch,
 			delay: async () => {},
 			defaults: { serverUrl: undefined, clientId: undefined },
+			interactive: true,
+			confirm: async (question) => {
+				events.push(`confirm ${question}`);
+				return true;
+			},
 		});
 		const warning = events.findIndex((event) => event.startsWith('warn'));
+		const confirmed = events.findIndex((event) => event.startsWith('confirm'));
 		const code = events.findIndex((event) => event.includes('ABCD-1234'));
 		expect(warning).toBeGreaterThanOrEqual(0);
-		expect(warning).toBeLessThan(code);
+		expect(warning).toBeLessThan(confirmed);
+		expect(confirmed).toBeLessThan(code);
 		expect(events[warning]).toContain('https://bench.example');
 		expect(events[warning]).toContain('Iv1.other');
+		expect(events[confirmed]).toContain('Iv1.other');
+	});
+
+	it.each([
+		['declined', { interactive: true, confirm: async () => false }],
+		['without a terminal', { interactive: false, confirm: async () => true }],
+	])('authorizes nothing for an App another server chose when %s', async (_, prompt) => {
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { fetch, calls } = routedFetch({
+			...deviceFlowRoutes('Iv1.other'),
+			'GET https://bench.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+		});
+		await expect(
+			obtainToken(serverUrl, {
+				fetch,
+				delay: async () => {},
+				defaults: { serverUrl: undefined, clientId: undefined },
+				...prompt,
+			})
+		).rejects.toBeInstanceOf(AuthorizationDeclined);
+		expect(calls.map((call) => call.url)).toEqual(['https://bench.example/api/v1/auth/github']);
+	});
+
+	it('asks for no confirmation for the default server', async () => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		const { fetch } = routedFetch(deviceFlowRoutes('Iv1.pinned'));
+		const confirm = vi.fn(async () => false);
+		await obtainToken(serverUrl, {
+			fetch,
+			delay: async () => {},
+			defaults: { serverUrl: serverUrl.href, clientId: 'Iv1.pinned' },
+			interactive: false,
+			confirm,
+		});
+		expect(confirm).not.toHaveBeenCalled();
+	});
+});
+
+describe('installIssuedToken', () => {
+	let dir: string;
+	let paths: Paths;
+	const issued = {
+		token: 'rjsb_new',
+		expiresAt: '2027-03-01T00:00:00Z',
+		login: 'octo',
+		githubId: 7,
+	};
+
+	beforeEach(() => {
+		dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-setup-'));
+		paths = resolvePaths({ XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir }, 'linux', dir);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		rmSync(dir, { recursive: true, force: true });
+	});
+
+	it.each([
+		['fails', () => json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502)],
+		[
+			'reports a non-member',
+			() => json({ login: 'octo', githubId: 7, member: false, tokenExpiresAt: null }),
+		],
+	])('saves the token and warns when the confirmation %s', async (_, whoamiResponse) => {
+		saveCredentials(paths, 'rjsb_old', serverUrl.href);
+		const warnings: string[] = [];
+		vi.spyOn(console, 'warn').mockImplementation((line) => warnings.push(String(line)));
+		const { fetch, calls } = routedFetch({
+			'GET https://bench.example/api/v1/whoami': whoamiResponse,
+			'DELETE https://bench.example/api/v1/tokens/current': () =>
+				new Response(null, { status: 204 }),
+		});
+		await expect(installIssuedToken(paths, serverUrl, issued, 'rjsb_old', fetch)).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
+		expect(warnings.join('\n')).toMatch(/Warning/);
+		expect(calls.map((call) => `${call.method} ${call.authorization}`)).toEqual([
+			'GET Bearer rjsb_new',
+			'DELETE Bearer rjsb_old',
+		]);
 	});
 });
 
@@ -318,6 +413,24 @@ describe('setupCommand', () => {
 		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
 		expect(output.join('\n')).toMatch(/signing out every machine/);
+	});
+
+	it('--revoke-all keeps the issued token when the confirmation fails', async () => {
+		saveCredentials(paths, 'rjsb_old', serverUrl.href);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const { fetch } = routedFetch({
+			...setupRoutes(() =>
+				json(
+					{ token: 'rjsb_new', expiresAt: '2027-03-01T00:00:00Z', login: 'octo', githubId: 7 },
+					201
+				)
+			),
+			'GET https://bench.example/api/v1/whoami': () =>
+				json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+		});
+		await expect(setupCommand(paths, { revokeAll: true }, dependencies(fetch))).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
 	});
 
 	it('tells an account at the token limit to re-run with --revoke-all', async () => {

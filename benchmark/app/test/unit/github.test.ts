@@ -1,4 +1,4 @@
-import { UpstreamError } from '../../lib/errors.ts';
+import { ApiError, UpstreamError } from '../../lib/errors.ts';
 import { createGithubClient, mintAppJwt } from '../../lib/github.ts';
 import { GITHUB_APP, type GithubMock, startGithubMock } from '../mocks.ts';
 import assert from 'node:assert';
@@ -48,6 +48,7 @@ describe('GitHub client', () => {
 		github.accounts.clear();
 		github.userTokens.clear();
 		github.revoked.length = 0;
+		github.revokedInstallationTokens.clear();
 		github.calls.length = 0;
 		github.outage = false;
 		github.accounts.set(1, { id: 1, login: 'alice', membership: 'active' });
@@ -56,14 +57,12 @@ describe('GitHub client', () => {
 	});
 
 	// A distinct installation per client keeps the module's installation-token cache out of the way.
-	function client(now?: () => number) {
-		const app = {
-			...GITHUB_APP,
-			privateKey: github.privateKey,
-			installationId: String(installationId++),
-		};
+	function client(now?: () => number, privateKey = github.privateKey) {
+		const app = { ...GITHUB_APP, privateKey, installationId: String(installationId++) };
 		return createGithubClient({ apiUrl: new URL(github.url), app, now });
 	}
+
+	const mints = () => github.calls.filter((call) => call.endsWith('/access_tokens')).length;
 
 	test('checks that this App issued a user token', async () => {
 		github.userTokens.set('ghu_ours', { accountId: 1, clientId: GITHUB_APP.clientId });
@@ -96,7 +95,6 @@ describe('GitHub client', () => {
 	test('reuses the installation token until five minutes before it expires', async () => {
 		let now = Date.now();
 		const cached = client(() => now);
-		const mints = () => github.calls.filter((call) => call.endsWith('/access_tokens')).length;
 		await cached.membership(1);
 		now += 54 * 60_000;
 		await cached.membership(1);
@@ -111,5 +109,48 @@ describe('GitHub client', () => {
 		await assert.rejects(client().membership(1), UpstreamError);
 		await assert.rejects(client().checkUserToken('ghu_ours'), UpstreamError);
 		await assert.rejects(client().revokeUserToken('ghu_ours'), UpstreamError);
+	});
+
+	test('callers waiting on a failed mint fail together rather than minting again in turn', async () => {
+		const shared = client();
+		github.outage = true;
+		const results = await Promise.allSettled(Array.from({ length: 5 }, () => shared.membership(1)));
+		assert.ok(results.every((result) => result.status === 'rejected'));
+		assert.strictEqual(mints(), 1);
+		github.outage = false;
+		assert.deepStrictEqual(await shared.membership(1), { login: 'alice', member: true });
+		assert.strictEqual(mints(), 2);
+	});
+
+	test('a refused installation token is replaced once and the lookup retried', async () => {
+		const shared = client();
+		await shared.membership(1);
+		github.revokedInstallationTokens.add(github.installationTokens.at(-1)!);
+		const results = await Promise.all(Array.from({ length: 3 }, () => shared.membership(1)));
+		assert.ok(results.every((result) => result.member));
+		assert.strictEqual(mints(), 2);
+		await shared.membership(1);
+		assert.strictEqual(mints(), 2);
+	});
+
+	test('a refused fresh installation token fails closed after one retry', async () => {
+		const shared = client();
+		await shared.membership(1);
+		github.refuseInstallationTokens = true;
+		try {
+			await assert.rejects(shared.membership(1), UpstreamError);
+			assert.strictEqual(mints(), 2);
+		} finally {
+			github.refuseInstallationTokens = false;
+		}
+	});
+
+	test('an unusable private key is a configuration error', async () => {
+		await assert.rejects(
+			client(undefined, 'not a key').membership(1),
+			(error) =>
+				error instanceof ApiError && error.statusCode === 503 && error.code === 'not-configured'
+		);
+		assert.strictEqual(mints(), 0);
 	});
 });

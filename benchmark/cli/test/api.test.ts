@@ -240,6 +240,29 @@ describe('runStatus', () => {
 		expect(new URL(calls[1].url).searchParams.get('versions')).toBe(versions.at(-1));
 	});
 
+	it('asks for a repeated version once and answers every requested position', async () => {
+		const { fetch, calls } = fakeFetch([
+			json({
+				releases: [
+					{ version: '2.15.0', run: null },
+					{ version: '2.16.0', run },
+				],
+			}),
+		]);
+		const { releases } = await runStatus(
+			credentials,
+			{ ...query, versions: ['2.15.0', '2.16.0', '2.15.0', '2.16.0'] },
+			fetch
+		);
+		expect(new URL(calls[0].url).searchParams.get('versions')).toBe('2.15.0,2.16.0');
+		expect(releases).toEqual([
+			{ version: '2.15.0', run: null },
+			{ version: '2.16.0', run },
+			{ version: '2.15.0', run: null },
+			{ version: '2.16.0', run },
+		]);
+	});
+
 	it('makes no request for no versions', async () => {
 		const { fetch, calls } = fakeFetch([]);
 		await expect(runStatus(credentials, { ...query, versions: [] }, fetch)).resolves.toEqual({

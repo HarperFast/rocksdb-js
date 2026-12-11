@@ -1,26 +1,13 @@
-import { ApiError } from '../lib/errors.ts';
 import {
-	bearerToken,
-	hashToken,
-	isActive,
-	isSubmitToken,
+	activeToken,
+	authenticateBearer,
+	SUBMITTER_USERNAME,
+	type TokenBearer,
 	type TokenRecord,
 } from '../lib/tokens.ts';
 import { TOKEN_PREFIX } from '../shared/contract.ts';
-import type { RequestContext } from './http.ts';
 import { tokenStore } from './store.ts';
-import { credentialRejectionError } from 'harper';
-
-/** The Harper user every submit token authenticates as; its role grants nothing. */
-export const SUBMITTER_USERNAME = 'bench_submitter';
-
-async function activeToken(token: string, now: number): Promise<TokenRecord | undefined> {
-	if (!isSubmitToken(token)) {
-		return undefined;
-	}
-	const record = await tokenStore.get(hashToken(token));
-	return record && isActive(record, now) ? record : undefined;
-}
+import { credentialRejectionError, logger } from 'harper';
 
 /**
  * Claims only this site's tokens; any other bearer token falls through to Harper. Not cacheable, so
@@ -32,7 +19,7 @@ export async function validateBearerToken(
 	if (!token.startsWith(TOKEN_PREFIX)) {
 		return null;
 	}
-	const record = await activeToken(token, Date.now());
+	const record = await activeToken(tokenStore, token, Date.now());
 	if (!record) {
 		throw credentialRejectionError('Invalid, revoked or expired token', 401);
 	}
@@ -43,19 +30,14 @@ export async function validateBearerToken(
 	};
 }
 
-/**
- * The token a request carries. `context.user` only proves the validator claimed the request, so the
- * GitHub id comes from re-reading the token itself.
- */
-export async function authenticate(context: RequestContext, now: number): Promise<TokenRecord> {
-	const token = bearerToken(context.headers.get('authorization'));
-	const record =
-		context.user?.username === SUBMITTER_USERNAME && token
-			? await activeToken(token, now)
-			: undefined;
-	if (!record) {
-		throw new ApiError(401, 'unauthorized', 'A valid submit token is required');
-	}
-	await tokenStore.touch(record.id, now);
-	return record;
+export function authenticate(
+	context: TokenBearer,
+	now: number,
+	{ recordUse = true }: { recordUse?: boolean } = {}
+): Promise<TokenRecord> {
+	return authenticateBearer(tokenStore, context, now, {
+		recordUse,
+		onRecordError: (error) =>
+			logger.debug?.(`Could not record a token's last use: ${(error as Error)?.message}`),
+	});
 }

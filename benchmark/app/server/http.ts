@@ -2,14 +2,17 @@ import { ApiError, UpstreamError } from '../lib/errors.ts';
 import type { ErrorResponse } from '../shared/contract.ts';
 import { logger } from 'harper';
 
-/** The parts of Harper's request context the resources read. */
 export interface RequestContext {
 	user?: { username?: string };
 	headers: { get(name: string): string | null | undefined };
+	/**
+	 * Harper's client address: the socket's peer, or the PROXY protocol source a trusted front proxy
+	 * sends. `X-Forwarded-For` counts only on the socket from Harper's own proxy, which sets it.
+	 */
 	ip?: string;
 }
 
-/** The parts of Harper's request target the resources read; never passed to `search()`. */
+/** Never passed to `search()`. */
 export interface RequestTarget {
 	get(name: string): string | null;
 	/** The path below the resource's own, such as `/{runId}/hidden`. */
@@ -28,12 +31,14 @@ function errorResponse(status: number, code: string, message: string): Response 
 	return json(status, body);
 }
 
-/** Runs a handler and turns every failure into an `ErrorResponse`. */
 export async function respond(handler: () => Promise<Response>): Promise<Response> {
 	try {
 		return await handler();
 	} catch (error) {
 		if (error instanceof ApiError) {
+			if (error.statusCode >= 500) {
+				logger.error?.(`Request refused: ${error.message}`, error.cause);
+			}
 			return errorResponse(error.statusCode, error.code, error.message);
 		}
 		if (error instanceof UpstreamError) {
@@ -54,7 +59,6 @@ export async function respond(handler: () => Promise<Response>): Promise<Respons
 	}
 }
 
-/** The parsed JSON body; anything other than `application/json` is refused. */
 export async function readJsonBody(data: unknown, context: RequestContext): Promise<unknown> {
 	let body: unknown;
 	try {
