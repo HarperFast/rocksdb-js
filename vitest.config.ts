@@ -19,17 +19,16 @@ console.log(`${runtime} (${machine}) rocksdb-js/${version} RocksDB/${rocksdbVers
 
 const isAlternateRuntime = !!(process.versions.bun || process.versions.deno);
 
-export default defineConfig(({ mode }) => ({
+export default defineConfig({
 	test: {
 		allowOnly: true,
-		benchmark: { include: ['benchmark/**/*.bench.ts'], reporters: ['verbose'] },
 		coverage: { include: ['src/**/*.ts'], reporter: ['html', 'lcov', 'text'] },
 		environment: 'node',
 		fileParallelism: false,
 		exclude: ['stress-test/**/*.test.ts'],
 		globals: false,
 		hookTimeout: 30000,
-		include: ['test/**/*.test.ts'],
+		include: ['test/**/*.test.ts', 'benchmark/cli/test/**/*.test.ts'],
 		// forks runs each test file in its own child process, sidestepping Bun/Deno
 		// worker_threads flakiness the default threads pool hits, at the cost of losing
 		// thread-inherited flags like --expose-gc (Deno sees no globalThis.gc — see
@@ -39,11 +38,10 @@ export default defineConfig(({ mode }) => ({
 		// Deno's node:worker_threads compat is flaky when native-backed tests run
 		// concurrently in the same fork; sequential execution avoids V8 HandleScope crashes.
 		sequence: isAlternateRuntime ? { concurrent: false } : undefined,
-		// Benchmarks load the built dist, not src.
-		setupFiles: mode === 'benchmark' ? [] : ['./test/setup.ts'],
+		setupFiles: ['./test/setup.ts'],
 		reporters: ['verbose'],
 		silent: false,
 		testTimeout: 30000,
 		watch: false,
 	},
-}));
+});

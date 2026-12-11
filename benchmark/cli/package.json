@@ -1,0 +1,38 @@
+{
+  "name": "@harperfast/rocksdb-js-bench",
+  "version": "0.1.0",
+  "description": "Benchmark published @harperfast/rocksdb-js releases and submit the results",
+  "homepage": "https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli",
+  "bugs": {
+    "url": "https://github.com/HarperFast/rocksdb-js/issues"
+  },
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/HarperFast/rocksdb-js",
+    "directory": "benchmark/cli"
+  },
+  "bin": {
+    "rocksdb-js-bench": "./dist/src/cli.mjs"
+  },
+  "files": [
+    "dist"
+  ],
+  "type": "module",
+  "scripts": {
+    "build": "tsdown -c tsdown.config.ts && node scripts/generate-manifest.ts",
+    "test:e2e": "node scripts/e2e.ts"
+  },
+  "dependencies": {
+    "semver": "7.8.6",
+    "tinybench": "6.2.5",
+    "vite": "8.4.1",
+    "vitest": "5.1.2"
+  },
+  "devDependencies": {
+    "@types/semver": "7.8.0"
+  },
+  "engines": {
+    "node": "^22.18.0 || >=24.0.0"
+  }
+}

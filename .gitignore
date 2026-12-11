@@ -1,4 +1,4 @@
-/benchmark-results.json
+/benchmark/cli/dist
 bun.lock
 /benchmark/data
 /build
@@ -14,5 +14,10 @@ node_modules
 .env
 .pnpm-store
 .vscode
-/bench-output.txt
-/baseline/
+
+# benchmark CLI test data (removed after tests unless the process is killed)
+benchmark/cli/.e2e-data-*
+benchmark/cli/.test-data-*
+
+# `rocksdb-js bench run` results, written to the current directory
+rocksdb-js-bench-*.json

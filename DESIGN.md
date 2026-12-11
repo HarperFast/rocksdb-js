@@ -27,3 +27,4 @@
 - [Pooled transaction iterators](src/binding/iterator/DESIGN.md): transaction `getRange()` re-seeks an idle native iterator after rewriting the read-bound Slices it points to.
 - [N-API error builders](src/binding/napi/DESIGN.md): `createRocksDBError`/`createJSError` always write their out-param, even when their own N-API calls fail.
 - [C++ exceptions in async work](src/binding/napi/DESIGN.md#c-exceptions-in-async-work): async entry points, execute and complete callbacks turn an exception into a rejection, and what each wrapped entry must own for that to be safe.
+- [Benchmark CLI](benchmark/cli/DESIGN.md): benchmark ids are static, feature gates come from the release table rather than probing, the workload hash covers every module a benchmark reaches, and a failed worker fails its benchmark.

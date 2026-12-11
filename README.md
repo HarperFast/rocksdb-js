@@ -3704,6 +3704,24 @@ The REPL and one-shot mode share one command table. Available commands:
   in one-shot mode)
 - `verify-logs [name]` Validate the transaction log store files (all stores if no name)
 
+### Benchmarks
+
+`rocksdb-js bench` (or `benchmark`) runs `rocksdb-js-bench` from
+[`@harperfast/rocksdb-js-bench`](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli), which benchmarks published releases,
+passing its arguments through unchanged and exiting with its exit code. `bench run` without
+`--version`, `--versions` or `--missing` benchmarks the release the CLI came from, freshly installed
+from npm rather than the copy you have. If `rocksdb-js-bench` is not on `PATH`, it prints how to
+install it and, in a terminal, offers to run it once through `npm exec`. Run from a rocksdb-js
+checkout, it runs that checkout's `benchmark/cli` build (`pnpm build`) instead, never an installed
+copy. It does not run on Windows. A database directory named `bench` or `benchmark` is addressed as
+`./bench` or `./benchmark`.
+
+```bash
+rocksdb-js bench run                       # benchmark this release
+rocksdb-js bench run --versions '>=2.10.0' # and every release in a range
+rocksdb-js bench --help                    # the benchmark CLI's own options
+```
+
 ## Development
 
 This package requires Node.js `^22.18.0 || >=24.0.0`, pnpm, and a C++ compiler.
