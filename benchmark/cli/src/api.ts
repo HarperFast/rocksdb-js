@@ -5,6 +5,7 @@ import {
 	type HideRequest,
 	type HideResponse,
 	MAX_STATUS_VERSIONS,
+	RESPONSE_TOO_LARGE_CODE,
 	ROUTES,
 	type RunSummary,
 	type StatusQuery,
@@ -209,8 +210,7 @@ export async function runStatus(
 	const runtime = { name: query.runtime, major: query.runtimeMajor };
 	const unique = [...new Set(query.versions)];
 	const runs = new Map<string, RunSummary | null>();
-	for (let start = 0; start < unique.length; start += MAX_STATUS_VERSIONS) {
-		const versions = unique.slice(start, start + MAX_STATUS_VERSIONS);
+	const fetchBatch = async (versions: string[]): Promise<void> => {
 		const params = new URLSearchParams({
 			githubId: String(query.githubId),
 			versions: versions.join(','),
@@ -223,27 +223,45 @@ export async function runStatus(
 		if (query.profileHash !== undefined) {
 			params.set('profileHash', query.profileHash);
 		}
-		const batch = await request<StatusResponse>(credentials, `${ROUTES.status}?${params}`, {
-			validate: (value) =>
-				isRecord(value) &&
-				Array.isArray(value.releases) &&
-				value.releases.length === versions.length &&
-				value.releases.every(
-					(entry, index) =>
-						isRecord(entry) &&
-						entry.version === versions[index] &&
-						(entry.run === null ||
-							(isRunSummary(entry.run) &&
-								runMatches(entry.run, versions[index], query.mode, runtime) &&
-								(query.profileHash === undefined || entry.run.profileHash === query.profileHash)))
-				),
-			method: 'GET',
-			authenticated: false,
-			fetch: doFetch,
-		});
+		let batch: StatusResponse;
+		try {
+			batch = await request<StatusResponse>(credentials, `${ROUTES.status}?${params}`, {
+				validate: (value) =>
+					isRecord(value) &&
+					Array.isArray(value.releases) &&
+					value.releases.length === versions.length &&
+					value.releases.every(
+						(entry, index) =>
+							isRecord(entry) &&
+							entry.version === versions[index] &&
+							(entry.run === null ||
+								(isRunSummary(entry.run) &&
+									runMatches(entry.run, versions[index], query.mode, runtime) &&
+									(query.profileHash === undefined || entry.run.profileHash === query.profileHash)))
+					),
+				method: 'GET',
+				authenticated: false,
+				fetch: doFetch,
+			});
+		} catch (error) {
+			if (
+				error instanceof ApiError &&
+				error.code === RESPONSE_TOO_LARGE_CODE &&
+				versions.length > 1
+			) {
+				const half = Math.ceil(versions.length / 2);
+				await fetchBatch(versions.slice(0, half));
+				await fetchBatch(versions.slice(half));
+				return;
+			}
+			throw error;
+		}
 		for (const { version, run } of batch.releases) {
 			runs.set(version, run);
 		}
+	};
+	for (let start = 0; start < unique.length; start += MAX_STATUS_VERSIONS) {
+		await fetchBatch(unique.slice(start, start + MAX_STATUS_VERSIONS));
 	}
 	return {
 		releases: query.versions.map((version) => ({ version, run: runs.get(version) ?? null })),
