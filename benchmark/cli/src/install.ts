@@ -1,11 +1,11 @@
 import { childMayBeRunning, runChild } from './child.ts';
 import { childEnv, type Paths } from './config.ts';
 import type { Machine } from './machine.ts';
+import { PACKAGE_NAME, prebuildName, STABLE_VERSION } from './rules.ts';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import semver from 'semver';
 
-export const PACKAGE_NAME = '@harperfast/rocksdb-js';
 const REGISTRY = 'https://registry.npmjs.org/';
 const FETCH_TIMEOUT_MS = 30_000;
 const INSTALL_TIMEOUT_MS = 10 * 60_000;
@@ -51,7 +51,7 @@ export class IntegrityError extends Error {
 }
 
 export function assertStableVersion(version: string): void {
-	if (!/^\d+\.\d+\.\d+$/.test(version)) {
+	if (!STABLE_VERSION.test(version)) {
 		throw new Error(`Not a stable release version: ${JSON.stringify(version)}`);
 	}
 }
@@ -73,13 +73,8 @@ export async function fetchPackument(
 
 export function releaseVersions(packument: Packument): string[] {
 	return Object.keys(packument.versions)
-		.filter((version) => /^\d+\.\d+\.\d+$/.test(version))
+		.filter((version) => STABLE_VERSION.test(version))
 		.sort(semver.compare);
-}
-
-export function prebuildName(machine: Pick<Machine, 'os' | 'arch' | 'libc'>): string {
-	const libc = machine.os === 'linux' ? `-${machine.libc ?? 'glibc'}` : '';
-	return `${PACKAGE_NAME}-${machine.os}-${machine.arch}${libc}`;
 }
 
 export function hasPrebuild(
