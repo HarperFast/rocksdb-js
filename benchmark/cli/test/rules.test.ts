@@ -10,6 +10,7 @@ import {
 	missingFeatures,
 	prebuildName,
 	runMatches,
+	runtimeMajor,
 	type SubmittedResult,
 } from '../src/rules.ts';
 import { describe, expect, it } from 'vitest';
@@ -124,6 +125,15 @@ describe('computeProfileHash', () => {
 				storage: { fsType: 'ext4', device: 'unknown' },
 			})
 		).toBe('d12008a9b56573f95829f3a111c44b476400f209828fe1bc9c83d90b5d1a8b80');
+	});
+});
+
+describe('runtimeMajor', () => {
+	it('reads the leading major of any version the schema admits', () => {
+		expect(runtimeMajor('24.11.1')).toBe(24);
+		expect(runtimeMajor('24.01.0')).toBe(24);
+		expect(runtimeMajor('1.3.4-canary.1')).toBe(1);
+		expect(runtimeMajor('v24.0.0')).toBeUndefined();
 	});
 });
 

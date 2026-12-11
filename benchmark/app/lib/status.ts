@@ -1,5 +1,6 @@
 import {
 	MAX_STATUS_VERSIONS,
+	RESPONSE_TOO_LARGE_CODE,
 	type RunSummary,
 	type StatusQuery,
 	type StatusResponse,
@@ -97,7 +98,7 @@ function tooManyRows(): ApiError {
 function tooLarge(): ApiError {
 	return new ApiError(
 		422,
-		'response-too-large',
+		RESPONSE_TOO_LARGE_CODE,
 		`The response would exceed ${MAX_STATUS_RESPONSE_BYTES} bytes; ask for fewer versions`
 	);
 }
@@ -119,7 +120,7 @@ export async function readStatus(
 			}
 			const summary = runSummary(record);
 			if (runMatches(summary, version, query.mode, runtime)) {
-				bytes += Buffer.byteLength(JSON.stringify(summary));
+				bytes += Buffer.byteLength(JSON.stringify({ version, run: summary })) + 1;
 				if (bytes > MAX_STATUS_RESPONSE_BYTES) {
 					throw tooLarge();
 				}

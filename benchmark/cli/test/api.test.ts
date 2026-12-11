@@ -10,7 +10,12 @@ import {
 	whoami,
 } from '../src/api.ts';
 import type { Credentials } from '../src/config.ts';
-import { MAX_STATUS_VERSIONS, type RunSummary, type StatusQuery } from '../src/contract.ts';
+import {
+	MAX_STATUS_VERSIONS,
+	RESPONSE_TOO_LARGE_CODE,
+	type RunSummary,
+	type StatusQuery,
+} from '../src/contract.ts';
 import type { ResultDocument } from '../src/result.ts';
 import { describe, expect, it } from 'vitest';
 
@@ -238,6 +243,32 @@ describe('runStatus', () => {
 			MAX_STATUS_VERSIONS
 		);
 		expect(new URL(calls[1].url).searchParams.get('versions')).toBe(versions.at(-1));
+	});
+
+	it('splits a batch the server refuses as too large', async () => {
+		const tooLarge = () => json({ error: 'too large', code: RESPONSE_TOO_LARGE_CODE }, 422);
+		const { fetch, calls } = fakeFetch([
+			tooLarge(),
+			json({ releases: [{ version: '2.15.0', run: null }] }),
+			json({ releases: [{ version: '2.16.0', run }] }),
+		]);
+		const { releases } = await runStatus(credentials, query, fetch);
+		expect(releases).toEqual([
+			{ version: '2.15.0', run: null },
+			{ version: '2.16.0', run },
+		]);
+		expect(calls.map((call) => new URL(call.url).searchParams.get('versions'))).toEqual([
+			'2.15.0,2.16.0',
+			'2.15.0',
+			'2.16.0',
+		]);
+	});
+
+	it('fails when a single version is still too large', async () => {
+		const { fetch } = fakeFetch([json({ error: 'too large', code: RESPONSE_TOO_LARGE_CODE }, 422)]);
+		await expect(runStatus(credentials, { ...query, versions: ['2.16.0'] }, fetch)).rejects.toThrow(
+			/too large/
+		);
 	});
 
 	it('asks for a repeated version once and answers every requested position', async () => {

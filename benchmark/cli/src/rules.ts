@@ -103,8 +103,10 @@ export function computeProfileHash(machine: ProfileFields): string {
 	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
 }
 
+/** The leading major of a runtime version; `semver.coerce` would refuse forms like `24.01.0` the schema admits. */
 export function runtimeMajor(runtimeVersion: string): number | undefined {
-	return semver.coerce(runtimeVersion)?.major;
+	const major = /^(\d{1,9})\./.exec(runtimeVersion)?.[1];
+	return major === undefined ? undefined : Number(major);
 }
 
 export function matchesRuntimeMajor(runtimeVersion: string, runtime: RuntimeFilter): boolean {

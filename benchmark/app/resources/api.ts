@@ -122,8 +122,6 @@ export class Status extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const query = parseStatusQuery(target);
-			// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
-			logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
 			await reserveForAddress(
 				counters,
 				RATE_RULES.statusAddress,
@@ -131,6 +129,8 @@ export class Status extends ApiResource {
 				Date.now(),
 				RATE_RULES.statusUnaddressed
 			);
+			// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
+			logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
 			const response = await inTransaction((context) =>
 				readStatus(query, (statusQuery, version) =>
 					runStore.candidates(statusQuery, version, context)
