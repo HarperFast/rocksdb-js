@@ -1,0 +1,181 @@
+import { deviceFlowToken, githubUser } from '../src/github.ts';
+import { describe, expect, it } from 'vitest';
+
+interface Call {
+	url: string;
+	body: URLSearchParams;
+}
+
+function fakeFetch(responses: Response[]): { fetch: typeof fetch; calls: Call[] } {
+	const calls: Call[] = [];
+	const fetch = (async (url: string, init: RequestInit) => {
+		calls.push({ url: String(url), body: new URLSearchParams(String(init.body ?? '')) });
+		const response = responses.shift();
+		if (!response) {
+			throw new Error('unexpected request');
+		}
+		return response;
+	}) as unknown as typeof fetch;
+	return { fetch, calls };
+}
+
+const json = (body: unknown, status: number = 200, headers: Record<string, string> = {}) =>
+	new Response(JSON.stringify(body), { status, headers });
+
+const deviceCode = (overrides: Record<string, unknown> = {}) =>
+	json({
+		device_code: 'dc',
+		user_code: 'ABCD-1234',
+		verification_uri: 'https://github.com/login/device',
+		expires_in: 900,
+		interval: 5,
+		...overrides,
+	});
+
+/** A clock that advances only when the flow waits, so no test sleeps. */
+function fakeClock() {
+	const clock = { now: 0, waits: [] as number[] };
+	return {
+		clock,
+		delay: async (ms: number) => {
+			clock.waits.push(ms);
+			clock.now += ms;
+		},
+		now: () => clock.now,
+	};
+}
+
+describe('deviceFlowToken', () => {
+	it('shows the code, polls while authorization is pending, and returns the token', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode(),
+			json({ error: 'authorization_pending' }),
+			json({ access_token: 'ghu_token', token_type: 'bearer', refresh_token: 'ghr_x' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		const shown: unknown[] = [];
+		await expect(
+			deviceFlowToken('Iv1.client', { fetch, delay, now, onCode: (code) => shown.push(code) })
+		).resolves.toBe('ghu_token');
+		expect(shown).toEqual([
+			{ userCode: 'ABCD-1234', verificationUri: 'https://github.com/login/device' },
+		]);
+		expect(clock.waits).toEqual([5000, 5000]);
+		expect(calls.map((call) => call.url)).toEqual([
+			'https://github.com/login/device/code',
+			'https://github.com/login/oauth/access_token',
+			'https://github.com/login/oauth/access_token',
+		]);
+		expect(Object.fromEntries(calls[0].body)).toEqual({ client_id: 'Iv1.client' });
+		expect(Object.fromEntries(calls[1].body)).toEqual({
+			client_id: 'Iv1.client',
+			device_code: 'dc',
+			grant_type: 'urn:ietf:params:oauth:grant-type:device_code',
+		});
+	});
+
+	it('adds five seconds to the interval on slow_down', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			json({ error: 'slow_down' }),
+			json({ error: 'slow_down', interval: 20 }),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await deviceFlowToken('c', { fetch, delay, now, onCode: () => {} });
+		expect(clock.waits).toEqual([5000, 10_000, 20_000]);
+	});
+
+	it('stops when the user declines', async () => {
+		const { fetch } = fakeFetch([deviceCode(), json({ error: 'access_denied' })]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/declined/
+		);
+	});
+
+	it('stops when GitHub reports the code expired', async () => {
+		const { fetch } = fakeFetch([deviceCode(), json({ error: 'expired_token' })]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/expired/
+		);
+	});
+
+	it('stops at expires_in without polling past it', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode({ expires_in: 12 }),
+			json({ error: 'authorization_pending' }),
+			json({ error: 'authorization_pending' }),
+		]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/expired/
+		);
+		// Polled at 5 s and 10 s; the next wait reaches 15 s, past the 12 s lifetime.
+		expect(calls).toHaveLength(3);
+	});
+
+	it('reports any other error with its description', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			json({ error: 'device_flow_disabled', error_description: 'Device flow is off' }),
+		]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/Device flow is off/
+		);
+	});
+
+	it('rejects a refused or malformed device code before showing anything', async () => {
+		for (const response of [
+			json({ error: 'unauthorized_client' }),
+			deviceCode({ user_code: '' }),
+			deviceCode({ expires_in: 0 }),
+			new Response('<html>', { status: 502 }),
+		]) {
+			const { fetch } = fakeFetch([response]);
+			let shown = false;
+			await expect(
+				deviceFlowToken('c', { fetch, ...fakeClock(), onCode: () => (shown = true) })
+			).rejects.toThrow(/GitHub/);
+			expect(shown).toBe(false);
+		}
+	});
+});
+
+describe('githubUser', () => {
+	it('resolves a login to its numeric id', async () => {
+		const { fetch, calls } = fakeFetch([json({ login: 'Octo', id: 583231 })]);
+		await expect(githubUser('octo', fetch)).resolves.toEqual({ login: 'Octo', id: 583231 });
+		expect(calls[0].url).toBe('https://api.github.com/users/octo');
+	});
+
+	it('refuses something that is not a login before asking GitHub', async () => {
+		const { fetch, calls } = fakeFetch([]);
+		for (const login of ['', '../orgs/x', 'a b', '-lead', 'x'.repeat(40)]) {
+			await expect(githubUser(login, fetch)).rejects.toThrow(/Not a GitHub login/);
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it('explains an unknown user and an exhausted rate limit', async () => {
+		const { fetch } = fakeFetch([
+			json({ message: 'Not Found' }, 404),
+			json({ message: 'API rate limit exceeded' }, 403, {
+				'x-ratelimit-remaining': '0',
+				'x-ratelimit-reset': '1800000000',
+			}),
+			json({}, 429),
+			json({ message: 'Server Error' }, 500),
+			json({ login: 'octo', id: '1' }),
+		]);
+		await expect(githubUser('octo', fetch)).rejects.toThrow(/no user octo/);
+		await expect(githubUser('octo', fetch)).rejects.toThrow(
+			/rate limit.*after 2027-01-15T08:00:00.000Z/
+		);
+		await expect(githubUser('octo', fetch)).rejects.toThrow(/rate limit/);
+		await expect(githubUser('octo', fetch)).rejects.toThrow(/HTTP 500/);
+		await expect(githubUser('octo', fetch)).rejects.toThrow(/invalid user/);
+	});
+});

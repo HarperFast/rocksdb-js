@@ -25,10 +25,13 @@ Commands:
               --timeout <min>     per-release deadline in minutes (default: 120)
   submit <file>  Submit a saved result file (--force: even if measured on battery)
   status    Submitted, missing and stale releases for this machine
-              --user <login>      someone else's runs (no token needed)
+              --user <login>      anyone's runs (needs no token)
               --all-profiles      every machine profile, not just this one
               --mode, --runtime   as for run
-  setup     Save a submission token
+  setup     Get a submission token: sign in on GitHub with the code it prints
+              (without a terminal, reads a token from stdin instead)
+              --revoke-all        revoke every token your account holds, signing out every
+                                  machine (recovers an account at its token limit)
   whoami    Show who the saved token belongs to
 
 Environment:
@@ -50,6 +53,7 @@ async function main(argv: string[]): Promise<number> {
 		allowPositionals: true,
 		options: {
 			'all-profiles': { type: 'boolean', default: false },
+			'revoke-all': { type: 'boolean', default: false },
 			force: { type: 'boolean', default: false },
 			help: { type: 'boolean', short: 'h', default: false },
 			missing: { type: 'boolean', default: false },
@@ -107,7 +111,7 @@ async function main(argv: string[]): Promise<number> {
 				paths
 			);
 		case 'setup':
-			return setupCommand(paths);
+			return setupCommand(paths, { revokeAll: values['revoke-all'] });
 		case 'whoami':
 			return whoamiCommand(paths);
 		default:

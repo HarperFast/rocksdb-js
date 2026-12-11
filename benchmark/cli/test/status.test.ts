@@ -1,8 +1,18 @@
-import { computeStatus } from '../src/commands/status.ts';
+import {
+	candidateVersions,
+	computeStatus,
+	pendingVersions,
+	statusCommand,
+} from '../src/commands/status.ts';
+import { type Credentials, resolvePaths, TOKEN_KEY, URL_KEY } from '../src/config.ts';
 import type { RunSummary } from '../src/contract.ts';
 import type { Packument } from '../src/install.ts';
+import type { Machine } from '../src/machine.ts';
 import type { Manifest } from '../src/manifest.ts';
-import { describe, expect, it } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 const machine = { os: 'darwin', arch: 'arm64', libc: null } as const;
 const prebuild = '@harperfast/rocksdb-js-darwin-arm64';
@@ -74,15 +84,31 @@ function run(version: string, overrides: Partial<RunSummary> = {}): RunSummary {
 	};
 }
 
+const latest = (...runs: RunSummary[]) =>
+	new Map(runs.map((entry) => [entry.rocksdbJsVersion, entry]));
+
+describe('candidateVersions', () => {
+	it('asks only about releases this machine could measure', () => {
+		expect(candidateVersions(manifest, packument, machine)).toEqual(['2.1.0', '2.2.0', '2.3.0']);
+	});
+
+	it('keeps releases without a local prebuild across all profiles', () => {
+		expect(candidateVersions(manifest, packument, undefined)).toEqual([
+			'2.0.0',
+			'2.1.0',
+			'2.2.0',
+			'2.3.0',
+		]);
+	});
+});
+
 describe('computeStatus', () => {
 	it('classifies every stable release, newest first', () => {
-		const runs = [
+		const runs = latest(
 			run('2.1.0'),
-			run('2.2.0', { results: [{ id: 'get', workloadHash: 'old', status: 'ok' }] }),
-		];
-		expect(
-			computeStatus(manifest, packument, machine, runs, 'full', { name: 'node', major: 24 })
-		).toEqual([
+			run('2.2.0', { results: [{ id: 'get', workloadHash: 'old', status: 'ok' }] })
+		);
+		expect(computeStatus(manifest, packument, machine, runs, 'full')).toEqual([
 			{ version: '2.3.0', state: 'missing' },
 			{ version: '2.2.0', state: 'stale', changed: 2 },
 			{ version: '2.1.0', state: 'ok' },
@@ -92,35 +118,11 @@ describe('computeStatus', () => {
 	});
 
 	it('counts a release without a local prebuild across all profiles', () => {
-		const runs = [run('2.0.0')];
 		expect(
-			computeStatus(manifest, packument, undefined, runs, 'full', { name: 'node' }).find(
+			computeStatus(manifest, packument, undefined, latest(run('2.0.0')), 'full').find(
 				(status) => status.version === '2.0.0'
 			)
 		).toEqual({ version: '2.0.0', state: 'ok' });
-	});
-
-	it('uses the newest matching run', () => {
-		const runs = [
-			run('2.3.0', { results: [], submittedAt: '2026-11-01T00:00:00Z' }),
-			run('2.3.0', { submittedAt: '2026-12-02T00:00:00Z' }),
-		];
-		const status = computeStatus(manifest, packument, machine, runs, 'full', { name: 'node' });
-		expect(status[0]).toEqual({ version: '2.3.0', state: 'ok' });
-	});
-
-	it('matches the runtime and its major version', () => {
-		const runs = [run('2.3.0', { runtime: { name: 'node', version: '22.18.0' } })];
-		expect(
-			computeStatus(manifest, packument, machine, runs, 'full', { name: 'node', major: 24 })[0]
-				.state
-		).toBe('missing');
-		expect(
-			computeStatus(manifest, packument, machine, runs, 'full', { name: 'node' })[0].state
-		).toBe('ok');
-		expect(
-			computeStatus(manifest, packument, machine, runs, 'full', { name: 'bun' })[0].state
-		).toBe('missing');
 	});
 
 	it('marks a release stale when a corrected feature range changes what it measures', () => {
@@ -134,7 +136,7 @@ describe('computeStatus', () => {
 				{ ...featured, benchmarks: [{ ...featured.benchmarks[0], skippable }] },
 				packument,
 				machine,
-				[
+				latest(
 					run(version, {
 						results: [
 							outcome === 'ok'
@@ -146,10 +148,9 @@ describe('computeStatus', () => {
 										reason: outcome === 'feature' ? 'feature-missing:getMany' : 'no zstd',
 									},
 						],
-					}),
-				],
-				'essential',
-				{ name: 'node' }
+					})
+				),
+				'essential'
 			).find((entry) => entry.version === version)?.state;
 		// Widened: a release once skipped for the feature now provides it.
 		expect(statusOf('2.2.0', 'feature')).toBe('stale');
@@ -163,13 +164,116 @@ describe('computeStatus', () => {
 		expect(statusOf('2.1.0', 'feature', true)).toBe('ok');
 	});
 
-	it('counts a full run for essential but not an essential run for full', () => {
-		const runs = [run('2.3.0', { suite: { version: '0.1.0', mode: 'essential' } })];
+	it('ignores results a full run reports beyond an essential suite', () => {
 		expect(
-			computeStatus(manifest, packument, machine, runs, 'essential', { name: 'node' })[0].state
+			computeStatus(manifest, packument, machine, latest(run('2.3.0')), 'essential')[0].state
 		).toBe('ok');
-		expect(
-			computeStatus(manifest, packument, machine, runs, 'full', { name: 'node' })[0].state
-		).toBe('missing');
 	});
+});
+
+describe('status queries', () => {
+	const nodeMajor = Number(process.versions.node.split('.')[0]);
+	let dir: string | undefined;
+
+	afterEach(() => {
+		vi.unstubAllGlobals();
+		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
+		if (dir) {
+			rmSync(dir, { recursive: true, force: true });
+			dir = undefined;
+		}
+	});
+
+	/** Stubs `fetch`, answering each URL (without its query) from `routes`. */
+	function stubFetch(routes: Record<string, (url: URL) => unknown>): URL[] {
+		const urls: URL[] = [];
+		vi.stubGlobal('fetch', async (input: string | URL) => {
+			const url = new URL(String(input));
+			urls.push(url);
+			const route = routes[`${url.origin}${url.pathname}`];
+			if (!route) {
+				throw new Error(`unexpected request ${url}`);
+			}
+			return new Response(JSON.stringify(route(url)), { status: 200 });
+		});
+		return urls;
+	}
+
+	const statusAnswer = (url: URL) => ({
+		releases: url.searchParams
+			.get('versions')!
+			.split(',')
+			.map((version) => ({
+				version,
+				run:
+					version === '2.1.0'
+						? run(version, { runtime: { name: 'node', version: process.versions.node } })
+						: null,
+			})),
+	});
+
+	it.skipIf(process.versions.bun)(
+		'asks about the releases this machine can run, by GitHub id and profile',
+		async () => {
+			const urls = stubFetch({
+				'https://bench.example/api/v1/whoami': () => ({
+					login: 'octo',
+					githubId: 7,
+					member: true,
+					tokenExpiresAt: null,
+				}),
+				'https://bench.example/api/v1/status': statusAnswer,
+			});
+			const credentials: Credentials = {
+				serverUrl: new URL('https://bench.example'),
+				token: 'rjsb_x',
+				tokenWithheld: false,
+				tokenFromEnv: false,
+			};
+			const local = { ...machine, profileHash: 'p' } as Machine;
+			await expect(
+				pendingVersions(credentials, manifest, packument, local, { mode: 'full', runtime: 'node' })
+			).resolves.toEqual(['2.2.0', '2.3.0']);
+			const query = Object.fromEntries(urls[1].searchParams);
+			expect(query).toEqual({
+				githubId: '7',
+				versions: '2.1.0,2.2.0,2.3.0',
+				runtime: 'node',
+				runtimeMajor: String(nodeMajor),
+				mode: 'full',
+				profileHash: 'p',
+			});
+		}
+	);
+
+	it.skipIf(process.versions.bun)(
+		"shows another user's runs across profiles without a token",
+		async () => {
+			dir = mkdtempSync(join(tmpdir(), 'rocksdb-js-bench-status-'));
+			vi.stubEnv(URL_KEY, 'https://bench.example');
+			vi.stubEnv(TOKEN_KEY, '');
+			const output: string[] = [];
+			vi.spyOn(console, 'log').mockImplementation((line) => output.push(String(line)));
+			const urls = stubFetch({
+				'https://registry.npmjs.org/@harperfast%2frocksdb-js': () => packument,
+				'https://api.github.com/users/someone': () => ({ login: 'Someone', id: 99 }),
+				'https://bench.example/api/v1/status': statusAnswer,
+			});
+			const paths = resolvePaths({ XDG_CONFIG_HOME: dir, XDG_CACHE_HOME: dir }, 'linux', dir);
+			await expect(
+				statusCommand(
+					{ user: 'someone', allProfiles: true, runtime: 'node', mode: 'full' },
+					manifest,
+					paths
+				)
+			).resolves.toBe(0);
+			const status = urls.find((url) => url.pathname === '/api/v1/status')!;
+			expect(status.searchParams.get('githubId')).toBe('99');
+			expect(status.searchParams.get('versions')).toBe('2.0.0,2.1.0,2.2.0,2.3.0');
+			expect(status.searchParams.has('profileHash')).toBe(false);
+			expect(output[0]).toMatch(/^Someone · all profiles/);
+			expect(output.join('\n')).toMatch(/2\.1\.0\s+ok/);
+		}
+	);
 });

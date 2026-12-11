@@ -1,99 +1,21 @@
-import { ApiError, whoami } from '../api.ts';
+import { ApiError, createToken, githubAuth, revokeToken, whoami } from '../api.ts';
 import {
 	type Credentials,
+	DEFAULT_GITHUB_CLIENT_ID,
+	DEFAULT_SERVER_URL,
 	type Paths,
 	resolveCredentials,
 	saveCredentials,
+	savedToken,
 	TOKEN_KEY,
 } from '../config.ts';
-import { constants as osConstants } from 'node:os';
+import { TOKEN_LIMIT_CODE } from '../contract.ts';
+import { deviceFlowToken } from '../github.ts';
+import { constants as osConstants, hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 
 // A signal's default exit would skip restoring the terminal, leaving it without echo.
 const PROMPT_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
-
-function promptHidden(question: string): Promise<string> {
-	const { stdin, stdout } = process;
-	return new Promise((resolve, reject) => {
-		let value = '';
-		let settled = false;
-		// An error raised while finishing (restoring the terminal) outranks the result being settled.
-		let pendingError: Error | undefined;
-		const finish = (error?: Error) => {
-			if (settled) {
-				pendingError ??= error;
-				return;
-			}
-			settled = true;
-			pendingError = error;
-			// Restored while the error listener is still attached: a hung-up terminal reports a
-			// failed mode change as an `error` event, which would otherwise crash the process.
-			if (!stdin.destroyed && stdin.isRaw) {
-				stdin.setRawMode(false);
-			}
-			stdin.off('data', onData);
-			stdin.off('end', onEnd);
-			stdin.off('close', onEnd);
-			stdin.off('error', onEnd);
-			for (const signal of PROMPT_SIGNALS) {
-				process.off(signal, onSignal);
-			}
-			stdin.pause();
-			stdout.write('\n');
-			if (pendingError) {
-				reject(pendingError);
-			} else {
-				resolve(value);
-			}
-		};
-		const onEnd = () => finish(new Error('Cancelled'));
-		const onSignal = (signal: NodeJS.Signals) => {
-			finish(new Error('Cancelled'));
-			process.exit(128 + (osConstants.signals[signal] ?? 0));
-		};
-		const onData = (chunk: string) => {
-			for (const char of chunk) {
-				if (char === '\r' || char === '\n') {
-					finish();
-					return;
-				}
-				// Ctrl-C or Ctrl-D.
-				if (char === '\u0003' || char === '\u0004') {
-					onEnd();
-					return;
-				}
-				if (char === '\u007f' || char === '\b') {
-					value = value.slice(0, -1);
-				} else {
-					value += char;
-				}
-			}
-		};
-		// Listening before the first mode change, which can itself fail on a hung-up terminal.
-		stdin.on('end', onEnd);
-		stdin.on('close', onEnd);
-		stdin.on('error', onEnd);
-		for (const signal of PROMPT_SIGNALS) {
-			process.on(signal, onSignal);
-		}
-		stdout.write(question);
-		stdin.setRawMode(true);
-		if (settled) {
-			// Settled by an `error` raised during the mode change, after `finish` had already found the
-			// terminal not yet raw: restore it here, still listening for a failure to do so.
-			if (!stdin.destroyed && stdin.isRaw) {
-				const ignore = () => {};
-				stdin.on('error', ignore);
-				stdin.setRawMode(false);
-				stdin.off('error', ignore);
-			}
-			return;
-		}
-		stdin.setEncoding('utf8');
-		stdin.on('data', onData);
-		stdin.resume();
-	});
-}
 
 async function readStdin(): Promise<string> {
 	let text = '';
@@ -129,45 +51,122 @@ async function confirm(question: string): Promise<boolean> {
 	}
 }
 
-export async function setupCommand(paths: Paths): Promise<number> {
-	const current = resolveCredentials(paths);
-	const { serverUrl } = current;
-	const interactive = Boolean(process.stdin.isTTY);
-
-	if (current.token && !current.tokenFromEnv) {
-		let owner = 'an unknown or revoked account';
-		try {
-			owner = (await whoami(current)).login;
-		} catch (error) {
-			if (!(error instanceof ApiError)) {
-				throw error;
-			}
-		}
-		console.log(`A token for ${owner} is already saved for ${serverUrl.origin}.`);
-		if (interactive && !(await confirm('Replace it? [y/N] '))) {
-			return 0;
+/** Exits as the prompts do on a signal, so an interrupted wait reports the signal in its status. */
+async function exitOnSignal<T>(work: () => Promise<T>): Promise<T> {
+	const onSignal = (signal: NodeJS.Signals) => {
+		console.error('\nCancelled.');
+		process.exit(128 + (osConstants.signals[signal] ?? 0));
+	};
+	for (const signal of PROMPT_SIGNALS) {
+		process.on(signal, onSignal);
+	}
+	try {
+		return await work();
+	} finally {
+		for (const signal of PROMPT_SIGNALS) {
+			process.off(signal, onSignal);
 		}
 	}
+}
 
-	console.log(
-		[
-			'To submit benchmarks you need a token (HarperFast org members only):',
-			`  1. Open ${new URL('/tokens', serverUrl)}`,
-			'  2. Sign in with GitHub',
-			'  3. Click "Create token" and copy it (it is shown once)',
-			'',
-		].join('\n')
+function credentialsFor(serverUrl: URL, token: string | undefined): Credentials {
+	return { serverUrl, token, tokenWithheld: false, tokenFromEnv: false };
+}
+
+export interface ClientIdDefaults {
+	serverUrl: string | undefined;
+	clientId: string | undefined;
+}
+
+/**
+ * The GitHub App to authorize: pinned for the default server, otherwise named by the server itself.
+ * `pinned` is false when the server chose it.
+ */
+export async function resolveClientId(
+	serverUrl: URL,
+	doFetch?: typeof fetch,
+	defaults: ClientIdDefaults = { serverUrl: DEFAULT_SERVER_URL, clientId: DEFAULT_GITHUB_CLIENT_ID }
+): Promise<{ clientId: string; pinned: boolean }> {
+	if (
+		defaults.serverUrl &&
+		defaults.clientId &&
+		new URL(defaults.serverUrl).origin === serverUrl.origin
+	) {
+		return { clientId: defaults.clientId, pinned: true };
+	}
+	const { clientId } = await githubAuth(credentialsFor(serverUrl, undefined), doFetch);
+	return { clientId, pinned: false };
+}
+
+export interface DeviceFlowDependencies {
+	fetch?: typeof fetch;
+	delay?: (ms: number) => Promise<unknown>;
+	now?: () => number;
+	defaults?: ClientIdDefaults;
+}
+
+/**
+ * Authorizes the GitHub App through the device flow and exchanges the GitHub token for a submit
+ * token. The GitHub token goes only to the server, which revokes it; it is never printed or saved.
+ * `revokeExisting` has the server revoke every token the account holds, on every machine.
+ */
+export async function obtainToken(
+	serverUrl: URL,
+	dependencies: DeviceFlowDependencies = {},
+	revokeExisting = false
+): Promise<string> {
+	const { clientId, pinned } = await resolveClientId(
+		serverUrl,
+		dependencies.fetch,
+		dependencies.defaults
 	);
-	const token = (interactive ? await promptHidden('Token: ') : await readStdin()).trim();
-	if (!token) {
-		console.error('No token entered.');
-		return 1;
+	if (!pinned) {
+		console.warn(
+			[
+				`Warning: ${serverUrl.origin} is not the default results server, and it chose the GitHub`,
+				`App you are about to authorize (client id ${clientId}). Authorize it only if you trust`,
+				'that server; check ROCKSDB_JS_BENCH_URL if you did not expect it.',
+				'',
+			].join('\n')
+		);
 	}
+	const githubToken = await deviceFlowToken(clientId, {
+		fetch: dependencies.fetch,
+		delay: dependencies.delay,
+		now: dependencies.now,
+		onCode: ({ userCode, verificationUri }) => {
+			console.log(
+				[
+					'To submit benchmarks you need a token (HarperFast org members only).',
+					`Open ${verificationUri} and enter the code: ${userCode}`,
+					'Waiting for you to authorize on GitHub (Ctrl-C to cancel)...',
+				].join('\n')
+			);
+		},
+	});
+	const { token } = await createToken(
+		credentialsFor(serverUrl, undefined),
+		{ githubToken, name: hostname(), revokeExisting },
+		dependencies.fetch
+	);
+	return token;
+}
 
-	const candidate: Credentials = { serverUrl, token, tokenWithheld: false, tokenFromEnv: false };
+/**
+ * Checks `token` with the server and saves it, then revokes `replaced`, the token it replaces for
+ * this server. Another machine's token is never touched, and a failed revocation only warns: the
+ * new token is already saved and the old one expires on its own.
+ */
+export async function installToken(
+	paths: Paths,
+	serverUrl: URL,
+	token: string,
+	replaced: string | undefined,
+	doFetch?: typeof fetch
+): Promise<number> {
 	let identity;
 	try {
-		identity = await whoami(candidate);
+		identity = await whoami(credentialsFor(serverUrl, token), doFetch);
 	} catch (error) {
 		console.error(`The server rejected the token: ${(error as Error).message}`);
 		return 1;
@@ -178,8 +177,102 @@ export async function setupCommand(paths: Paths): Promise<number> {
 	}
 	saveCredentials(paths, token, serverUrl.href);
 	console.log(`Saved the token for ${identity.login} to ${paths.configFile}`);
+	if (replaced && replaced !== token) {
+		try {
+			await revokeToken(credentialsFor(serverUrl, replaced), doFetch);
+			console.log('Revoked the token it replaced.');
+		} catch (error) {
+			// 401: the replaced token was already revoked or expired.
+			if (!(error instanceof ApiError && error.status === 401)) {
+				console.warn(
+					`Warning: could not revoke the replaced token (${(error as Error).message}); it stays valid until it expires.`
+				);
+			}
+		}
+	}
 	if (process.env[TOKEN_KEY]) {
 		console.warn(`Warning: ${TOKEN_KEY} is set in your environment and overrides the saved token.`);
 	}
 	return 0;
+}
+
+export interface SetupOptions {
+	/** Revoke every token the account holds, on every machine, when issuing the new one. */
+	revokeAll: boolean;
+}
+
+export interface SetupDependencies extends DeviceFlowDependencies {
+	interactive?: boolean;
+	confirm?: (question: string) => Promise<boolean>;
+}
+
+/**
+ * On a terminal, runs GitHub's device flow; otherwise reads a submit token from stdin, for scripts.
+ */
+export async function setupCommand(
+	paths: Paths,
+	options: SetupOptions,
+	dependencies: SetupDependencies = {}
+): Promise<number> {
+	const { serverUrl } = resolveCredentials(paths);
+	const interactive = dependencies.interactive ?? Boolean(process.stdin.isTTY);
+	if (options.revokeAll && !interactive) {
+		console.error('--revoke-all needs a terminal: it signs in on GitHub to prove who you are.');
+		return 1;
+	}
+	const replaced = savedToken(paths, serverUrl);
+
+	if (replaced) {
+		let owner = 'an unknown or revoked account';
+		try {
+			owner = (await whoami(credentialsFor(serverUrl, replaced), dependencies.fetch)).login;
+		} catch (error) {
+			if (!(error instanceof ApiError)) {
+				throw error;
+			}
+		}
+		console.log(`A token for ${owner} is already saved for ${serverUrl.origin}.`);
+		if (interactive && !(await (dependencies.confirm ?? confirm)('Replace it? [y/N] '))) {
+			return 0;
+		}
+	}
+
+	let token: string;
+	if (interactive) {
+		if (options.revokeAll) {
+			console.log(
+				'--revoke-all: every token for your account will be revoked, signing out every machine.'
+			);
+		}
+		try {
+			token = await exitOnSignal(() => obtainToken(serverUrl, dependencies, options.revokeAll));
+		} catch (error) {
+			if (error instanceof ApiError && error.code === TOKEN_LIMIT_CODE) {
+				console.error(
+					[
+						'Could not get a token: your account already holds as many tokens as it may.',
+						'Run `rocksdb-js-bench setup --revoke-all` to revoke them all and get a new one;',
+						'that signs out every machine using one of them.',
+					].join('\n')
+				);
+			} else {
+				console.error(`Could not get a token: ${(error as Error).message}`);
+			}
+			return 1;
+		}
+	} else {
+		token = (await readStdin()).trim();
+		if (!token) {
+			console.error('No token on stdin.');
+			return 1;
+		}
+	}
+	// --revoke-all already revoked the replaced token with every other one.
+	return installToken(
+		paths,
+		serverUrl,
+		token,
+		options.revokeAll ? undefined : replaced,
+		dependencies.fetch
+	);
 }

@@ -50,7 +50,7 @@ pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
 | `run ... --submit`      | Submit each result as it finishes. Every result is also written to a file (`--out`, default the current directory).                                                                                                                                                                                   |
 | `submit <file>`         | Submit a saved result file.                                                                                                                                                                                                                                                                           |
 | `status`                | List each release as `ok`, `missing`, `stale` (some benchmarks, or the releases that provide a feature they need, changed since you submitted it), `below-minimum`, or `no-prebuild`. `--user <login>` shows someone else's runs and needs no token; `--all-profiles` ignores this machine's profile. |
-| `setup`                 | Explains how to get a token, then prompts for it (or reads it from stdin), checks it with the server, and saves it.                                                                                                                                                                                   |
+| `setup`                 | Gets a submission token through GitHub's device flow (see below), checks it with the server, and saves it. Without a terminal it reads a token from stdin instead. `--revoke-all` revokes every token your account holds first (see below).                                                           |
 | `whoami`                | Shows the GitHub account and org membership of the saved token.                                                                                                                                                                                                                                       |
 
 Each release runs in its own process with a deadline (`--timeout`, minutes, default 120). Only one
@@ -60,6 +60,28 @@ users on one machine.
 The benchmark process gets a minimal environment. `ROCKSDB_JS_*` tuning and test variables and
 `NODE_OPTIONS` are not passed to it, so a result always measures the release's defaults; the CLI
 lists any it left out.
+
+## Getting a token
+
+`setup` prints a short code and the address `https://github.com/login/device`. Open that page, sign
+in to GitHub, enter the code, and authorize the app it names. `setup` waits until you do (Ctrl-C
+stops it), then trades the GitHub authorization for a submission token from the results server. The
+server checks that you are a HarperFast member, revokes the GitHub authorization, and issues a token
+that lasts 90 days. The GitHub authorization is never printed or saved.
+
+Running `setup` again replaces the saved token and revokes the old one. Tokens on your other
+machines keep working.
+
+An account may hold 10 tokens at once. Past that, `setup` is refused; if you no longer have the
+machines holding them, run `setup --revoke-all`. It signs in on GitHub as usual and has the server
+revoke every token your account holds before it issues the new one, so every other machine has to
+run `setup` again.
+
+The CLI knows which GitHub app belongs to its default server. If `ROCKSDB_JS_BENCH_URL` points at
+another server, that server names the app to authorize, and `setup` warns you before you do. Only
+continue if you trust that server.
+
+You do not need a token to look at results: `status --user <login>` shows anyone's runs.
 
 ## Configuration
 

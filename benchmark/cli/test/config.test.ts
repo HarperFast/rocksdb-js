@@ -6,6 +6,7 @@ import {
 	resolvePaths,
 	runnerEnv,
 	saveCredentials,
+	savedToken,
 	TOKEN_KEY,
 	updateEnvFile,
 	URL_KEY,
@@ -134,6 +135,13 @@ describe('credentials', () => {
 		saveCredentials(paths, 'saved', 'https://bench.example/');
 		const credentials = resolveCredentials(paths, { [TOKEN_KEY]: 'from-env' });
 		expect(credentials).toMatchObject({ token: 'from-env', tokenFromEnv: true });
+	});
+
+	it('reads the token saved for a server, ignoring the environment', () => {
+		expect(savedToken(paths, new URL('https://bench.example'))).toBeUndefined();
+		saveCredentials(paths, 'saved', 'https://bench.example/');
+		expect(savedToken(paths, new URL('https://bench.example/api'))).toBe('saved');
+		expect(savedToken(paths, new URL('https://other.example'))).toBeUndefined();
 	});
 
 	it('requires a server URL', () => {
