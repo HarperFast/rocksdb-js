@@ -26,7 +26,7 @@
   "dependencies": {
     "semver": "7.8.6",
     "tinybench": "6.2.5",
-    "vite": "8.4.1",
+    "vite": "8.4.2",
     "vitest": "5.1.2"
   },
   "devDependencies": {
