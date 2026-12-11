@@ -3,23 +3,36 @@ import { packTarball } from '../mocks.ts';
 import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { describe, test } from 'node:test';
-import { gunzipSync, gzipSync } from 'node:zlib';
-import { Parser } from 'tar';
+import { createGunzip, gunzipSync, gzipSync } from 'node:zlib';
+import { Header } from 'tar';
 
-/** Bytes `work` passes to the tar parser. */
-async function parsedBytes(work: () => Promise<unknown>): Promise<number> {
-	const write = Parser.prototype.write;
+/** Compressed bytes `work` passes to gunzip. */
+async function inflatedFrom(work: () => Promise<unknown>): Promise<number> {
+	const prototype = Object.getPrototypeOf(createGunzip()) as {
+		write: (...args: unknown[]) => boolean;
+	};
+	const write = prototype.write;
 	let bytes = 0;
-	Parser.prototype.write = function (this: Parser, chunk: unknown, ...rest: unknown[]) {
+	prototype.write = function (this: unknown, chunk: unknown, ...rest: unknown[]) {
 		bytes += Buffer.isBuffer(chunk) ? chunk.length : 0;
-		return (write as (...args: unknown[]) => boolean).call(this, chunk, ...rest);
-	} as typeof write;
+		return write.call(this, chunk, ...rest);
+	};
 	try {
 		await work().catch(() => {});
 	} finally {
-		Parser.prototype.write = write;
+		prototype.write = write;
 	}
 	return bytes;
+}
+
+function tarBlock(path: string, type: 'File' | 'ExtendedHeader', size: number): Buffer {
+	const block = Buffer.alloc(512);
+	new Header({ path, type, size, mode: 0o644, uid: 0, gid: 0, mtime: new Date(0) }).encode(block);
+	return block;
+}
+
+function padded(data: Buffer): Buffer {
+	return Buffer.concat([data, Buffer.alloc((512 - (data.length % 512)) % 512)]);
 }
 
 const limits = { maxEntries: 10, maxTotalBytes: 1024 * 1024, maxEntryBytes: 1024 };
@@ -79,8 +92,35 @@ describe('readTarEntry', () => {
 			'package/a': 'x'.repeat(1024 * 1024),
 			'package/b': randomBytes(256 * 1024).toString('base64'),
 		});
-		const bytes = await parsedBytes(() => readTarEntry(archive, MANIFEST, limits));
+		const bytes = await inflatedFrom(() => readTarEntry(archive, MANIFEST, limits));
 		assert.ok(bytes > 0 && bytes < archive.length / 4, `${bytes} of ${archive.length} bytes`);
+	});
+
+	test('counts PAX metadata and padding against the total cap', async () => {
+		const manifest = Buffer.from('{"a":1}');
+		const pax = Buffer.alloc(2 * 1024 * 1024);
+		const archive = gzipSync(
+			Buffer.concat([
+				tarBlock('PaxHeader/comment', 'ExtendedHeader', pax.length),
+				pax,
+				tarBlock(MANIFEST, 'File', manifest.length),
+				padded(manifest),
+				Buffer.alloc(1024),
+			])
+		);
+		assert.strictEqual(
+			String(await readTarEntry(archive, MANIFEST, { ...limits, maxTotalBytes: 4 * 1024 * 1024 })),
+			'{"a":1}'
+		);
+		await assert.rejects(readTarEntry(archive, MANIFEST, limits), /expands past/);
+	});
+
+	test('refuses an archive compressed twice', async () => {
+		const archive = await packTarball({ [MANIFEST]: '{"a":1}' });
+		await assert.rejects(
+			readTarEntry(gzipSync(archive), MANIFEST, limits),
+			/compressed more than once/
+		);
 	});
 
 	test('refuses a truncated archive, compressed or not', async () => {

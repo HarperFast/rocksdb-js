@@ -1,4 +1,3 @@
-/** In-memory stand-ins for the app's Harper-backed stores. */
 import type { TokenStore } from '../lib/exchange.ts';
 import type { CounterStore } from '../lib/rate-limit.ts';
 import type { RunRecord } from '../lib/runs.ts';

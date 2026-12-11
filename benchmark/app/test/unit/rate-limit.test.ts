@@ -1,5 +1,11 @@
 import { ApiError } from '../../lib/errors.ts';
-import { LONGEST_WINDOW_MS, RATE_RULES, rateLimitKey, reserve } from '../../lib/rate-limit.ts';
+import {
+	LONGEST_WINDOW_MS,
+	RATE_RULES,
+	rateLimitKey,
+	reserve,
+	reserveForAddress,
+} from '../../lib/rate-limit.ts';
 import { memoryCounters } from '../fakes.ts';
 import assert from 'node:assert';
 import { readFileSync } from 'node:fs';
@@ -23,6 +29,21 @@ describe('rate limits', () => {
 		);
 		await reserve(store, rule, 'b', 2);
 		await reserve(store, rule, 'a', 1000);
+	});
+
+	test('meters requests with no address together only when the route names a fallback', async () => {
+		const store = memoryCounters();
+		const rule = { scope: 'x', limit: 1, windowMs: 1000 };
+		const unaddressed = { scope: 'y', limit: 2, windowMs: 1000 };
+		const limited = (error: unknown) => error instanceof ApiError && error.statusCode === 429;
+		await reserveForAddress(store, rule, 'a', 0, unaddressed);
+		await assert.rejects(reserveForAddress(store, rule, 'a', 0, unaddressed), limited);
+		await reserveForAddress(store, rule, undefined, 0, unaddressed);
+		await reserveForAddress(store, rule, undefined, 0, unaddressed);
+		await assert.rejects(reserveForAddress(store, rule, undefined, 0, unaddressed), limited);
+		for (let i = 0; i < 3; i++) {
+			await reserveForAddress(store, rule, undefined, 0);
+		}
 	});
 
 	test('no window outlasts the RateLimit table expiration', () => {

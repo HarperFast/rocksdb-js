@@ -36,7 +36,6 @@ export interface SubmitDeps {
 	runs: RunStore;
 }
 
-/** The caller's current login. */
 export async function requireMember(
 	github: Pick<GithubClient, 'membership'>,
 	githubId: number
@@ -85,10 +84,11 @@ async function readManifest(
 }
 
 /**
- * Every check runs before anything is stored, and the quota is reserved before any GitHub or npm
- * call, so a refused request costs nothing upstream. A resubmitted document is answered before the
- * quota and membership: the caller already holds a valid token for this account, the answer names
- * only a run id derived from what it sent, and nothing is stored.
+ * Every check runs before anything is stored. The request quota is taken before the document is
+ * validated, and the submit quota before any GitHub or npm call, so a refused request costs nothing
+ * upstream. A resubmitted document is answered before the submit quota and membership: the caller
+ * already holds a valid token for this account, the answer names only a run id derived from what it
+ * sent, and nothing is stored.
  */
 export async function submitRun(
 	deps: SubmitDeps,
@@ -96,6 +96,7 @@ export async function submitRun(
 	body: unknown
 ): Promise<{ created: boolean; response: SubmitResponse }> {
 	assertSubmissionsOpen(deps.settings, githubId);
+	await reserve(deps.quota, RATE_RULES.submitRequest, githubId, deps.now());
 	const document = validateDocument(body);
 	checkDocument(document);
 	const runId = runKey(githubId, document);

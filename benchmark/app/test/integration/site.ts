@@ -1,4 +1,3 @@
-/** Starts the app in a local Harper against the GitHub and npm mocks. */
 import { GITHUB_APP, type GithubMock, type NpmMock } from '../mocks.ts';
 import {
 	type ContextWithHarper,

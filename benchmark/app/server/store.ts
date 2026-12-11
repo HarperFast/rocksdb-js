@@ -171,7 +171,11 @@ export const runStore: RunStore & {
 			{ attribute: 'githubId', value: query.githubId },
 			{ attribute: 'rocksdbJsVersion', value: version },
 			{ attribute: 'runtimeName', value: query.runtime },
+			{ attribute: 'hidden', value: false },
 		];
+		if (query.mode === 'full') {
+			conditions.push({ attribute: 'suiteMode', value: 'full' });
+		}
 		if (query.profileHash) {
 			conditions.push({ attribute: 'profileHash', value: query.profileHash });
 		}

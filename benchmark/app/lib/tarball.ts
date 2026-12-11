@@ -1,15 +1,20 @@
 import { once } from 'node:events';
+import { Transform, type TransformCallback } from 'node:stream';
+import { createGunzip } from 'node:zlib';
 import { Parser, type ReadEntry } from 'tar';
 
 /**
- * Compressed bytes per parser write. Inflation happens synchronously inside each write, so this
- * bounds what one write can expand to (deflate tops out near 1032:1) before the caps are checked.
+ * Compressed bytes per write. Inflation happens in the gunzip stage, whose output is counted before
+ * the parser sees it, and back-pressure from the parser stops the feed.
  */
 const CHUNK_BYTES = 16 * 1024;
 
+// The parser would inflate a second layer itself, out of reach of the byte count.
+const COMPRESSED_MAGIC = [Buffer.from([0x1f, 0x8b]), Buffer.from([0x28, 0xb5, 0x2f, 0xfd])];
+
 export interface TarLimits {
 	maxEntries: number;
-	/** Cap on the sum of every entry's declared size, the decompressed bytes the parser walks. */
+	/** Cap on every inflated byte: headers, PAX and GNU metadata, padding and file data. */
 	maxTotalBytes: number;
 	maxEntryBytes: number;
 }
@@ -21,9 +26,28 @@ export class TarballError extends Error {
 	}
 }
 
+function countInflated(maxTotalBytes: number): Transform {
+	let total = 0;
+	return new Transform({
+		transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
+			if (
+				total === 0 &&
+				COMPRESSED_MAGIC.some((magic) => magic.equals(chunk.subarray(0, magic.length)))
+			) {
+				return callback(new TarballError('The archive is compressed more than once'));
+			}
+			total += chunk.length;
+			if (total > maxTotalBytes) {
+				return callback(new TarballError(`The archive expands past ${maxTotalBytes} bytes`));
+			}
+			callback(null, chunk);
+		},
+	});
+}
+
 /**
- * Undefined when the archive has no such regular file. The parser resolves PAX and GNU long names,
- * so `path` is the full entry path. An archive holding `path` more than once is refused.
+ * Undefined when the gzipped archive has no such regular file. The parser resolves PAX and GNU long
+ * names, so `path` is the full entry path. An archive holding `path` more than once is refused.
  */
 export function readTarEntry(
 	archive: Buffer,
@@ -32,17 +56,20 @@ export function readTarEntry(
 ): Promise<Buffer | undefined> {
 	return new Promise((resolve, reject) => {
 		let entries = 0;
-		let totalBytes = 0;
 		let found: Buffer | undefined;
 		let matches = 0;
 		let settled = false;
 		const stop = new AbortController();
+		const gunzip = createGunzip();
+		const inflated = countInflated(limits.maxTotalBytes);
 		const fail = (error: Error): void => {
 			if (settled) {
 				return;
 			}
 			settled = true;
 			stop.abort();
+			gunzip.destroy();
+			inflated.destroy();
 			parser.abort(error);
 			reject(
 				error instanceof TarballError ? error : new TarballError(error.message, { cause: error })
@@ -52,12 +79,8 @@ export function readTarEntry(
 			strict: true,
 			onReadEntry(entry: ReadEntry) {
 				entries++;
-				totalBytes += entry.size;
 				if (entries > limits.maxEntries) {
 					return fail(new TarballError(`The archive has more than ${limits.maxEntries} entries`));
-				}
-				if (totalBytes > limits.maxTotalBytes) {
-					return fail(new TarballError(`The archive expands past ${limits.maxTotalBytes} bytes`));
 				}
 				if (entry.path !== path) {
 					entry.resume();
@@ -80,6 +103,8 @@ export function readTarEntry(
 				});
 			},
 		});
+		gunzip.on('error', fail);
+		inflated.on('error', fail);
 		parser.on('error', fail);
 		parser.on('end', () => {
 			if (!settled) {
@@ -88,16 +113,21 @@ export function readTarEntry(
 				resolve(found);
 			}
 		});
-		feed(parser, archive, stop.signal).catch(fail);
+		gunzip.pipe(inflated).pipe(parser);
+		feed(gunzip, archive, stop.signal).catch(fail);
 	});
 }
 
 /** Stops once `stopped` aborts, so a cap that trips leaves the rest of the archive uninflated. */
-async function feed(parser: Parser, archive: Buffer, stopped: AbortSignal): Promise<void> {
+async function feed(
+	gunzip: NodeJS.WritableStream,
+	archive: Buffer,
+	stopped: AbortSignal
+): Promise<void> {
 	for (let offset = 0; offset < archive.length && !stopped.aborted; offset += CHUNK_BYTES) {
-		if (!parser.write(archive.subarray(offset, offset + CHUNK_BYTES)) && !stopped.aborted) {
+		if (!gunzip.write(archive.subarray(offset, offset + CHUNK_BYTES)) && !stopped.aborted) {
 			try {
-				await once(parser, 'drain', { signal: stopped });
+				await once(gunzip, 'drain', { signal: stopped });
 			} catch (error) {
 				if (stopped.aborted) {
 					return;
@@ -107,6 +137,6 @@ async function feed(parser: Parser, archive: Buffer, stopped: AbortSignal): Prom
 		}
 	}
 	if (!stopped.aborted) {
-		parser.end();
+		gunzip.end();
 	}
 }

@@ -6,6 +6,7 @@ import {
 	hashToken,
 	isActive,
 	isSubmitToken,
+	LAST_USE_INTERVAL_MS,
 	SUBMITTER_USERNAME,
 	type TokenLookup,
 	type TokenRecord,
@@ -66,12 +67,15 @@ describe('authenticateBearer', () => {
 		headers: { get: (name: string) => (name === 'authorization' ? authorization : null) },
 	});
 
-	function lookup(touch: TokenLookup['touch']): TokenLookup & { touched: string[] } {
+	function lookup(
+		touch: TokenLookup['touch'],
+		stored: TokenRecord = record
+	): TokenLookup & { touched: string[] } {
 		const touched: string[] = [];
 		return {
 			touched,
 			async get(id) {
-				return id === record.id ? record : undefined;
+				return id === stored.id ? stored : undefined;
 			},
 			touch(id, now) {
 				touched.push(id);
@@ -115,6 +119,21 @@ describe('authenticateBearer', () => {
 		});
 		await sleep(0);
 		assert.deepStrictEqual(tokens.touched, []);
+	});
+
+	test('writes the last use only when it is missing or older than the interval', async () => {
+		const options = { recordUse: true, onRecordError: noRecordError };
+		const usedAt = 1_000;
+		const used = { ...record, expiresAt: usedAt + 2 * LAST_USE_INTERVAL_MS, lastUsedAt: usedAt };
+		for (const [now, writes] of [
+			[usedAt + LAST_USE_INTERVAL_MS, false],
+			[usedAt + LAST_USE_INTERVAL_MS + 1, true],
+		] as const) {
+			const tokens = lookup(async () => {}, used);
+			await authenticateBearer(tokens, request(), now, options);
+			await sleep(0);
+			assert.deepStrictEqual(tokens.touched, writes ? [record.id] : [], String(now));
+		}
 	});
 
 	test('refuses another user, another credential, or an inactive token', async () => {

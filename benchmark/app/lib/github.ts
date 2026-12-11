@@ -3,7 +3,7 @@ import { type BoundedResponse, type Fetch, fetchBounded, isRecord, parseJsonBody
 import type { GithubAppCredentials } from './settings.ts';
 import { sign } from 'node:crypto';
 
-export const GITHUB_ORG = 'HarperFast';
+const GITHUB_ORG = 'HarperFast';
 
 const TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
@@ -207,7 +207,7 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
 			if (!isRecord(body) || !isUser(body.user)) {
 				throw new UpstreamError('GitHub returned an unexpected token check');
 			}
-			if (isRecord(body.app) && body.app.client_id !== app.clientId) {
+			if (!isRecord(body.app) || body.app.client_id !== app.clientId) {
 				return undefined;
 			}
 			return { id: body.user.id, login: body.user.login };

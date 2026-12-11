@@ -1,10 +1,3 @@
-/**
- * The results API in a local Harper with `authorizeLocal` off, against mocked GitHub and npm: the
- * verification list of the benchmark-app design (anonymous status, refused anonymous writes, token
- * exchange, every submit refusal, replays, hiding, revocation, expiry, outages, the token cap, the
- * submissions switch), plus that the resources' table writes work for the permissionless
- * `bench_submitter` user.
- */
 import { hashToken } from '../../lib/tokens.ts';
 import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
 import { resultDocument } from '../fixtures.ts';
@@ -322,6 +315,9 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual(otherProfile.body.releases[0].run, null);
 		const otherMajor = await status(ALICE, { runtimeMajor: '22' });
 		assert.strictEqual(otherMajor.body.releases[0].run, null);
+		const full = await status(ALICE, { mode: 'full' });
+		assert.strictEqual(full.status, 200, JSON.stringify(full.body));
+		assert.strictEqual(full.body.releases[0].run, null);
 	});
 
 	test('only the submitter hides a run, and a hidden run leaves status', async () => {

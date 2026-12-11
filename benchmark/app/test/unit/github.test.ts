@@ -72,6 +72,21 @@ describe('GitHub client', () => {
 		assert.strictEqual(await client().checkUserToken('ghu_unknown'), undefined);
 	});
 
+	test('refuses a token check that does not name this App', async () => {
+		for (const reportedApp of [undefined, null, 'app', { client_id: 'Iv1other' }, {}]) {
+			github.userTokens.set('ghu_odd', {
+				accountId: 1,
+				clientId: GITHUB_APP.clientId,
+				reportedApp,
+			});
+			assert.strictEqual(
+				await client().checkUserToken('ghu_odd'),
+				undefined,
+				JSON.stringify(reportedApp)
+			);
+		}
+	});
+
 	test('revokes a user token', async () => {
 		github.userTokens.set('ghu_ours', { accountId: 1, clientId: GITHUB_APP.clientId });
 		await client().revokeUserToken('ghu_ours');

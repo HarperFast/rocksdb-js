@@ -1,6 +1,7 @@
 import {
 	checkAgainstManifest,
 	checkDocument,
+	type ResultDocument,
 	validateDocument,
 	validateManifest,
 } from '../../lib/documents.ts';
@@ -50,6 +51,18 @@ describe('validateDocument', () => {
 describe('checkDocument', () => {
 	test('accepts a consistent document', () => {
 		checkDocument(resultDocument());
+	});
+
+	test('refuses a version npm could never have published', () => {
+		for (const set of [
+			(document: ResultDocument) => (document.rocksdbJs.version = '02.16.1'),
+			(document: ResultDocument) => (document.rocksdbJs.prebuild.version = '2.16.01'),
+			(document: ResultDocument) => (document.suite.version = `0.1.${'9'.repeat(20)}`),
+		]) {
+			const document = resultDocument();
+			set(document);
+			assert.throws(() => checkDocument(document), refusedWith(400, 'invalid-document'));
+		}
 	});
 
 	test('recomputes the profile hash', () => {

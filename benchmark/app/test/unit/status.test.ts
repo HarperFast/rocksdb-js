@@ -119,23 +119,52 @@ describe('readStatus', () => {
 		);
 	});
 
-	test('refuses, rather than reporting no run, past the per-release scan bound', async () => {
-		const hidden = (count: number) =>
-			Array.from({ length: count }, (_, i) => run(`h${i}`, { submittedAt: 10 + i, hidden: true }));
-		assert.strictEqual((await status(hidden(MAX_STATUS_SCAN_ROWS))).response.releases[0].run, null);
+	test('counts only runs that could match against the per-release scan bound', async () => {
+		const many = (count: number, overrides: Partial<RunRecord>) =>
+			Array.from({ length: count }, (_, i) => run(`r${i}`, { submittedAt: 10 + i, ...overrides }));
 		const older = run('older', { submittedAt: 1 });
+		const skipped = [
+			...many(MAX_STATUS_SCAN_ROWS * 2, { hidden: true }),
+			...many(MAX_STATUS_SCAN_ROWS * 2, { profileHash: 'f'.repeat(64) }),
+			older,
+		];
+		assert.strictEqual(
+			(await status(skipped, { profileHash: older.profileHash })).response.releases[0].run?.runId,
+			'older'
+		);
+		const essential = [...many(MAX_STATUS_SCAN_ROWS * 2, {}), run('full', { suiteMode: 'full' })];
+		assert.strictEqual(
+			(await status(essential, { mode: 'full' })).response.releases[0].run?.runId,
+			'full'
+		);
+	});
+
+	test('refuses, rather than reporting no run, past the per-release scan bound', async () => {
+		const otherMajor = Array.from({ length: MAX_STATUS_SCAN_ROWS * 10 }, (_, i) =>
+			run(`m${i}`, { submittedAt: 10 + i, runtimeVersion: '22.18.0' })
+		);
+		const records = [...otherMajor, run('older', { submittedAt: 1 })];
 		let yielded = 0;
-		await assert.rejects(
-			readStatus(statusQuery, async function* () {
-				for (const record of [...hidden(MAX_STATUS_SCAN_ROWS * 10), older]) {
+		const read = (overrides: Partial<StatusQuery>) =>
+			readStatus({ ...statusQuery, runtimeMajor: 24, ...overrides }, async function* () {
+				for (const record of records) {
 					yielded++;
 					yield record;
 				}
-			}),
+			});
+		await assert.rejects(
+			read({}),
 			(error) =>
-				error instanceof ApiError && error.statusCode === 422 && error.code === 'too-many-runs'
+				error instanceof ApiError &&
+				error.statusCode === 422 &&
+				error.code === 'too-many-runs' &&
+				/profileHash/.test(error.message)
 		);
 		assert.strictEqual(yielded, MAX_STATUS_SCAN_ROWS + 1);
+		await assert.rejects(
+			read({ profileHash: records[0].profileHash }),
+			(error) => error instanceof ApiError && !/profileHash/.test(error.message)
+		);
 	});
 
 	test('summarizes a run as the contract describes', async () => {

@@ -2,6 +2,7 @@ import type { Credentials } from './config.ts';
 import {
 	type ErrorResponse,
 	type GithubAuthResponse,
+	type HideRequest,
 	type HideResponse,
 	MAX_STATUS_VERSIONS,
 	ROUTES,
@@ -304,11 +305,12 @@ export function hideRun(
 	hidden: boolean,
 	doFetch?: typeof fetch
 ): Promise<HideResponse> {
+	const body: HideRequest = { hidden };
 	return request(credentials, ROUTES.runHidden.replace('{runId}', encodeURIComponent(runId)), {
 		validate: (value) => isRecord(value) && value.runId === runId && value.hidden === hidden,
 		method: 'POST',
 		authenticated: true,
-		body: { hidden },
+		body,
 		fetch: doFetch,
 	});
 }
