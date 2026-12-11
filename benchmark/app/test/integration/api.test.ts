@@ -1,0 +1,517 @@
+/**
+ * The results API in a local Harper with `authorizeLocal` off, against mocked GitHub and npm: the
+ * verification list of the benchmark-app design (anonymous status, refused anonymous writes, token
+ * exchange, every submit refusal, replays, hiding, revocation, expiry, outages, the token cap, the
+ * submissions switch), plus that the resources' table writes work for the permissionless
+ * `bench_submitter` user.
+ */
+import { hashToken } from '../../lib/tokens.ts';
+import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
+import { resultDocument } from '../fixtures.ts';
+import {
+	Barrier,
+	GITHUB_APP,
+	type GithubMock,
+	type NpmMock,
+	startGithubMock,
+	startNpmMock,
+} from '../mocks.ts';
+import { MAX_BODY_BYTES, restartSite, type SiteOptions, startSite } from './site.ts';
+import { type ContextWithHarper, teardownHarper } from '@harperfast/integration-testing';
+import assert from 'node:assert';
+import { randomBytes } from 'node:crypto';
+import { after, before, suite, test } from 'node:test';
+
+const ALICE = 1;
+const BOB = 2;
+const CAROL = 3;
+const DAVE = 4;
+const ERIN = 5;
+
+interface ApiResult {
+	status: number;
+	body: any;
+}
+
+suite('results API', (suiteContext) => {
+	const ctx = suiteContext as ContextWithHarper;
+	let github: GithubMock;
+	let npm: NpmMock;
+	let options: SiteOptions;
+	const tokens = new Map<number, string>();
+	let aliceRunId: string;
+	// Every per-address exchange counts against one hourly quota, so the cap is filled only once.
+	let erinTokens: string[] = [];
+
+	before(async () => {
+		github = await startGithubMock();
+		npm = await startNpmMock();
+		github.accounts.set(ALICE, { id: ALICE, login: 'alice', membership: 'active' });
+		github.accounts.set(BOB, { id: BOB, login: 'bob', membership: 'active' });
+		github.accounts.set(CAROL, { id: CAROL, login: 'carol', membership: 'active' });
+		github.accounts.set(DAVE, { id: DAVE, login: 'dave', membership: 'none' });
+		github.accounts.set(ERIN, { id: ERIN, login: 'erin', membership: 'active' });
+		options = { github, npm, submissions: 'owners', owners: [ALICE, BOB, ERIN] };
+		await startSite(ctx, options);
+	});
+
+	after(async () => {
+		await teardownHarper(ctx);
+		await github?.close();
+		await npm?.close();
+	});
+
+	async function api(
+		method: string,
+		path: string,
+		request: { token?: string; body?: unknown; raw?: string; contentType?: string } = {}
+	): Promise<ApiResult> {
+		const headers: Record<string, string> = {};
+		if (request.token) {
+			headers.authorization = `Bearer ${request.token}`;
+		}
+		let body: string | undefined;
+		if (request.body !== undefined || request.raw !== undefined) {
+			headers['content-type'] = request.contentType ?? 'application/json';
+			body = request.raw ?? JSON.stringify(request.body);
+		}
+		const response = await fetch(new URL(path, ctx.harper.httpURL), { method, headers, body });
+		const text = await response.text();
+		return { status: response.status, body: text ? JSON.parse(text) : undefined };
+	}
+
+	async function operation(body: object): Promise<any> {
+		const { username, password } = ctx.harper.admin;
+		const response = await fetch(ctx.harper.operationsAPIURL, {
+			method: 'POST',
+			headers: {
+				'content-type': 'application/json',
+				authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`,
+			},
+			body: JSON.stringify(body),
+		});
+		assert.strictEqual(response.status, 200, await response.clone().text());
+		return response.json();
+	}
+
+	function deviceFlowToken(accountId: number, clientId = GITHUB_APP.clientId): string {
+		const token = `ghu_${randomBytes(18).toString('hex')}`;
+		github.userTokens.set(token, { accountId, clientId });
+		return token;
+	}
+
+	async function exchange(
+		accountId: number,
+		githubToken = deviceFlowToken(accountId),
+		revokeExisting?: boolean
+	): Promise<ApiResult> {
+		return api('POST', ROUTES.tokens, {
+			body: { githubToken, name: `machine-${accountId}`, revokeExisting },
+		});
+	}
+
+	async function issue(accountId: number): Promise<string> {
+		const response = await exchange(accountId);
+		assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+		return response.body.token;
+	}
+
+	function status(githubId: number, extra: Record<string, string> = {}) {
+		const query = new URLSearchParams({
+			githubId: String(githubId),
+			versions: '2.16.1,2.15.0',
+			runtime: 'node',
+			mode: 'essential',
+			...extra,
+		});
+		return api('GET', `${ROUTES.status}?${query}`);
+	}
+
+	const hidePath = (runId: string) => ROUTES.runHidden.replace('{runId}', runId);
+
+	async function storedRuns(githubId: number): Promise<any[]> {
+		return operation({
+			operation: 'search_by_value',
+			database: 'data',
+			table: 'Run',
+			attribute: 'githubId',
+			value: githubId,
+			get_attributes: ['*'],
+		});
+	}
+
+	test('loopback requests are not authorized as the super user', async () => {
+		const response = await fetch(ctx.harper.operationsAPIURL, {
+			method: 'POST',
+			headers: { 'content-type': 'application/json' },
+			body: JSON.stringify({ operation: 'describe_all' }),
+		});
+		assert.strictEqual(response.status, 401);
+	});
+
+	test('anonymous status works', async () => {
+		const response = await status(ALICE);
+		assert.deepStrictEqual(response, {
+			status: 200,
+			body: {
+				releases: [
+					{ version: '2.16.1', run: null },
+					{ version: '2.15.0', run: null },
+				],
+			},
+		});
+	});
+
+	test('anonymous writes and reads of the account are refused', async () => {
+		for (const [method, path] of [
+			['GET', ROUTES.whoami],
+			['POST', ROUTES.runs],
+			['POST', hidePath('a'.repeat(64))],
+			['DELETE', ROUTES.currentToken],
+		]) {
+			const response = await api(method, path, method === 'POST' ? { body: { hidden: true } } : {});
+			assert.strictEqual(response.status, 401, `${method} ${path}`);
+			assert.strictEqual(response.body.code, 'unauthorized', `${method} ${path}`);
+		}
+		const unknown = await api('GET', ROUTES.whoami, { token: `rjsb_${'a'.repeat(43)}` });
+		assert.strictEqual(unknown.status, 401);
+	});
+
+	test('the device-flow client id is public', async () => {
+		assert.deepStrictEqual(await api('GET', ROUTES.githubAuth), {
+			status: 200,
+			body: { clientId: GITHUB_APP.clientId },
+		});
+	});
+
+	test('a member exchanges a device-flow token once, and it is revoked at GitHub', async () => {
+		const githubToken = deviceFlowToken(ALICE);
+		const response = await exchange(ALICE, githubToken);
+		assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+		assert.strictEqual(response.body.login, 'alice');
+		assert.strictEqual(response.body.githubId, ALICE);
+		assert.ok(github.revoked.includes(githubToken));
+		tokens.set(ALICE, response.body.token);
+
+		const whoami = await api('GET', ROUTES.whoami, { token: response.body.token });
+		assert.deepStrictEqual(whoami, {
+			status: 200,
+			body: {
+				login: 'alice',
+				githubId: ALICE,
+				member: true,
+				tokenExpiresAt: response.body.expiresAt,
+			},
+		});
+
+		const replay = await exchange(ALICE, githubToken);
+		assert.strictEqual(replay.status, 409);
+		assert.strictEqual(replay.body.code, 'token-reused');
+	});
+
+	test("another App's user token is refused by the exchange", async () => {
+		const foreign = deviceFlowToken(BOB, 'Iv23liOtherApp');
+		const response = await exchange(BOB, foreign);
+		assert.strictEqual(response.status, 401);
+		assert.strictEqual(response.body.code, 'github-token-invalid');
+		assert.ok(!github.revoked.includes(foreign));
+	});
+
+	test('a non-member is refused a token, and its GitHub token is still revoked', async () => {
+		const githubToken = deviceFlowToken(DAVE);
+		const response = await exchange(DAVE, githubToken);
+		assert.strictEqual(response.status, 403);
+		assert.strictEqual(response.body.code, 'not-a-member');
+		assert.ok(github.revoked.includes(githubToken));
+	});
+
+	test('a verified run is stored by the permissionless submitter user', async () => {
+		const response = await api('POST', ROUTES.runs, {
+			token: tokens.get(ALICE),
+			body: resultDocument(),
+		});
+		assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+		assert.strictEqual(response.body.duplicate, false);
+		aliceRunId = response.body.runId;
+		const [stored] = await storedRuns(ALICE);
+		assert.strictEqual(stored.id, aliceRunId);
+		assert.strictEqual(stored.login, 'alice');
+		const [document] = await operation({
+			operation: 'search_by_hash',
+			database: 'data',
+			table: 'RunDocument',
+			hash_values: [aliceRunId],
+			get_attributes: ['*'],
+		});
+		assert.deepStrictEqual(document.document, resultDocument());
+	});
+
+	test('the same user replaying a document gets a duplicate; another user gets a new run', async () => {
+		const replay = await api('POST', ROUTES.runs, {
+			token: tokens.get(ALICE),
+			body: resultDocument(),
+		});
+		assert.deepStrictEqual(replay, { status: 200, body: { runId: aliceRunId, duplicate: true } });
+		assert.strictEqual((await storedRuns(ALICE)).length, 1);
+
+		tokens.set(BOB, await issue(BOB));
+		const crossUser = await api('POST', ROUTES.runs, {
+			token: tokens.get(BOB),
+			body: resultDocument(),
+		});
+		assert.strictEqual(crossUser.status, 201, JSON.stringify(crossUser.body));
+		assert.notStrictEqual(crossUser.body.runId, aliceRunId);
+	});
+
+	test('status returns the newest matching run per release', async () => {
+		const response = await status(ALICE);
+		assert.strictEqual(response.status, 200);
+		assert.strictEqual(response.body.releases[0].run.runId, aliceRunId);
+		assert.strictEqual(response.body.releases[0].run.login, 'alice');
+		assert.strictEqual(response.body.releases[1].run, null);
+		const otherProfile = await status(ALICE, { profileHash: 'f'.repeat(64) });
+		assert.strictEqual(otherProfile.body.releases[0].run, null);
+		const otherMajor = await status(ALICE, { runtimeMajor: '22' });
+		assert.strictEqual(otherMajor.body.releases[0].run, null);
+	});
+
+	test('only the submitter hides a run, and a hidden run leaves status', async () => {
+		const byOther = await api('POST', hidePath(aliceRunId), {
+			token: tokens.get(BOB),
+			body: { hidden: true },
+		});
+		assert.strictEqual(byOther.status, 403, JSON.stringify(byOther.body));
+		assert.strictEqual(byOther.body.code, 'not-owner');
+
+		const hide = await api('POST', hidePath(aliceRunId), {
+			token: tokens.get(ALICE),
+			body: { hidden: true },
+		});
+		assert.deepStrictEqual(hide, { status: 200, body: { runId: aliceRunId, hidden: true } });
+		assert.strictEqual((await status(ALICE)).body.releases[0].run, null);
+
+		await api('POST', hidePath(aliceRunId), { token: tokens.get(ALICE), body: { hidden: false } });
+		assert.strictEqual((await status(ALICE)).body.releases[0].run.runId, aliceRunId);
+	});
+
+	test('submissions that fail verification store nothing', async () => {
+		const mutated = (mutate: (document: any) => void) => {
+			const document = resultDocument();
+			document.durationMs = 1;
+			mutate(document);
+			return document;
+		};
+		const cases: Array<[string, unknown, number, string]> = [
+			[
+				'root integrity',
+				mutated((d) => (d.rocksdbJs.integrity = `sha512-${Buffer.from('x').toString('base64')}`)),
+				422,
+				'integrity-mismatch',
+			],
+			[
+				'prebuild integrity',
+				mutated(
+					(d) => (d.rocksdbJs.prebuild.integrity = `sha512-${Buffer.from('x').toString('base64')}`)
+				),
+				422,
+				'integrity-mismatch',
+			],
+			[
+				'unknown suite version',
+				mutated((d) => (d.suite.version = '0.9.0')),
+				422,
+				'suite-unpublished',
+			],
+			[
+				'workload hash',
+				mutated((d) => (d.results[0].workloadHash = 'b'.repeat(64))),
+				422,
+				'incomplete-run',
+			],
+			['truncated set', mutated((d) => d.results.pop()), 422, 'incomplete-run'],
+			['profile hash', mutated((d) => (d.machine.cpuCores = 2)), 422, 'profile-hash-mismatch'],
+			['features', mutated((d) => (d.rocksdbJs.features = [])), 422, 'features-mismatch'],
+		];
+		for (const [name, body, statusCode, code] of cases) {
+			const response = await api('POST', ROUTES.runs, { token: tokens.get(ALICE), body });
+			assert.strictEqual(response.status, statusCode, `${name}: ${JSON.stringify(response.body)}`);
+			assert.strictEqual(response.body.code, code, name);
+		}
+		const nonFinite = JSON.stringify(mutated(() => {})).replace('"mean":0.1', '"mean":1e999');
+		const response = await api('POST', ROUTES.runs, { token: tokens.get(ALICE), raw: nonFinite });
+		assert.strictEqual(response.status, 400, JSON.stringify(response.body));
+		assert.strictEqual(response.body.code, 'invalid-document');
+		assert.strictEqual((await storedRuns(ALICE)).length, 1);
+	});
+
+	test('the request body must be JSON and within the cluster body cap', async () => {
+		const wrongType = await api('POST', ROUTES.runs, {
+			token: tokens.get(ALICE),
+			raw: JSON.stringify(resultDocument()),
+			contentType: 'text/plain',
+		});
+		assert.strictEqual(wrongType.status, 415);
+		const response = await fetch(new URL(ROUTES.runs, ctx.harper.httpURL), {
+			method: 'POST',
+			headers: { authorization: `Bearer ${tokens.get(ALICE)}`, 'content-type': 'application/json' },
+			body: JSON.stringify({ padding: 'x'.repeat(MAX_BODY_BYTES) }),
+		});
+		assert.strictEqual(response.status, 413, await response.text());
+	});
+
+	test('a member who is not an owner cannot submit while submissions are owners-only', async () => {
+		const token = await issue(CAROL);
+		const response = await api('POST', ROUTES.runs, { token, body: resultDocument() });
+		assert.strictEqual(response.status, 403);
+		assert.strictEqual(response.body.code, 'submissions-closed');
+	});
+
+	test('a token outlives membership but is refused submissions', async () => {
+		github.accounts.set(ALICE, { id: ALICE, login: 'alice', membership: 'none' });
+		try {
+			const document = resultDocument();
+			document.durationMs = 2;
+			const submit = await api('POST', ROUTES.runs, { token: tokens.get(ALICE), body: document });
+			assert.strictEqual(submit.status, 403);
+			assert.strictEqual(submit.body.code, 'not-a-member');
+			const whoami = await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) });
+			assert.strictEqual(whoami.status, 200);
+			assert.strictEqual(whoami.body.member, false);
+		} finally {
+			github.accounts.set(ALICE, { id: ALICE, login: 'alice', membership: 'active' });
+		}
+	});
+
+	test('a GitHub outage fails closed', async () => {
+		github.outage = true;
+		try {
+			const document = resultDocument();
+			document.durationMs = 3;
+			for (const response of [
+				await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) }),
+				await api('POST', ROUTES.runs, { token: tokens.get(ALICE), body: document }),
+				await exchange(ALICE),
+			]) {
+				assert.strictEqual(response.status, 502);
+				assert.strictEqual(response.body.code, 'upstream-unavailable');
+			}
+		} finally {
+			github.outage = false;
+		}
+		assert.strictEqual((await storedRuns(ALICE)).length, 1);
+	});
+
+	test('a revoked token is refused, even during an outage revocation needs no GitHub', async () => {
+		const token = await issue(ALICE);
+		github.outage = true;
+		try {
+			const revoke = await api('DELETE', ROUTES.currentToken, { token });
+			assert.strictEqual(revoke.status, 204);
+		} finally {
+			github.outage = false;
+		}
+		assert.strictEqual((await api('GET', ROUTES.whoami, { token })).status, 401);
+		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
+	});
+
+	test('an expired token is refused', async () => {
+		const token = `rjsb_${randomBytes(32).toString('base64url')}`;
+		await operation({
+			operation: 'insert',
+			database: 'data',
+			table: 'Token',
+			records: [
+				{
+					id: hashToken(token),
+					githubId: ALICE,
+					name: 'old',
+					createdAt: Date.now() - 2000,
+					expiresAt: Date.now() - 1000,
+					revokedAt: null,
+					lastUsedAt: null,
+				},
+			],
+		});
+		assert.strictEqual((await api('GET', ROUTES.whoami, { token })).status, 401);
+	});
+
+	test('concurrent exchanges of one GitHub token issue one submit token', async () => {
+		const githubToken = deviceFlowToken(CAROL);
+		const responses = await Promise.all(
+			Array.from({ length: 4 }, () => exchange(CAROL, githubToken))
+		);
+		const statuses = responses.map((response) => response.status).sort();
+		assert.deepStrictEqual(statuses, [201, 409, 409, 409], JSON.stringify(responses));
+	});
+
+	test('concurrent identical submissions store one run', async () => {
+		const document = resultDocument();
+		document.durationMs = 5;
+		// Every submission passes the unlocked duplicate check, then all reach the locked admission at once.
+		npm.barrier = new Barrier(4);
+		let responses: ApiResult[];
+		try {
+			responses = await Promise.all(
+				Array.from({ length: 4 }, () =>
+					api('POST', ROUTES.runs, { token: tokens.get(BOB), body: document })
+				)
+			);
+		} finally {
+			npm.barrier = undefined;
+		}
+		const statuses = responses.map((response) => response.status).sort();
+		assert.deepStrictEqual(statuses, [200, 200, 200, 201], JSON.stringify(responses));
+		assert.strictEqual(new Set(responses.map((response) => response.body.runId)).size, 1);
+		assert.strictEqual((await storedRuns(BOB)).length, 2);
+	});
+
+	test('concurrent exchanges never exceed the active token cap', async () => {
+		// Every exchange passes the unlocked pre-check, then all reach the locked create at once.
+		github.revocationBarrier = new Barrier(12);
+		let responses: ApiResult[];
+		try {
+			responses = await Promise.all(Array.from({ length: 12 }, () => exchange(ERIN)));
+		} finally {
+			github.revocationBarrier = undefined;
+		}
+		const statuses = responses.map((response) => response.status).sort();
+		assert.deepStrictEqual(statuses, [...Array(10).fill(201), 409, 409], JSON.stringify(responses));
+		assert.ok(
+			responses.every(
+				(response) => response.status === 201 || response.body.code === TOKEN_LIMIT_CODE
+			)
+		);
+		erinTokens = responses
+			.filter((response) => response.status === 201)
+			.map((response) => response.body.token);
+	});
+
+	test('an account at the cap recovers by revoking every token in the exchange', async () => {
+		assert.strictEqual(erinTokens.length, 10);
+		const refused = await exchange(ERIN);
+		assert.strictEqual(refused.status, 409);
+		assert.strictEqual(refused.body.code, TOKEN_LIMIT_CODE);
+		assert.match(refused.body.error, /setup --revoke-all/);
+
+		const response = await exchange(ERIN, undefined, true);
+		assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+		for (const token of erinTokens) {
+			assert.strictEqual((await api('GET', ROUTES.whoami, { token })).status, 401);
+		}
+		assert.strictEqual(
+			(await api('GET', ROUTES.whoami, { token: response.body.token })).status,
+			200
+		);
+		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
+	});
+
+	test('closing submissions refuses owners; status still answers', async () => {
+		await restartSite(ctx, { ...options, submissions: 'off' });
+		const document = resultDocument();
+		document.durationMs = 4;
+		const response = await api('POST', ROUTES.runs, { token: tokens.get(BOB), body: document });
+		assert.strictEqual(response.status, 403);
+		assert.strictEqual(response.body.code, 'submissions-closed');
+		assert.strictEqual((await status(ALICE)).body.releases[0].run.runId, aliceRunId);
+	});
+});

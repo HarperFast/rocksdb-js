@@ -1,0 +1,142 @@
+import { ApiError } from '../../lib/errors.ts';
+import { type RunRecord, runRecord } from '../../lib/runs.ts';
+import { parseStatusQuery, readStatus } from '../../lib/status.ts';
+import { MAX_STATUS_VERSIONS, type StatusQuery } from '../../shared/contract.ts';
+import { resultDocument } from '../fixtures.ts';
+import assert from 'node:assert';
+import { describe, test } from 'node:test';
+
+const query = (values: Record<string, string>) => parseStatusQuery(new URLSearchParams(values));
+const base = { githubId: '7', versions: '2.16.1,2.15.0', runtime: 'node', mode: 'essential' };
+
+describe('parseStatusQuery', () => {
+	test('reads every parameter by name', () => {
+		const profileHash = 'a'.repeat(64);
+		assert.deepStrictEqual(query({ ...base, runtimeMajor: '24', profileHash }), {
+			githubId: 7,
+			versions: ['2.16.1', '2.15.0'],
+			runtime: 'node',
+			mode: 'essential',
+			runtimeMajor: 24,
+			profileHash,
+		});
+		assert.deepStrictEqual(query(base), {
+			githubId: 7,
+			versions: ['2.16.1', '2.15.0'],
+			runtime: 'node',
+			mode: 'essential',
+		});
+	});
+
+	test('refuses malformed or oversized queries', () => {
+		const versions = (count: number) =>
+			Array.from({ length: count }, (_, i) => `1.0.${i}`).join(',');
+		assert.doesNotThrow(() => query({ ...base, versions: versions(MAX_STATUS_VERSIONS) }));
+		for (const values of [
+			{ ...base, githubId: '0' },
+			{ ...base, githubId: 'alice' },
+			{ ...base, versions: '' },
+			{ ...base, versions: '2.16.1,latest' },
+			{ ...base, versions: versions(MAX_STATUS_VERSIONS + 1) },
+			{ ...base, runtime: 'deno' },
+			{ ...base, mode: 'quick' },
+			{ ...base, runtimeMajor: '-1' },
+			{ ...base, profileHash: 'A'.repeat(64) },
+		]) {
+			assert.throws(
+				() => query(values),
+				(error) => error instanceof ApiError && error.statusCode === 400,
+				JSON.stringify(values)
+			);
+		}
+	});
+});
+
+function run(id: string, overrides: Partial<RunRecord>): RunRecord {
+	return { ...runRecord(id, 7, 'alice', resultDocument(), 1000), ...overrides };
+}
+
+describe('readStatus', () => {
+	const statusQuery: StatusQuery = {
+		githubId: 7,
+		versions: ['2.16.1', '2.15.0', '2.16.1'],
+		runtime: 'node',
+		mode: 'essential',
+	};
+
+	async function status(records: RunRecord[], overrides: Partial<StatusQuery> = {}) {
+		const asked: string[] = [];
+		const response = await readStatus(
+			{ ...statusQuery, ...overrides },
+			async function* (_query, version) {
+				asked.push(version);
+				yield* records
+					.filter((record) => record.rocksdbJsVersion === version)
+					.sort((left, right) => right.submittedAt - left.submittedAt);
+			}
+		);
+		return { response, asked };
+	}
+
+	test('answers every requested version in order, querying each release once', async () => {
+		const { response, asked } = await status([
+			run('a', { submittedAt: 1 }),
+			run('b', { submittedAt: 2 }),
+		]);
+		assert.deepStrictEqual(asked, ['2.16.1', '2.15.0']);
+		assert.deepStrictEqual(
+			response.releases.map((release) => [release.version, release.run?.runId ?? null]),
+			[
+				['2.16.1', 'b'],
+				['2.15.0', null],
+				['2.16.1', 'b'],
+			]
+		);
+		assert.strictEqual(response.releases[0].run?.submittedAt, new Date(2).toISOString());
+	});
+
+	test('skips hidden runs and runs that do not match', async () => {
+		const records = [
+			run('hidden', { submittedAt: 5, hidden: true }),
+			run('node22', { submittedAt: 4, runtimeVersion: '22.18.0' }),
+			run('essential', { submittedAt: 3 }),
+			run('full', { submittedAt: 2, suiteMode: 'full' }),
+		];
+		assert.strictEqual((await status(records)).response.releases[0].run?.runId, 'node22');
+		assert.strictEqual(
+			(await status(records, { runtimeMajor: 24 })).response.releases[0].run?.runId,
+			'essential'
+		);
+		assert.strictEqual(
+			(await status(records, { mode: 'full' })).response.releases[0].run?.runId,
+			'full'
+		);
+		assert.strictEqual(
+			(await status(records, { profileHash: 'f'.repeat(64) })).response.releases[0].run,
+			null
+		);
+	});
+
+	test('summarizes a run as the contract describes', async () => {
+		const { response } = await status([run('a', {})]);
+		assert.deepStrictEqual(response.releases[0].run, {
+			runId: 'a',
+			login: 'alice',
+			profileHash: resultDocument().machine.profileHash,
+			rocksdbJsVersion: '2.16.1',
+			runtime: { name: 'node', version: '24.16.0' },
+			suite: { version: '0.1.0', mode: 'essential' },
+			results: [
+				{ id: 'get > one', workloadHash: resultDocument().results[0].workloadHash, status: 'ok' },
+				{ id: 'get > many', workloadHash: resultDocument().results[1].workloadHash, status: 'ok' },
+				{
+					id: 'get > future',
+					workloadHash: resultDocument().results[2].workloadHash,
+					status: 'skipped',
+					reason: 'feature-missing:futureFeature',
+				},
+			],
+			submittedAt: new Date(1000).toISOString(),
+		});
+	});
+});

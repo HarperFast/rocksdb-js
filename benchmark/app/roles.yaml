@@ -1,0 +1,5 @@
+# Every submit token authenticates as the bench_submitter user, which has this role. It grants
+# nothing: the API's resources authorize each request themselves.
+bench_submitter:
+  permission:
+    super_user: false
