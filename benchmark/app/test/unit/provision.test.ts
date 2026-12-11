@@ -1,5 +1,6 @@
 import {
 	provisionSubmitter,
+	SUBMITTER_FAILED_RECHECK_MS,
 	SUBMITTER_RECHECK_MS,
 	SUBMITTER_ROLE,
 	submitterCheck,
@@ -35,7 +36,12 @@ function harness(addUser: Array<Error | 'ok'>, listed: unknown) {
 
 const existing = (overrides: object) => [
 	{ username: 'admin', active: true, role: { role: 'super_user' } },
-	{ username: SUBMITTER_USERNAME, active: true, role: { role: SUBMITTER_ROLE }, ...overrides },
+	{
+		username: SUBMITTER_USERNAME,
+		active: true,
+		role: { id: SUBMITTER_ROLE, role: SUBMITTER_ROLE, permission: { super_user: false } },
+		...overrides,
+	},
 ];
 
 describe('provisionSubmitter', () => {
@@ -61,6 +67,32 @@ describe('provisionSubmitter', () => {
 		['another role', existing({ role: { role: 'super_user' } })],
 		['no role', existing({ role: null })],
 		['an inactive user', existing({ active: false })],
+		[
+			'a role granted a table',
+			existing({
+				role: {
+					role: SUBMITTER_ROLE,
+					permission: {
+						super_user: false,
+						data: { tables: { Run: { read: true, insert: true, update: true, delete: true } } },
+					},
+				},
+			}),
+		],
+		[
+			'a role granted operations',
+			existing({
+				role: {
+					role: SUBMITTER_ROLE,
+					permission: { super_user: false, operations: ['read_log'] },
+				},
+			}),
+		],
+		[
+			'a role made super user',
+			existing({ role: { role: SUBMITTER_ROLE, permission: { super_user: true } } }),
+		],
+		['a role with no permission', existing({ role: { role: SUBMITTER_ROLE } })],
 		['a user it cannot read back', [{ username: 'admin', active: true }]],
 	] as const) {
 		test(`refuses, logging an error, for ${name}`, async () => {
@@ -112,11 +144,25 @@ describe('submitterCheck', () => {
 		assert.strictEqual(reads(), 4);
 	});
 
-	test('refuses while the user cannot be read', async () => {
-		const { check, errors } = checked(() => {
-			throw new Error('down');
+	test('refuses while the user cannot be read, retrying a failed read sooner', async () => {
+		let down = true;
+		const { check, clock, errors, reads } = checked(() => {
+			if (down) {
+				throw new Error('down');
+			}
+			return existing({});
 		});
 		assert.strictEqual(await check(), false);
 		assert.match(errors[0], /down/);
+		down = false;
+		clock.now = SUBMITTER_FAILED_RECHECK_MS - 1;
+		assert.strictEqual(await check(), false);
+		assert.strictEqual(reads(), 1);
+		clock.now = SUBMITTER_FAILED_RECHECK_MS;
+		assert.strictEqual(await check(), true);
+		assert.strictEqual(reads(), 2);
+		clock.now = SUBMITTER_FAILED_RECHECK_MS + SUBMITTER_RECHECK_MS - 1;
+		assert.strictEqual(await check(), true);
+		assert.strictEqual(reads(), 2);
 	});
 });

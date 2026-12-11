@@ -71,19 +71,25 @@ export async function confirm(
 ): Promise<boolean> {
 	const rl = createInterface(streams);
 	// A hung-up terminal reports an `error` (also from the mode change on close) and never answers.
+	// Input that ends closes readline without one and also leaves the question pending; it declines.
 	const hangUp = new AbortController();
+	const ended = new Error('Input ended');
 	rl.on('error', (error) => hangUp.abort(error));
+	rl.on('close', () => hangUp.abort(ended));
 	try {
-		// Readline puts a terminal in raw mode; closing it is what restores the terminal. Closing
-		// leaves the question pending, so it is also aborted.
+		// Readline puts a terminal in raw mode; closing it is what restores the terminal. The abort
+		// comes first so the signal is reported as a cancellation, not as the input ending.
 		const answer = await exitOnSignal(
 			() =>
 				rl.question(question, { signal: hangUp.signal }).catch((error) => {
+					if (hangUp.signal.reason === ended) {
+						return '';
+					}
 					throw new Error('Cancelled', { cause: error });
 				}),
 			() => {
-				rl.close();
 				hangUp.abort();
+				rl.close();
 			}
 		);
 		return /^y(es)?$/i.test(answer.trim());

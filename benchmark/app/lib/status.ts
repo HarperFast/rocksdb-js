@@ -4,7 +4,7 @@ import {
 	type StatusQuery,
 	type StatusResponse,
 } from '../shared/contract.ts';
-import { runMatches, STABLE_VERSION } from '../shared/rules.ts';
+import { matchesRuntimeMajor, runMatches, STABLE_VERSION } from '../shared/rules.ts';
 import { ApiError } from './errors.ts';
 import { type RunRecord, runSummary } from './runs.ts';
 
@@ -25,11 +25,14 @@ function positiveInteger(value: string, name: string): number {
 }
 
 /**
- * Visible runs of one release, in the requested mode and profile, read before the lookup gives up. A
- * miss past it would read as "no run" and make the CLI re-run the release, so the request fails
+ * Runs of one release on other runtime major versions read before a lookup without `profileHash`
+ * gives up, so one release cannot spend the request's budget when narrowing would help. A miss past
+ * either bound would read as "no run" and make the CLI re-run the release, so the request fails
  * instead.
  */
 export const MAX_STATUS_SCAN_ROWS = 100;
+/** Rows one request reads across all its versions; room for one match per version and more. */
+export const MAX_STATUS_REQUEST_ROWS = 5 * MAX_STATUS_VERSIONS;
 
 export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 	const githubId = positiveInteger(parameters.get('githubId') ?? '', 'githubId');
@@ -72,7 +75,7 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 /**
  * The runs of `query.githubId` for one release on `query.runtime`, newest first. A store should leave
  * out hidden runs, runs of another profile and, for `full`, essential runs; any it returns are
- * skipped without counting against the scan bound.
+ * skipped, though they still count against the request's row budget.
  */
 export type RunCandidates = (query: StatusQuery, version: string) => AsyncIterable<RunRecord>;
 
@@ -85,13 +88,21 @@ function couldMatch(record: RunRecord, query: StatusQuery): boolean {
 }
 
 function tooManyRuns(query: StatusQuery, version: string): ApiError {
+	return new ApiError(
+		422,
+		'too-many-runs',
+		`More than ${MAX_STATUS_SCAN_ROWS} runs of ${version} on other ${query.runtime} major versions to search; narrow the query with profileHash`
+	);
+}
+
+function tooManyRows(query: StatusQuery): ApiError {
 	const narrow = query.profileHash
-		? 'hide the runs on other major versions to search past them'
+		? 'hide runs on other major versions'
 		: 'narrow the query with profileHash';
 	return new ApiError(
 		422,
 		'too-many-runs',
-		`More than ${MAX_STATUS_SCAN_ROWS} runs of ${version} on other ${query.runtime} major versions to search; ${narrow}`
+		`More than ${MAX_STATUS_REQUEST_ROWS} runs to search for this request; ask for fewer versions or ${narrow}`
 	);
 }
 
@@ -101,14 +112,21 @@ export async function readStatus(
 	candidates: RunCandidates
 ): Promise<StatusResponse> {
 	const runtime = { name: query.runtime, major: query.runtimeMajor };
+	let rows = 0;
 	const find = async (version: string): Promise<RunSummary | null> => {
-		let scanned = 0;
+		let otherMajor = 0;
 		for await (const record of candidates(query, version)) {
+			if (++rows > MAX_STATUS_REQUEST_ROWS) {
+				throw tooManyRows(query);
+			}
 			if (!couldMatch(record, query)) {
 				continue;
 			}
-			if (++scanned > MAX_STATUS_SCAN_ROWS) {
-				throw tooManyRuns(query, version);
+			if (!matchesRuntimeMajor(record.runtimeVersion, runtime)) {
+				if (query.profileHash === undefined && ++otherMajor > MAX_STATUS_SCAN_ROWS) {
+					throw tooManyRuns(query, version);
+				}
+				continue;
 			}
 			const summary = runSummary(record);
 			if (runMatches(summary, version, query.mode, runtime)) {

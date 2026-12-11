@@ -5,7 +5,7 @@ export interface BoundedResponse {
 	body: Buffer;
 }
 
-export interface FetchLimits {
+interface FetchLimits {
 	timeoutMs: number;
 	maxBytes: number;
 }

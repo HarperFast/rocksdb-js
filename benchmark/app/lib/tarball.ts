@@ -11,8 +11,10 @@ const CHUNK_BYTES = 16 * 1024;
 
 // The parser would inflate a second layer itself, out of reach of the byte count.
 const COMPRESSED_MAGIC = [Buffer.from([0x1f, 0x8b]), Buffer.from([0x28, 0xb5, 0x2f, 0xfd])];
+const MAGIC_BYTES = Math.max(...COMPRESSED_MAGIC.map((magic) => magic.length));
 
 export interface TarLimits {
+	/** Cap on header records: entries, and PAX and GNU metadata records that have a body. */
 	maxEntries: number;
 	/** Cap on every inflated byte: headers, PAX and GNU metadata, padding and file data. */
 	maxTotalBytes: number;
@@ -26,21 +28,44 @@ export class TarballError extends Error {
 	}
 }
 
+function isCompressed(head: Buffer): boolean {
+	return COMPRESSED_MAGIC.some((magic) => magic.equals(head.subarray(0, magic.length)));
+}
+
+/**
+ * Holds the first inflated bytes until the magic can be tested, since gunzip may emit them in
+ * chunks as small as one byte (a member boundary).
+ */
 function countInflated(maxTotalBytes: number): Transform {
 	let total = 0;
+	let head: Buffer | undefined = Buffer.alloc(0);
 	return new Transform({
 		transform(chunk: Buffer, _encoding: BufferEncoding, callback: TransformCallback) {
-			if (
-				total === 0 &&
-				COMPRESSED_MAGIC.some((magic) => magic.equals(chunk.subarray(0, magic.length)))
-			) {
-				return callback(new TarballError('The archive is compressed more than once'));
-			}
 			total += chunk.length;
 			if (total > maxTotalBytes) {
 				return callback(new TarballError(`The archive expands past ${maxTotalBytes} bytes`));
 			}
-			callback(null, chunk);
+			if (head === undefined) {
+				return callback(null, chunk);
+			}
+			head = Buffer.concat([head, chunk]);
+			if (head.length < MAGIC_BYTES) {
+				return callback();
+			}
+			const held = head;
+			head = undefined;
+			callback(
+				isCompressed(held) ? new TarballError('The archive is compressed more than once') : null,
+				held
+			);
+		},
+		flush(callback: TransformCallback) {
+			const held = head;
+			head = undefined;
+			if (held && isCompressed(held)) {
+				return callback(new TarballError('The archive is compressed more than once'));
+			}
+			callback(null, held?.length ? held : undefined);
 		},
 	});
 }
@@ -75,12 +100,18 @@ export function readTarEntry(
 				error instanceof TarballError ? error : new TarballError(error.message, { cause: error })
 			);
 		};
+		const countEntry = (): boolean => {
+			if (++entries > limits.maxEntries) {
+				fail(new TarballError(`The archive has more than ${limits.maxEntries} entries`));
+				return false;
+			}
+			return true;
+		};
 		const parser = new Parser({
 			strict: true,
 			onReadEntry(entry: ReadEntry) {
-				entries++;
-				if (entries > limits.maxEntries) {
-					return fail(new TarballError(`The archive has more than ${limits.maxEntries} entries`));
+				if (!countEntry()) {
+					return;
 				}
 				if (entry.path !== path) {
 					entry.resume();
@@ -97,12 +128,21 @@ export function readTarEntry(
 					return fail(new TarballError(`${path} is larger than ${limits.maxEntryBytes} bytes`));
 				}
 				const chunks: Buffer[] = [];
-				entry.on('data', (chunk: Buffer) => chunks.push(chunk));
+				entry.on('data', (chunk: Buffer) => {
+					if (!settled) {
+						chunks.push(chunk);
+					}
+				});
 				entry.on('end', () => {
-					found = Buffer.concat(chunks);
+					if (!settled) {
+						found = Buffer.concat(chunks);
+					}
 				});
 			},
 		});
+		// PAX and GNU records with a body; an empty one emits nothing and only costs its 512 bytes.
+		parser.on('meta', countEntry);
+		parser.on('ignoredEntry', countEntry);
 		gunzip.on('error', fail);
 		inflated.on('error', fail);
 		parser.on('error', fail);

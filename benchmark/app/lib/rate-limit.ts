@@ -18,13 +18,10 @@ export const RATE_RULES = {
 	exchange: { scope: 'exchange', limit: 60, windowMs: MINUTE },
 	exchangeAddress: { scope: 'exchange-address', limit: 30, windowMs: HOUR },
 	exchangeAccount: { scope: 'exchange-account', limit: 20, windowMs: DAY },
-	/** Membership-checked requests other than submissions (`whoami`, hiding a run). */
 	account: { scope: 'account', limit: 600, windowMs: HOUR },
 	/** Every submit request, taken before the document is read, so a replayed document is metered. */
 	submitRequest: { scope: 'submit-request', limit: 600, windowMs: HOUR },
-	/** Submissions that reach GitHub and npm. */
 	submit: { scope: 'submit', limit: 120, windowMs: HOUR },
-	/** Anonymous status reads per client address; each can scan and return many runs. */
 	statusAddress: { scope: 'status-address', limit: 300, windowMs: HOUR },
 	statusUnaddressed: { scope: 'status-unaddressed', limit: 1200, windowMs: HOUR },
 } as const satisfies Record<string, RateRule>;

@@ -509,6 +509,19 @@ describe('setupCommand', () => {
 		expect(process.listeners('SIGINT').filter((l) => !listening.has(l))).toEqual([]);
 	});
 
+	it('treats input that ends before an answer as a decline', async () => {
+		const ask = (input: PassThrough) =>
+			confirm('Authorize? ', { input, output: new PassThrough() });
+		const ended = new PassThrough();
+		const declined = ask(ended);
+		ended.end();
+		await expect(declined).resolves.toBe(false);
+		const answered = new PassThrough();
+		const accepted = ask(answered);
+		answered.end('y\n');
+		await expect(accepted).resolves.toBe(true);
+	});
+
 	it('refuses --revoke-all without a terminal', async () => {
 		const errors: string[] = [];
 		vi.spyOn(console, 'error').mockImplementation((line) => errors.push(String(line)));

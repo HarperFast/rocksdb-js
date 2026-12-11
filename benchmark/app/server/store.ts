@@ -65,7 +65,7 @@ export function inTransaction<T>(callback: (context: Context) => Promise<T>): Pr
 
 /**
  * Taken first in the transaction, so the reads after it see what the previous holder committed. It
- * excludes other holders on this node only, unless the cluster has a lock transport (DESIGN.md).
+ * excludes other holders on this node only; the app runs on one node (DESIGN.md).
  */
 function underLock<T>(id: string, callback: (context: Context) => Promise<T>): Promise<T> {
 	return inTransaction(async (context) => {

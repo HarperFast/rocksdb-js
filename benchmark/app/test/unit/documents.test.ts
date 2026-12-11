@@ -30,6 +30,8 @@ describe('validateDocument', () => {
 			(document) => (document.extra = true),
 			(document) => (document.suite.version = '0.1.0-beta.1'),
 			(document) => delete document.results[0].throughput,
+			(document) => (document.results[2].reason = ''),
+			(document) => (document.results[2].reason = ' \t'),
 		];
 		for (const mutate of mutations) {
 			const document = resultDocument();
@@ -141,6 +143,25 @@ describe('checkAgainstManifest', () => {
 				String(mutate)
 			);
 		}
+	});
+
+	test('refuses a runtime skip with a blank reason', () => {
+		const skipped = (reason: string) => {
+			const document = resultDocument();
+			document.suite.mode = 'full';
+			document.results.push({
+				id: 'scan > all',
+				workloadHash: hash('scan'),
+				status: 'skipped',
+				reason,
+			});
+			return document;
+		};
+		checkAgainstManifest(skipped('unsupported-by-build'), suiteManifest());
+		assert.throws(
+			() => checkAgainstManifest(skipped(' '), suiteManifest()),
+			refusedWith(422, 'incomplete-run')
+		);
 	});
 });
 

@@ -16,12 +16,11 @@ its limit, a token count below the cap, a run id not yet stored) is safe only un
 Each such write runs in `underLock` or `runStore.admit`: the lock is taken first in its transaction,
 which drops the transaction's read snapshot so the reads after it see what the previous holder
 committed, and the lock is released when that transaction commits. The lock excludes every worker
-thread of a node, and every node when the database replicates through a cluster lock transport;
-without one, two nodes can each admit one request past a limit during the replication window. A
-plain write takes no lock, so every read-then-write of these records must go through one.
-`lastUsedAt`, `revokedAt` and `hidden` are single-field patches, which merge with concurrent patches
-instead of overwriting them. `BENCH_TEST_CRITICAL_SECTION_DELAY_MS` holds each locked section open
-so the integration tests can show the locks exclude each other across threads.
+thread of a node, which is why the app runs on exactly one node (README, "Cluster setup"). A plain
+write takes no lock, so every read-then-write of these records must go through one. `lastUsedAt`,
+`revokedAt` and `hidden` are single-field patches, which merge with concurrent patches instead of
+overwriting them. `BENCH_TEST_CRITICAL_SECTION_DELAY_MS` holds each locked section open so the
+integration tests can show the locks exclude each other across threads.
 
 ## `/runs/{runId}/hidden` is served by the `/runs` resource
 

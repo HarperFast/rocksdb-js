@@ -1,6 +1,6 @@
 import { hashToken } from '../../lib/tokens.ts';
 import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
-import { resultDocument } from '../fixtures.ts';
+import { hash, resultDocument } from '../fixtures.ts';
 import {
 	Barrier,
 	GITHUB_APP,
@@ -376,6 +376,20 @@ suite('results API', (suiteContext) => {
 			['truncated set', mutated((d) => d.results.pop()), 422, 'incomplete-run'],
 			['profile hash', mutated((d) => (d.machine.cpuCores = 2)), 422, 'profile-hash-mismatch'],
 			['features', mutated((d) => (d.rocksdbJs.features = [])), 422, 'features-mismatch'],
+			[
+				'blank skip reason',
+				mutated((d) => {
+					d.suite.mode = 'full';
+					d.results.push({
+						id: 'scan > all',
+						workloadHash: hash('scan'),
+						status: 'skipped',
+						reason: ' ',
+					});
+				}),
+				400,
+				'invalid-document',
+			],
 		];
 		for (const [name, body, statusCode, code] of cases) {
 			const response = await api('POST', ROUTES.runs, { token: tokens.get(ALICE), body });

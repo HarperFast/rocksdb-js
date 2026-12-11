@@ -1,6 +1,11 @@
 import { ApiError } from '../../lib/errors.ts';
 import { type RunRecord, runRecord } from '../../lib/runs.ts';
-import { MAX_STATUS_SCAN_ROWS, parseStatusQuery, readStatus } from '../../lib/status.ts';
+import {
+	MAX_STATUS_REQUEST_ROWS,
+	MAX_STATUS_SCAN_ROWS,
+	parseStatusQuery,
+	readStatus,
+} from '../../lib/status.ts';
 import { MAX_STATUS_VERSIONS, type StatusQuery } from '../../shared/contract.ts';
 import { resultDocument } from '../fixtures.ts';
 import assert from 'node:assert';
@@ -119,7 +124,7 @@ describe('readStatus', () => {
 		);
 	});
 
-	test('counts only runs that could match against the per-release scan bound', async () => {
+	test('skips the runs a store should leave out, counting only other major versions per release', async () => {
 		const many = (count: number, overrides: Partial<RunRecord>) =>
 			Array.from({ length: count }, (_, i) => run(`r${i}`, { submittedAt: 10 + i, ...overrides }));
 		const older = run('older', { submittedAt: 1 });
@@ -139,32 +144,88 @@ describe('readStatus', () => {
 		);
 	});
 
-	test('refuses, rather than reporting no run, past the per-release scan bound', async () => {
-		const otherMajor = Array.from({ length: MAX_STATUS_SCAN_ROWS * 10 }, (_, i) =>
-			run(`m${i}`, { submittedAt: 10 + i, runtimeVersion: '22.18.0' })
+	const otherMajor = (count: number, version = '2.16.1') =>
+		Array.from({ length: count }, (_, i) =>
+			run(`${version}-m${i}`, {
+				submittedAt: 10 + i,
+				runtimeVersion: '22.18.0',
+				rocksdbJsVersion: version,
+			})
 		);
-		const records = [...otherMajor, run('older', { submittedAt: 1 })];
+
+	function readInOrder(records: RunRecord[], overrides: Partial<StatusQuery>) {
 		let yielded = 0;
-		const read = (overrides: Partial<StatusQuery>) =>
-			readStatus({ ...statusQuery, runtimeMajor: 24, ...overrides }, async function* () {
+		const response = readStatus(
+			{ ...statusQuery, runtimeMajor: 24, ...overrides },
+			async function* (_query, version) {
 				for (const record of records) {
-					yielded++;
-					yield record;
+					if (record.rocksdbJsVersion === version) {
+						yielded++;
+						yield record;
+					}
 				}
+			}
+		);
+		return { response, yielded: () => yielded };
+	}
+
+	const tooMany = (pattern: RegExp) => (error: unknown) =>
+		error instanceof ApiError &&
+		error.statusCode === 422 &&
+		error.code === 'too-many-runs' &&
+		pattern.test(error.message);
+
+	test('without profileHash, refuses past the per-release bound on other major versions', async () => {
+		const records = [...otherMajor(MAX_STATUS_SCAN_ROWS * 10), run('older', { submittedAt: 1 })];
+		const { response, yielded } = readInOrder(records, {});
+		await assert.rejects(response, tooMany(/narrow the query with profileHash/));
+		assert.strictEqual(yielded(), MAX_STATUS_SCAN_ROWS + 1);
+	});
+
+	test('with profileHash, searches past other major versions up to the request budget', async () => {
+		const older = run('older', { submittedAt: 1 });
+		const found = readInOrder([...otherMajor(MAX_STATUS_SCAN_ROWS * 5), older], {
+			profileHash: older.profileHash,
+		});
+		assert.strictEqual((await found.response).releases[0].run?.runId, 'older');
+
+		const refused = readInOrder([...otherMajor(MAX_STATUS_REQUEST_ROWS), older], {
+			profileHash: older.profileHash,
+		});
+		await assert.rejects(refused.response, tooMany(/hide runs on other major versions/));
+		assert.strictEqual(refused.yielded(), MAX_STATUS_REQUEST_ROWS + 1);
+	});
+
+	test('the row budget spans every version of a request', async () => {
+		const half = MAX_STATUS_REQUEST_ROWS / 2;
+		const records = ['2.16.1', '2.15.0'].flatMap((version) => [
+			...otherMajor(half, version),
+			run(`${version}-older`, { submittedAt: 1, rocksdbJsVersion: version }),
+		]);
+		const profileHash = records[0].profileHash;
+		const one = readInOrder(records, { profileHash, versions: ['2.15.0'] });
+		assert.strictEqual((await one.response).releases[0].run?.runId, '2.15.0-older');
+		const both = readInOrder(records, { profileHash });
+		await assert.rejects(both.response, tooMany(/fewer versions/));
+		assert.strictEqual(both.yielded(), MAX_STATUS_REQUEST_ROWS + 1);
+	});
+
+	test('summarizes only runs on the requested major version', async () => {
+		let summarized = 0;
+		const counted = (record: RunRecord): RunRecord => {
+			const login = record.login;
+			return Object.defineProperty({ ...record }, 'login', {
+				enumerable: true,
+				get: () => {
+					summarized++;
+					return login;
+				},
 			});
-		await assert.rejects(
-			read({}),
-			(error) =>
-				error instanceof ApiError &&
-				error.statusCode === 422 &&
-				error.code === 'too-many-runs' &&
-				/profileHash/.test(error.message)
-		);
-		assert.strictEqual(yielded, MAX_STATUS_SCAN_ROWS + 1);
-		await assert.rejects(
-			read({ profileHash: records[0].profileHash }),
-			(error) => error instanceof ApiError && !/profileHash/.test(error.message)
-		);
+		};
+		const records = [...otherMajor(10), run('match', { submittedAt: 1 })].map(counted);
+		const { response } = readInOrder(records, { profileHash: records[0].profileHash });
+		assert.strictEqual((await response).releases[0].run?.runId, 'match');
+		assert.strictEqual(summarized, 1);
 	});
 
 	test('summarizes a run as the contract describes', async () => {

@@ -36,7 +36,7 @@ export interface Statistics {
 	variance: number;
 }
 
-export type ResultEntry =
+type ResultEntry =
 	| { id: string; workloadHash: string; status: 'ok'; latency: Statistics; throughput: Statistics }
 	| { id: string; workloadHash: string; status: 'skipped'; reason: string };
 

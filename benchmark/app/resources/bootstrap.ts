@@ -2,7 +2,7 @@
  * Runs once per worker thread and exports no resources. The bearer validator is registered only
  * once the user it authenticates as is confirmed to hold the permissionless role, and it re-reads that
  * user at least once a minute, so a submit token stops working within a minute of the user gaining
- * any other role. Not awaited: the role may come from a plugin that loads after this module.
+ * any other role or the role gaining any grant. Not awaited: the role may come from a plugin that loads after this module.
  */
 import { provisionSubmitter, submitterCheck } from '../lib/provision.ts';
 import { validateBearerToken } from '../server/auth.ts';

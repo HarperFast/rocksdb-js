@@ -144,7 +144,7 @@ export function assembleResults(
 				throughput: pickStatistics(id, result.throughput),
 			};
 		}
-		if (result?.state === 'skipped' && result.note && benchmark.skippable) {
+		if (result?.state === 'skipped' && result.note?.trim() && benchmark.skippable) {
 			return { id, workloadHash, status: 'skipped', reason: result.note };
 		}
 		const detail = result?.errors?.join('; ') || (result ? result.state : 'did not run');
@@ -304,7 +304,7 @@ export const resultDocumentSchema: Record<string, unknown> = {
 							id: { type: 'string', maxLength: 512 },
 							workloadHash: { type: 'string', pattern: '^[0-9a-f]{64}$' },
 							status: { const: 'skipped' },
-							reason: { type: 'string', maxLength: 256 },
+							reason: { type: 'string', minLength: 1, maxLength: 256, pattern: '\\S' },
 						},
 					},
 				],

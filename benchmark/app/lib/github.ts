@@ -51,7 +51,7 @@ const installationTokens = new Map<string, Promise<CachedInstallationToken>>();
 /** GitHub refused the cached installation token before it expired, as when it is revoked early. */
 class InstallationTokenRefused extends Error {}
 
-export interface GithubClientOptions {
+interface GithubClientOptions {
 	apiUrl: URL;
 	app: GithubAppCredentials;
 	fetch?: Fetch;
