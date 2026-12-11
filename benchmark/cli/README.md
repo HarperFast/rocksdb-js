@@ -1,13 +1,14 @@
 # @harperfast/rocksdb-js-bench
 
-Benchmarks published [`@harperfast/rocksdb-js`](https://www.npmjs.com/package/@harperfast/rocksdb-js)
-releases on your machine and submits the results to the rocksdb-js benchmark site, which tracks
-performance by release for each hardware profile.
+Benchmarks published
+[`@harperfast/rocksdb-js`](https://www.npmjs.com/package/@harperfast/rocksdb-js) releases on your
+machine and submits the results to the rocksdb-js benchmark site, which tracks performance by
+release for each hardware profile.
 
 It only benchmarks **published releases**: each run installs the release from npm into a private
 directory, verifies the rocksdb-js package and its prebuilt binary against the registry, and deletes
-the install once the release's benchmarks finish. To benchmark your own build of rocksdb-js, run `pnpm bench` in the
-repository instead.
+the install once the release's benchmarks finish. To benchmark your own build of rocksdb-js, run
+`pnpm bench` in the repository instead.
 
 ## Requirements
 
@@ -19,10 +20,10 @@ repository instead.
 
 ## Quick start
 
-The results site is delivered separately and this CLI has no default server URL yet. Before
-running `setup`, obtain the deployed HTTPS origin from the site operator and set it below
-(replace the example origin). `setup` saves that URL with the token for later commands.
-Without a deployed server, use `run --version <v>` without `--submit` to save results locally.
+The results site is delivered separately and this CLI has no default server URL yet. Before running
+`setup`, obtain the deployed HTTPS origin from the site operator and set it below (replace the
+example origin). `setup` saves that URL with the token for later commands. Without a deployed
+server, use `run --version <v>` without `--submit` to save results locally.
 
 ```sh
 export ROCKSDB_JS_BENCH_URL='https://bench.example.com' # replace with the deployed origin
@@ -53,8 +54,8 @@ pass `--force`. A stretch shorter than a minute between checks can go unnoticed.
 | `whoami`                | Shows the GitHub account and org membership of the saved token.                                                                                                                                                                                                                                       |
 
 Each release runs in its own process with a deadline (`--timeout`, minutes, default 120). Only one
-run at a time can use a cache directory (one per user by default), so don't run two as
-different users on one machine.
+run at a time can use a cache directory (one per user by default), so don't run two as different
+users on one machine.
 
 The benchmark process gets a minimal environment. `ROCKSDB_JS_*` tuning and test variables and
 `NODE_OPTIONS` are not passed to it, so a result always measures the release's defaults; the CLI
@@ -81,8 +82,8 @@ delete once no `rocksdb-js-bench` process is running.
 The rocksdb-js version and the integrity of the package and its prebuilt binary; the version and
 integrity of every dependency npm resolved for it (a release's dependencies float within their
 semver ranges, so two runs of one release can load different dependency code); the features that
-release has; the CLI version and mode; the runtime; a hardware profile (CPU, cores, memory, OS, libc,
-filesystem and whether the disk is internal, plus power state); and Tinybench's latency and
+release has; the CLI version and mode; the runtime; a hardware profile (CPU, cores, memory, OS,
+libc, filesystem and whether the disk is internal, plus power state); and Tinybench's latency and
 throughput statistics for every benchmark, or why it was skipped. The full shape is the JSON Schema
 in `dist/schema/result.v1.json`.
 
@@ -91,8 +92,9 @@ the same, so changing a benchmark starts a new series instead of comparing diffe
 
 ## Writing benchmarks
 
-Suites live in `suites/*.bench.ts` in the [rocksdb-js repository](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli).
-LMDB comparisons belong in `benchmark/local`, which `pnpm bench` runs and the CLI does not.
+Suites live in `suites/*.bench.ts` in the
+[rocksdb-js repository](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli). LMDB
+comparisons belong in `benchmark/local`, which `pnpm bench` runs and the CLI does not.
 
 ```ts
 import { benchmark, describe, generateTestData } from '../src/harness/index.ts';

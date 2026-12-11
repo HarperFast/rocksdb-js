@@ -1,6 +1,7 @@
 /benchmark/cli/dist
 bun.lock
-/benchmark/data
+/benchmark/data/*
+!/benchmark/data/README.md
 /build
 /coverage
 /deps/*

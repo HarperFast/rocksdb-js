@@ -48,58 +48,62 @@ Creates a new database instance.
 - `options: object` [optional]
   - `arenaBlockSize: number` The size in bytes of the blocks a column family's memtable allocates
     from. Every column family that has been written to holds at least one block, and with a
-    `writeBufferManagerSize` set, those blocks count against that shared budget even when the
-    column family is idle — so with many column families, large blocks can use up most of a small
-    budget and cause constant tiny flushes. Defaults to `0`, which picks a size automatically: with
-    a write buffer manager, `writeBufferManagerSize / 2048`, but at least 64 KiB and at most
+    `writeBufferManagerSize` set, those blocks count against that shared budget even when the column
+    family is idle — so with many column families, large blocks can use up most of a small budget
+    and cause constant tiny flushes. Defaults to `0`, which picks a size automatically: with a write
+    buffer manager, `writeBufferManagerSize / 2048`, but at least 64 KiB and at most
     `writeBufferSize / 8` or 1 MiB, whichever is smaller (a 64 MiB budget gives 64 KiB, 512 MiB
     gives 256 KiB, 2 GiB or more gives 1 MiB); without one, RocksDB's own default of
     `writeBufferSize / 8` capped at 1 MiB (1 MiB at the default `writeBufferSize`). The automatic
     size uses the manager's budget at the time the column family is opened. An explicit value is
-    used as given, except that RocksDB raises one below 4 KiB to 4 KiB. Like `writeBufferSize`,
-    this applies to every column family when a database is first opened in the process and to
-    column families created later; a column family that is already open keeps its size.
+    used as given, except that RocksDB raises one below 4 KiB to 4 KiB. Like `writeBufferSize`, this
+    applies to every column family when a database is first opened in the process and to column
+    families created later; a column family that is already open keeps its size.
   - `bloomFilterBitsPerKey: number` The size of the filter written into each SST file, in bits per
     key. A `get()` of a key that is not in a file checks that file's filter and skips its index and
     data blocks, so reads of absent keys, and of keys whose range overlaps several files (keys
     written in random order, or updates still in level 0), touch fewer blocks. Filters cover whole
     keys only, so range reads are unaffected. Defaults to `10` (about 1% false positives); otherwise
     a number from 1 to 100, fractions allowed, or `0` for no filters. Each open SST file holds its
-    filter in memory beside its index, outside the block cache (about 1.25 bytes per key at `10`;
-    a `secondaryPath` open holds every file open, so the whole database's filters). `0` also stops
-    an open from loading the filters files already have, so a reader can trade them for memory. An existing
-    database opens with the new setting, but its files gain or lose filters only as compaction
-    rewrites them (`compact({ bottommost: true })` rewrites them all). Like `writeBufferSize`, this
-    applies to every column family when a database is first opened in the process and to column
-    families created later; a column family that is already open keeps its setting.
+    filter in memory beside its index, outside the block cache (about 1.25 bytes per key at `10`; a
+    `secondaryPath` open holds every file open, so the whole database's filters). `0` also stops an
+    open from loading the filters files already have, so a reader can trade them for memory. An
+    existing database opens with the new setting, but its files gain or lose filters only as
+    compaction rewrites them (`compact({ bottommost: true })` rewrites them all). Like
+    `writeBufferSize`, this applies to every column family when a database is first opened in the
+    process and to column families created later; a column family that is already open keeps its
+    setting.
   - `compression: string | { algorithm: string, level?: number }` The block/blob compression
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
-    `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an
-    `algorithm` and an optional `level` (forwarded to RocksDB's `compression_opts.level`; the
-    meaning is algorithm-specific). Applies to both SST data blocks and blob files (large values).
-    Defaults to `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy
-    when linked, else no compression). See [Compression](#compression). Throws if the algorithm is
-    not compiled into the native build — check [`supportedCompression`](#supportedcompression) for
-    the available list.
+    `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an `algorithm` and an
+    optional `level` (forwarded to RocksDB's `compression_opts.level`; the meaning is
+    algorithm-specific). Applies to both SST data blocks and blob files (large values). Defaults to
+    `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy when linked,
+    else no compression). See [Compression](#compression). Throws if the algorithm is not compiled
+    into the native build — check [`supportedCompression`](#supportedcompression) for the available
+    list.
   - `compressionForAllColumnFamilies: boolean` When `true`, applies `compression` to every column
-    family opened for the database rather than only the column family specified by `name`. Requires an explicit
-    `compression`. Defaults to `false`. See [Compression](#compression).
+    family opened for the database rather than only the column family specified by `name`. Requires
+    an explicit `compression`. Defaults to `false`. See [Compression](#compression).
   - `createColumnFamilies: string[]` Further column families to create, if missing, together with
-    `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column family, on each create, so
-    creating many families one open at a time costs time that grows with the square of their count;
-    on an optimistic database (the default), families created together cost one OPTIONS write (on top of the one opening a
-    database makes). Each is created with this open's column
-    family options. Only a handle's first successful open uses the list, so reopening it does not
-    recreate a family dropped since, and views from [`db.use()`](#dbusename-options-rocksdatabase)
-    do not inherit it. A family whose dropped generation is still being reclaimed is left to its
-    own open, and a `pessimistic` database creates the families one at a time, each with its own OPTIONS write. An open that throws
-    may already have created some of them; they remain. If the failure left RocksDB's OPTIONS file, which records their
-    options, unsaved, the next writable open or close of the still-open database saves it first and throws if it cannot
-    (a read-only open of the same path, which does not share that database, reads the file as it is; a close
-    that throws leaves the database quarantined, as a failed flush does in [`db.close()`](#dbclose)); a failed first
-    open tries before closing the database, and its error says when their options are lost (they then reopen with the
-    open's base options). On a database that is already open, one RocksDB created without returning a usable handle opens
-    only after every handle to the database has closed, and the error names it when it can list the database's families.
+    `name`, even when `name` already exists. RocksDB rewrites its OPTIONS file, listing every column
+    family, on each create, so creating many families one open at a time costs time that grows with
+    the square of their count; on an optimistic database (the default), families created together
+    cost one OPTIONS write (on top of the one opening a database makes). Each is created with this
+    open's column family options. Only a handle's first successful open uses the list, so reopening
+    it does not recreate a family dropped since, and views from
+    [`db.use()`](#dbusename-options-rocksdatabase) do not inherit it. A family whose dropped
+    generation is still being reclaimed is left to its own open, and a `pessimistic` database
+    creates the families one at a time, each with its own OPTIONS write. An open that throws may
+    already have created some of them; they remain. If the failure left RocksDB's OPTIONS file,
+    which records their options, unsaved, the next writable open or close of the still-open database
+    saves it first and throws if it cannot (a read-only open of the same path, which does not share
+    that database, reads the file as it is; a close that throws leaves the database quarantined, as
+    a failed flush does in [`db.close()`](#dbclose)); a failed first open tries before closing the
+    database, and its error says when their options are lost (they then reopen with the open's base
+    options). On a database that is already open, one RocksDB created without returning a usable
+    handle opens only after every handle to the database has closed, and the error names it when it
+    can list the database's families.
   - `dbWriteBufferSize: number` The total memtable memory budget in bytes shared across all of the
     database's column families. When the combined size of all memtables reaches this value, RocksDB
     flushes the largest one. `0` (the default) disables this global trigger, so per-column-family
@@ -111,17 +115,17 @@ Creates a new database instance.
   - `enableStats: boolean` When `true` and the database is open, RocksDB will captures stats that
     are retrieved by calling `db.getStats()`. Enabling statistics imposes 5-10% in overhead.
     Defaults to `false`.
-  - `infoLogLevel: number` The verbosity of RocksDB's informational logging (`LOG` /
-    `LOG.old.*`): `0` (debug), `1` (info), `2` (warn), `3` (error), `4` (fatal), or `5`
-    (header-only). Omit to leave RocksDB's own default (`INFO_LEVEL` in a release build of the
-    linked RocksDB library). See [`db.logOptions`](#dblogoptions-maxlogfilesize-number-infologlevel-number).
+  - `infoLogLevel: number` The verbosity of RocksDB's informational logging (`LOG` / `LOG.old.*`):
+    `0` (debug), `1` (info), `2` (warn), `3` (error), `4` (fatal), or `5` (header-only). Omit to
+    leave RocksDB's own default (`INFO_LEVEL` in a release build of the linked RocksDB library). See
+    [`db.logOptions`](#dblogoptions-maxlogfilesize-number-infologlevel-number).
   - `maxLogFileSize: number` The per-file size cap, in bytes, for informational log files (`LOG` /
     `LOG.old.*`). RocksDB retains up to 5 of these files, so the total informational-log footprint
     is bounded at roughly `5 * maxLogFileSize`. Defaults to 16 MB (an 80 MB bound), which stops
     purely informational logging from growing without bound. A value of `0` is RocksDB's special
-    "single unbounded log file" mode — it **disables size-based rotation entirely**, so the log
-    can grow without limit; only set `0` if you deliberately want that (it forgoes the bounded
-    footprint this option otherwise provides). See
+    "single unbounded log file" mode — it **disables size-based rotation entirely**, so the log can
+    grow without limit; only set `0` if you deliberately want that (it forgoes the bounded footprint
+    this option otherwise provides). See
     [`db.logOptions`](#dblogoptions-maxlogfilesize-number-infologlevel-number).
   - `maxOpenFiles: number` The maximum number of table files RocksDB keeps open. `0` (the default)
     derives a budget from the effective per-process open-file limit (an eighth of the limit —
@@ -144,13 +148,13 @@ Creates a new database instance.
     too, because its history is still charged to that manager. It also applies to any attached
     manager, not only a stalling one — `writeBufferManagerAllowStall` can be changed at runtime
     while this value is fixed when a column family is created, and history the budget cannot reclaim
-    is a problem either way. `1` is the smallest target a transactional database can be given: RocksDB's transaction wrappers rewrite a `0` target to
-    the derived value, so `0` requests the _largest_ history rather than none, and an explicitly
-    requested `0` is normalized to `1` for the same reason. A positive target still retains the most
-    recent flushed memtable per column family until that family's next write. An explicit positive
-    value is honored as-is; sizing it against the budget and the column-family count is then yours,
-    and a configuration whose known families already reach the budget is reported on the
-    [`'log.warn'`](#event-api) channel.
+    is a problem either way. `1` is the smallest target a transactional database can be given:
+    RocksDB's transaction wrappers rewrite a `0` target to the derived value, so `0` requests the
+    _largest_ history rather than none, and an explicitly requested `0` is normalized to `1` for the
+    same reason. A positive target still retains the most recent flushed memtable per column family
+    until that family's next write. An explicit positive value is honored as-is; sizing it against
+    the budget and the column-family count is then yours, and a configuration whose known families
+    already reach the budget is reported on the [`'log.warn'`](#event-api) channel.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.
@@ -166,15 +170,15 @@ Creates a new database instance.
     [`syncWalSync()`](#dbsyncwalsync-void) are the exception: they have nothing to do when there are
     no writes, so they succeed as no-ops rather than throwing.
 
-    A read-only open is a **point-in-time snapshot**: it never sees later writes. It is safe
-    against a quiescent database, but **unsafe against a live writer**: the open holds no reference
-    on the files it is about to read, so a concurrent compaction, blob GC, or flush in the writing
-    process can delete one mid-open and the open throws with code `ERR_CONCURRENT_COMPACTION` — the
-    database is not corrupt; the reader lost a race, and retrying can succeed. Even a successful
-    open can fail _later reads_ the same way, because files the snapshot references are opened
-    lazily while the writer keeps deleting obsolete ones. To follow a database another process is
-    actively writing, open a secondary instead (`secondaryPath` below) — that is the supported mode
-    for a live follower.
+    A read-only open is a **point-in-time snapshot**: it never sees later writes. It is safe against
+    a quiescent database, but **unsafe against a live writer**: the open holds no reference on the
+    files it is about to read, so a concurrent compaction, blob GC, or flush in the writing process
+    can delete one mid-open and the open throws with code `ERR_CONCURRENT_COMPACTION` — the database
+    is not corrupt; the reader lost a race, and retrying can succeed. Even a successful open can
+    fail _later reads_ the same way, because files the snapshot references are opened lazily while
+    the writer keeps deleting obsolete ones. To follow a database another process is actively
+    writing, open a secondary instead (`secondaryPath` below) — that is the supported mode for a
+    live follower.
 
   - `secondaryPath: string` Opens the database as a **secondary instance**: a read-only follower of
     a live primary that tolerates the primary deleting files and sees new writes on each
@@ -189,30 +193,29 @@ Creates a new database instance.
     filesystems without advisory locking (`flock` unsupported — e.g. the FUSE/9p mounts behind
     Docker Desktop bind mounts) the lock degrades to a no-op, and on network filesystems with
     node-local `flock` (NFS `local_lock`, CIFS, 9p) it does not exclude across hosts, so workspace
-    exclusivity is the caller's job there. Implies
-    `readOnly: true` (an explicit `readOnly: false` throws), so all read-only behavior above
-    applies. Forces `maxOpenFiles: -1`: every table and blob file is opened and held for the life
-    of each version, which is what makes the primary's deletions safe — budget file descriptors
-    accordingly on large databases (an explicit `maxOpenFiles` other than `-1` is rejected). Column
-    families created by the primary after the secondary opens are invisible until the secondary
-    reopens. Note: RocksDB upstream documents secondary instances as unsupported in combination
-    with integrated BlobDB (which this library enables for values ≥ 2KB); the pinned RocksDB build
-    handles blob files in secondary mode — covered by native regression tests — but upstream does
-    not guarantee the combination.
+    exclusivity is the caller's job there. Implies `readOnly: true` (an explicit `readOnly: false`
+    throws), so all read-only behavior above applies. Forces `maxOpenFiles: -1`: every table and
+    blob file is opened and held for the life of each version, which is what makes the primary's
+    deletions safe — budget file descriptors accordingly on large databases (an explicit
+    `maxOpenFiles` other than `-1` is rejected). Column families created by the primary after the
+    secondary opens are invisible until the secondary reopens. Note: RocksDB upstream documents
+    secondary instances as unsupported in combination with integrated BlobDB (which this library
+    enables for values ≥ 2KB); the pinned RocksDB build handles blob files in secondary mode —
+    covered by native regression tests — but upstream does not guarantee the combination.
   - `statsLevel: StatsLevel` Controls which type of statistics to skip and reduce statistic
     overhead. Defaults to `StatsLevel.ExceptDetailedTimers`.
   - `store: Store` A custom store that handles all interaction between the `RocksDatabase` or
     `Transaction` instances and the native database interface. A store is bound to a single
-    `RocksDatabase` instance and cannot be shared between them. See [Custom Store](#custom-store) for
-    more information.
+    `RocksDatabase` instance and cannot be shared between them. See [Custom Store](#custom-store)
+    for more information.
   - `transactionLogMaxAgeThreshold: number` The threshold for the transaction log file's last
     modified time to be older than the retention period before it is rotated to the next sequence
     number. Value must be between `0.0` and `1.0`. A threshold of `0.0` means ignore age check.
     Defaults to `0.75`.
   - `transactionLogMaxSize: number` The target maximum size of a transaction log file. Transactions
     are never split across files: if the complete transaction does not fit, the log rotates before
-    writing it. A transaction written to an empty file may exceed the target. Defaults to 16 MB.
-    `0` is rejected: it formerly meant unlimited segment size, which a reader's fixed-size mapping
+    writing it. A transaction written to an empty file may exceed the target. Defaults to 16 MB. `0`
+    is rejected: it formerly meant unlimited segment size, which a reader's fixed-size mapping
     cannot cover. A store configured with `0` must omit the option or set a size before opening;
     once it rotates by size, rotated segments older than `transactionLogRetention` are purged, so
     raise the retention to keep more history.
@@ -223,14 +226,14 @@ Creates a new database instance.
   - `timestampFloorLog: string` The name of the transaction log whose batch keys this process
     originates. At open, the process-wide monotonic clock is raised above every batch key still
     durable in that log, so a backward wall-clock step between runs cannot reissue a transaction
-    timestamp that is already a key in it. See
-    [Timestamp floor at open](#timestamp-floor-at-open). Unset by default, which leaves the clock
-    alone. Its first use in a process must be on a writable primary open; read-only and secondary
-    handles can reuse an already-established seed for the same log but cannot establish one.
-    If that first seed warned because the log was absent, the log may be created fresh, but a
-    nonempty directory that reappears before first use is refused until every handle closes and the
-    path reopens with this option. The name must be a single path component that does not start with
-    `.`: startup discovery skips such directories, so the log could never be scanned again.
+    timestamp that is already a key in it. See [Timestamp floor at open](#timestamp-floor-at-open).
+    Unset by default, which leaves the clock alone. Its first use in a process must be on a writable
+    primary open; read-only and secondary handles can reuse an already-established seed for the same
+    log but cannot establish one. If that first seed warned because the log was absent, the log may
+    be created fresh, but a nonempty directory that reappears before first use is refused until
+    every handle closes and the path reopens with this option. The name must be a single path
+    component that does not start with `.`: startup discovery skips such directories, so the log
+    could never be scanned again.
   - `verificationTable: boolean` When `true`, this handle participates in the process-global
     [Verification Table](#verification-table): writes through it invalidate the verification slot
     for each written key, and reads through it may seed slots. Enable this only for column families
@@ -247,26 +250,27 @@ Creates a new database instance.
 
 Closes a database. This function can be called multiple times and will only close an opened
 database. A database instance can be reopened once it is closed. Closing the last handle flushes the
-memtables and waits for that flush, then cancels background compaction instead of waiting for it:
-a running compaction is abandoned and redone later, so close does not wait for the compaction
-backlog (the flush itself still waits out a write stall). A flush failure leaves the native database quarantined so `shutdown()`
-can retry without losing unflushed data; an explicit `destroy()` can instead delete it. So does a failure to save an OPTIONS
-file that a failed [`createColumnFamilies`](#new-rocksdatabasepath-options) create left unsaved. A failure
-from RocksDB's own final close is reported after native teardown completes; the optional
-`compactOnClose` pass still runs to completion before background work is cancelled, but it is
-best-effort and its errors do not fail the close, since a skipped compaction loses no data. All
-native close errors emit `database:closeFailed`. The quarantine applies to both writable and
-read-only opens because both modes share the physical path lifecycle. Calling `close()` or
-`destroy()` from JavaScript that runs inside one of the same database's own synchronous calls (an
-options getter, for example) throws instead.
+memtables and waits for that flush, then cancels background compaction instead of waiting for it: a
+running compaction is abandoned and redone later, so close does not wait for the compaction backlog
+(the flush itself still waits out a write stall). A flush failure leaves the native database
+quarantined so `shutdown()` can retry without losing unflushed data; an explicit `destroy()` can
+instead delete it. So does a failure to save an OPTIONS file that a failed
+[`createColumnFamilies`](#new-rocksdatabasepath-options) create left unsaved. A failure from
+RocksDB's own final close is reported after native teardown completes; the optional `compactOnClose`
+pass still runs to completion before background work is cancelled, but it is best-effort and its
+errors do not fail the close, since a skipped compaction loses no data. All native close errors emit
+`database:closeFailed`. The quarantine applies to both writable and read-only opens because both
+modes share the physical path lifecycle. Calling `close()` or `destroy()` from JavaScript that runs
+inside one of the same database's own synchronous calls (an options getter, for example) throws
+instead.
 
 A transaction commit dispatched before its handle closes still commits while another handle keeps
 the database open. One with transaction-log entries that has not yet started its log write is
-refused instead, because a conflict after that write could not be retried through the closed
-handle. When the last handle closes and native database close begins, the default commit mode
-refuses a commit whose log stage has not started. An outstanding operation such as a backup can
-keep the native database open after the last handle closes; a commit without log entries can still
-commit during that interval. The legacy mode (`ROCKSDB_JS_COMMIT_THREAD=0`) itself keeps the native
+refused instead, because a conflict after that write could not be retried through the closed handle.
+When the last handle closes and native database close begins, the default commit mode refuses a
+commit whose log stage has not started. An outstanding operation such as a backup can keep the
+native database open after the last handle closes; a commit without log entries can still commit
+during that interval. The legacy mode (`ROCKSDB_JS_COMMIT_THREAD=0`) itself keeps the native
 database open for the commit, so a commit without log entries completes after `close()` returns.
 
 ```typescript
@@ -300,8 +304,8 @@ console.log(db.compression); // { algorithm: 'zstd', level: 3 }
 
 ### `db.setCompression(compression)`
 
-Dynamically changes the compression algorithm (and optional level) for this database's column
-family on an already-open database — no close, no reopen. See [Compression](#compression) for full
+Dynamically changes the compression algorithm (and optional level) for this database's column family
+on an already-open database — no close, no reopen. See [Compression](#compression) for full
 semantics and caveats.
 
 ```typescript
@@ -325,30 +329,30 @@ its other settings are applied and the manager is left not stalling.
     integers from `1` through `64`. A thread starts only when a commit finds every started thread
     busy, so a database that is never committed to concurrently owns one. Async commits never use
     the libuv threadpool, so slow commits cannot delay `fs`, `dns`, `crypto` or async `get()` calls.
-    With more than one thread, RocksDB validates and applies concurrent commits on several cores
-    and can combine them into one write: with four worker threads committing 64-key transactions to
-    one database, this committed about twice as many transactions per second as one thread.
-    Concurrent commits finish, and their promises resolve, in any order, as concurrent
-    `commitSync()` calls always have, and their transaction-log entries are appended in the order
-    the commits reach the log; a log reader never sees an entry before its transaction's data is
-    committed. Log position is not the order in which writes to the same key were applied: a
-    commit that conflicts and is retried keeps its original log position but lands after commits
-    logged behind it. Its transaction timestamp does not advance across a retry either, so
-    replaying entries for one key in timestamp order does not recover true apply order — a
-    consumer that needs one must have the producer embed its own last-writer-wins marker.
-    Concurrent commit threads make this more frequent; a single commit thread and `commitSync()`
-    callers could already produce it. With `1`, a database's async commits run one at a time in
-    the order `commit()` was called. Databases already open keep their limit.
+    With more than one thread, RocksDB validates and applies concurrent commits on several cores and
+    can combine them into one write: with four worker threads committing 64-key transactions to one
+    database, this committed about twice as many transactions per second as one thread. Concurrent
+    commits finish, and their promises resolve, in any order, as concurrent `commitSync()` calls
+    always have, and their transaction-log entries are appended in the order the commits reach the
+    log; a log reader never sees an entry before its transaction's data is committed. Log position
+    is not the order in which writes to the same key were applied: a commit that conflicts and is
+    retried keeps its original log position but lands after commits logged behind it. Its
+    transaction timestamp does not advance across a retry either, so replaying entries for one key
+    in timestamp order does not recover true apply order — a consumer that needs one must have the
+    producer embed its own last-writer-wins marker. Concurrent commit threads make this more
+    frequent; a single commit thread and `commitSync()` callers could already produce it. With `1`,
+    a database's async commits run one at a time in the order `commit()` was called. Databases
+    already open keep their limit.
   - `compactOnClose: boolean` When `true`, compacts the database on close. Defaults to `false`.
-  - `shutdownOnExit: boolean` When `true`, the main thread runs [`shutdown()`](#shutdown-void)
-    from a `process.on('exit')` listener, so `process.exit()` still flushes and closes every
-    database. Defaults to `true`. Set to `false` to leave memtables unflushed at a Node
-    `process.exit()`, e.g. to exercise crash recovery.
-  - `transactionLogAbortMarkers: boolean` When `true`, a transaction that wrote its
-    transaction-log batch and then ends without committing (an `abort()`, a commit error it gives
-    up on, or a worker torn down with it pending) gets that batch marked aborted in place, and every
-    reader skips it; see [Abort markers](#abort-markers). Defaults to `false`, which behaves as
-    before. Read when a transaction starts and when it is reset for a retry.
+  - `shutdownOnExit: boolean` When `true`, the main thread runs [`shutdown()`](#shutdown-void) from
+    a `process.on('exit')` listener, so `process.exit()` still flushes and closes every database.
+    Defaults to `true`. Set to `false` to leave memtables unflushed at a Node `process.exit()`, e.g.
+    to exercise crash recovery.
+  - `transactionLogAbortMarkers: boolean` When `true`, a transaction that wrote its transaction-log
+    batch and then ends without committing (an `abort()`, a commit error it gives up on, or a worker
+    torn down with it pending) gets that batch marked aborted in place, and every reader skips it;
+    see [Abort markers](#abort-markers). Defaults to `false`, which behaves as before. Read when a
+    transaction starts and when it is reset for a retry.
   - `transactionLogWriteIntents: boolean` When `true` with `transactionLogAbortMarkers` on, a
     conflicting attempt is refused before it writes its batch when an older transaction holds a
     write intent on one of its keys; see [Abort markers](#abort-markers). This shortens the worst
@@ -359,21 +363,21 @@ its other settings are applied and the manager is left not stalling.
     validate commits for conflicts. Defaults to `'parallel'` (RocksDB's default). Databases already
     open keep their policy. Pessimistic, read-only and secondary opens are unaffected.
     - `'parallel'` locks the commit's keys in a per-database pool of `occLockBuckets` mutexes,
-      checks for conflicts, and holds the locks through the write. Commits on different threads
-      that touch different buckets can then be batched into one RocksDB write. Non-transactional
-      writes (`db.putSync()` and friends) take no bucket, so one that lands between a commit's
-      conflict check and its write is overwritten by that commit without an `ERR_BUSY`.
+      checks for conflicts, and holds the locks through the write. Commits on different threads that
+      touch different buckets can then be batched into one RocksDB write. Non-transactional writes
+      (`db.putSync()` and friends) take no bucket, so one that lands between a commit's conflict
+      check and its write is overwritten by that commit without an `ERR_BUSY`.
     - `'serial'` checks for conflicts inside RocksDB's write group instead, and allocates no bucket
       pool, which saves its memory. Because the check and the write happen in one step, a
       non-transactional write cannot land between them and be silently overwritten, and a column
       family cannot be dropped between them. The cost: RocksDB never batches a serial-validated
       commit with another writer, including the database's other commit threads, so it gives back
-      what `commitThreads` gains. With four worker threads
-      committing 64-key transactions to one database it committed about 4,500 transactions per
-      second against about 9,900 for `'parallel'`, the same as a single commit thread; it came out
-      ahead (about 7%) only at 1,000 keys per transaction with the default bucket count, where
-      raising `occLockBuckets` gains more. Concurrent `commitSync()` calls lose throughput the same
-      way. It suits a database committed to one transaction at a time (`commitThreads: 1`).
+      what `commitThreads` gains. With four worker threads committing 64-key transactions to one
+      database it committed about 4,500 transactions per second against about 9,900 for
+      `'parallel'`, the same as a single commit thread; it came out ahead (about 7%) only at 1,000
+      keys per transaction with the default bucket count, where raising `occLockBuckets` gains more.
+      Concurrent `commitSync()` calls lose throughput the same way. It suits a database committed to
+      one transaction at a time (`commitThreads: 1`).
   - `occLockBuckets: number` The number of commit lock buckets each writable optimistic database
     allocates when it is opened with `occValidation: 'parallel'`. Defaults to `65536` (2^16), not
     RocksDB's 2^20. Accepts integers from `16` through `16777216` (2^24). Applies to databases
@@ -382,10 +386,10 @@ its other settings are applied and the manager is left not stalling.
     per database on Linux, against about 40 MiB at RocksDB's default. Multiple keys can share a
     bucket, so this is **not a transaction write limit**. A small pool costs throughput only when
     commits to the same database overlap (its `commitThreads`, `commitSync()` callers, or libuv
-    commits under `ROCKSDB_JS_COMMIT_THREAD=0`) and their keys share a bucket: colliding commits
-    run one at a time and cannot share a RocksDB write. Collisions grow with transaction size. With
-    four worker threads and the default four commit threads, 65536 buckets matched 2^20 and 2^22 at
-    64 keys per transaction (and 4096 gave about a third fewer commits per second), but at 1,000 keys
+    commits under `ROCKSDB_JS_COMMIT_THREAD=0`) and their keys share a bucket: colliding commits run
+    one at a time and cannot share a RocksDB write. Collisions grow with transaction size. With four
+    worker threads and the default four commit threads, 65536 buckets matched 2^20 and 2^22 at 64
+    keys per transaction (and 4096 gave about a third fewer commits per second), but at 1,000 keys
     65536 committed 336 transactions per second against 466 at 2^20 and 685 at 2^22, so databases
     with large transactions should raise the count.
   - `lifecycleWaitSeconds: number` How long a synchronous open, destroy, or shutdown waits for a
@@ -405,20 +409,19 @@ its other settings are applied and the manager is left not stalling.
     default to favor write throughput over hard memory bounding. Defaults to `false`. A stall here
     is invisible to RocksDB's own stall counters and to
     [`db.isWriteStalled()`](#dbiswritestalled-boolean) — see
-    [`getWriteBufferManagerStats()`](#getwritebuffermanagerstats-writebuffermanagerstats),
-    which also describes the watchdog that logs a sustained stall.
-  - `writeBufferManagerFlushPolicy: 'oldest' | 'largest' | 'largestAcrossDBs'` What the write
-    buffer manager flushes when it is over budget. `'oldest'` flushes the oldest memtable of the
-    database that is being written; `'largest'` its largest memtable (databases here are opened with
-    atomic flush, so this currently behaves like `'oldest'`); `'largestAcrossDBs'` has a background
-    thread flush whichever database holds the most memtable memory, whether or not it is being
-    written. When not set, the policy is `'largestAcrossDBs'` while
-    `writeBufferManagerAllowStall` is `true` and `'oldest'` otherwise, and it follows later changes
-    to `writeBufferManagerAllowStall`. With stalls allowed, `'oldest'` can stop writes permanently:
-    a write to one database waits for memory held by other databases that nothing is writing to,
-    so nothing flushes them. Without stalls, `'largestAcrossDBs'` has measured slower. Can be
-    changed while databases are open. Once set, the value stays in effect for the life of the
-    process; it is reported as `flushPolicy` by
+    [`getWriteBufferManagerStats()`](#getwritebuffermanagerstats-writebuffermanagerstats), which
+    also describes the watchdog that logs a sustained stall.
+  - `writeBufferManagerFlushPolicy: 'oldest' | 'largest' | 'largestAcrossDBs'` What the write buffer
+    manager flushes when it is over budget. `'oldest'` flushes the oldest memtable of the database
+    that is being written; `'largest'` its largest memtable (databases here are opened with atomic
+    flush, so this currently behaves like `'oldest'`); `'largestAcrossDBs'` has a background thread
+    flush whichever database holds the most memtable memory, whether or not it is being written.
+    When not set, the policy is `'largestAcrossDBs'` while `writeBufferManagerAllowStall` is `true`
+    and `'oldest'` otherwise, and it follows later changes to `writeBufferManagerAllowStall`. With
+    stalls allowed, `'oldest'` can stop writes permanently: a write to one database waits for memory
+    held by other databases that nothing is writing to, so nothing flushes them. Without stalls,
+    `'largestAcrossDBs'` has measured slower. Can be changed while databases are open. Once set, the
+    value stays in effect for the life of the process; it is reported as `flushPolicy` by
     [`getWriteBufferManagerStats()`](#getwritebuffermanagerstats-writebuffermanagerstats).
   - `writeBufferManagerCostToCache: boolean` When `true`, memtable memory is "charged" against the
     shared block cache so the block cache and write buffers draw from a single pool. During write
@@ -465,20 +468,20 @@ where the call was made.
 - `flushPolicy: 'oldest' | 'largest' | 'largestAcrossDBs'` The flush policy in effect (see
   `writeBufferManagerFlushPolicy`); before a manager exists, the policy one would be created with.
 - `stallActive: boolean` Whether the manager is currently stalling writes.
-- `stallActiveMs: number` How long the current stall has been active; `0` when not stalled.
-  Sampled once a second by the watchdog, so `0` for a stall's first second and whenever
-  `watchdogRunning` is `false`.
+- `stallActiveMs: number` How long the current stall has been active; `0` when not stalled. Sampled
+  once a second by the watchdog, so `0` for a stall's first second and whenever `watchdogRunning` is
+  `false`.
 - `watchdogRunning: boolean` Whether the stall watchdog thread is running.
 - `columnFamilies: number` Live column families across every database attached to this manager. A
   dropped column family keeps charging the manager until its last handle closes, so it is counted
   until then.
 - `inventoryAvailable: boolean` `false` when the inventory could not be collected because the
-  database registry or a column-family inventory was locked. The two inventory fields are then
-  empty and everything else is still live; the call never blocks on database work that may itself
-  be stalled.
-- `maxWriteBufferSizeToMaintain: Record<string, number>` Effective per-column-family retained-history
-  target (as a decimal string) to how many of those column families carry it. Effective, not
-  requested: RocksDB rewrites a requested `0` for a transaction database.
+  database registry or a column-family inventory was locked. The two inventory fields are then empty
+  and everything else is still live; the call never blocks on database work that may itself be
+  stalled.
+- `maxWriteBufferSizeToMaintain: Record<string, number>` Effective per-column-family
+  retained-history target (as a decimal string) to how many of those column families carry it.
+  Effective, not requested: RocksDB rewrites a requested `0` for a transaction database.
 
 `bufferSize`, `memoryUsage`, `mutableMemoryUsage`, `stallActive` and `stallActiveMs` are also in
 [`db.getStats()`](#dbgetstatsall-boolean-rocksdbstats) and `db.getStat()` under the same
@@ -488,16 +491,15 @@ walks the database registry or isn't scrape-shaped.
 
 `stallActive` is the signal that distinguishes a stalled process from an idle one.
 [`db.isWriteStalled()`](#dbiswritestalled-boolean), the [`'writeStall'` event](#event-writestall)
-and `rocksdb.stall.micros` all track RocksDB's `WriteController`, which a `WriteBufferManager`
-stall never goes through.
+and `rocksdb.stall.micros` all track RocksDB's `WriteController`, which a `WriteBufferManager` stall
+never goes through.
 
 #### The stall watchdog
 
 While a manager exists with `writeBufferManagerAllowStall`, one low-frequency thread samples the
-manager once a second. When a stall has been continuously active past
-`ROCKSDB_JS_WBM_STALL_WARN_MS` (default `5000`; `0` disables the watchdog) it writes **one** line
-to `stderr` and emits it as a process-wide `'log.warn'` event — once per stall episode, not per
-blocked writer and not per sample:
+manager once a second. When a stall has been continuously active past `ROCKSDB_JS_WBM_STALL_WARN_MS`
+(default `5000`; `0` disables the watchdog) it writes **one** line to `stderr` and emits it as a
+process-wide `'log.warn'` event — once per stall episode, not per blocked writer and not per sample:
 
 ```
 [rocksdb-js] WriteBufferManager write stall active for 5.0s - no write can complete until memtable
@@ -505,8 +507,8 @@ memory drops below the budget. budget=661.2MB usage=662.2MB (100.2%) mutable=12.
 allowStall=true costToCache=true columnFamilies=28 maxWriteBufferSizeToMaintain={268435456:28}
 ```
 
-It needs its own thread because every other candidate is blocked by the very condition it reports:
-a writer is parked inside RocksDB, RocksDB's stall callbacks are `WriteController`-only, and a JS
+It needs its own thread because every other candidate is blocked by the very condition it reports: a
+writer is parked inside RocksDB, RocksDB's stall callbacks are `WriteController`-only, and a JS
 timer cannot fire on a thread parked in a synchronous write. The line goes to `stderr` as well as
 the event so it is not lost when nothing has registered a `'log.warn'` listener; route one and
 ignore `stderr` if you would rather have it in your own log.
@@ -531,9 +533,9 @@ console.log(db.isOpen()); // true or false
 ### `db.logOptions: { maxLogFileSize: number, infoLogLevel: number }`
 
 Returns the informational-log settings currently in effect for this database, read live from
-RocksDB. These are database-wide settings (not per-column-family). `maxLogFileSize` is the
-per-file size cap for informational log files (`LOG` / `LOG.old.*`); `infoLogLevel` is the logging
-verbosity. The database must be open.
+RocksDB. These are database-wide settings (not per-column-family). `maxLogFileSize` is the per-file
+size cap for informational log files (`LOG` / `LOG.old.*`); `infoLogLevel` is the logging verbosity.
+The database must be open.
 
 ```typescript
 const db = RocksDatabase.open('path/to/db', { maxLogFileSize: 4 * 1024 * 1024 });
@@ -554,8 +556,8 @@ console.log(db.name); // 'users'
 
 ### `db.open(): RocksDatabase`
 
-Opens the database at the given path. This must be called before performing any data operations.
-A writable open of a database another process holds open throws with code `ERR_DATABASE_LOCKED`.
+Opens the database at the given path. This must be called before performing any data operations. A
+writable open of a database another process holds open throws with code `ERR_DATABASE_LOCKED`.
 
 ```typescript
 import { RocksDatabase } from '@harperfast/rocksdb-js';
@@ -573,8 +575,8 @@ const db = RocksDatabase.open('path/to/db');
 ### `db.secondaryPath: string | undefined`
 
 The secondary instance's workspace directory when the database was opened as a
-[secondary](#new-rocksdatabasepath-options) (a read-only follower of a live primary), or
-`undefined` for a regular or plain read-only open.
+[secondary](#new-rocksdatabasepath-options) (a read-only follower of a live primary), or `undefined`
+for a regular or plain read-only open.
 
 ```typescript
 const follower = RocksDatabase.open('/path/to/database', {
@@ -610,16 +612,16 @@ backup, or checkpoint still spans all of them.
 view is still referenced **and open**, and calling with this database's own column-family name
 returns `this`. A view that has been closed (or garbage-collected — the cache does not pin it) is
 transparently recreated on the next `use()`. Views are independent handles: closing this database
-does not close them (and vice versa); the underlying database stays open until every handle is closed
-or collected.
+does not close them (and vice versa); the underlying database stays open until every handle is
+closed or collected.
 
 The view's store is derived by `Store#createColumnFamilyStore(name, options)`, which builds an
 independent store of the same class with **its own codec state** — views never share a mutable
-encoder/decoder. Consequently a database configured with a _pre-constructed_ encoder/decoder instance
-cannot derive views (its `name`/`structures` would be shared and corrupt both column families); use an
-encoder factory (`{ Encoder }`) or a named `encoding` instead. A custom `Store` whose constructor
-can't be recreated from `(path, options)` (e.g. it takes injected dependencies) should override
-`createColumnFamilyStore` to build its views.
+encoder/decoder. Consequently a database configured with a _pre-constructed_ encoder/decoder
+instance cannot derive views (its `name`/`structures` would be shared and corrupt both column
+families); use an encoder factory (`{ Encoder }`) or a named `encoding` instead. A custom `Store`
+whose constructor can't be recreated from `(path, options)` (e.g. it takes injected dependencies)
+should override `createColumnFamilyStore` to build its views.
 
 ```typescript
 const db = RocksDatabase.open('path/to/db');
@@ -640,40 +642,41 @@ db.close();
 ### `db.catchUpWithPrimary(): Promise<void>`
 
 Advances a [secondary instance](#new-rocksdatabasepath-options) to the primary's current state by
-tailing and replaying the primary's MANIFEST and WAL. A secondary does not see the primary's
-writes — flushed or not — until it catches up. Reads through the handle remain safe while the
-catch-up runs; catch-ups on the same database are serialized internally.
+tailing and replaying the primary's MANIFEST and WAL. A secondary does not see the primary's writes
+— flushed or not — until it catches up. Reads through the handle remain safe while the catch-up
+runs; catch-ups on the same database are serialized internally.
 
-Throws with code `ERR_NOT_SECONDARY` on a database that was not opened with `secondaryPath`.
-Column families the primary created after the secondary opened stay invisible until the secondary
-reopens; ones the primary dropped remain readable until then. Catch-up advances the **database**
-view only: transaction-log reads through a secondary serve the stores discovered at open, and a
-store the primary creates afterward becomes visible only on reopen. Whether entries appended to an
-already-open store are visible depends on where the writer is: a cross-process primary's appends
-are not (the reader's view of the file extent is fixed at open), while a writer in the _same_
-process shares the store object, so its appends are. Either way a log entry can describe data the
-database view does not have yet — the log write completes before the RocksDB commit for every
-writer, so log-leads-database is the normal direction and a consumer has to tolerate it. Serialize
-catch-up calls per database. Each async call holds a libuv worker for the whole replay, and
-concurrent calls queue on an internal per-database mutex while holding theirs, so a handful of
-overlapping catch-ups on a backlogged follower can exhaust the default four-thread pool and stall
-unrelated `fs`/`dns`/`crypto` work in the process. Await one before starting the next rather than
-firing one per timer tick.
+Throws with code `ERR_NOT_SECONDARY` on a database that was not opened with `secondaryPath`. Column
+families the primary created after the secondary opened stay invisible until the secondary reopens;
+ones the primary dropped remain readable until then. Catch-up advances the **database** view only:
+transaction-log reads through a secondary serve the stores discovered at open, and a store the
+primary creates afterward becomes visible only on reopen. Whether entries appended to an
+already-open store are visible depends on where the writer is: a cross-process primary's appends are
+not (the reader's view of the file extent is fixed at open), while a writer in the _same_ process
+shares the store object, so its appends are. Either way a log entry can describe data the database
+view does not have yet — the log write completes before the RocksDB commit for every writer, so
+log-leads-database is the normal direction and a consumer has to tolerate it. Serialize catch-up
+calls per database. Each async call holds a libuv worker for the whole replay, and concurrent calls
+queue on an internal per-database mutex while holding theirs, so a handful of overlapping catch-ups
+on a backlogged follower can exhaust the default four-thread pool and stall unrelated
+`fs`/`dns`/`crypto` work in the process. Await one before starting the next rather than firing one
+per timer tick.
 
 **Known issue ([#1189](https://github.com/HarperFast/rocksdb-js/issues/1189)):** a RocksDB bug can
-stop a secondary from picking up flushed data. Values of 2KB or more live in blob files. If the primary deletes a blob file the secondary never saw while an older
-blob file is still in use, every later catch-up succeeds but brings in nothing the primary has
-flushed since. The secondary keeps replaying the primary's WAL, so it can show newer unflushed
-writes while older flushed ones are missing, and it keeps those replayed memtables in memory (the
-`rocksdb.num-immutable-mem-table` stat from `db.getStats()` can grow with each primary flush).
-Reopening the secondary does not help: it is just as stale, and it loses what it had replayed from
-the WAL. Two things on the primary clear it, after which the next catch-up advances:
+stop a secondary from picking up flushed data. Values of 2KB or more live in blob files. If the
+primary deletes a blob file the secondary never saw while an older blob file is still in use, every
+later catch-up succeeds but brings in nothing the primary has flushed since. The secondary keeps
+replaying the primary's WAL, so it can show newer unflushed writes while older flushed ones are
+missing, and it keeps those replayed memtables in memory (the `rocksdb.num-immutable-mem-table` stat
+from `db.getStats()` can grow with each primary flush). Reopening the secondary does not help: it is
+just as stale, and it loses what it had replayed from the WAL. Two things on the primary clear it,
+after which the next catch-up advances:
 
 - Closing and reopening the primary database, which writes a new MANIFEST without the dropped file.
   Every handle on that path in the process must close first (all column families and
   `worker_threads`), or the underlying database stays open and nothing changes.
-- `db.compact({ bottommost: true })`, which rewrites every blob file. It covers only the handle's own
-  column family, so run it on the primary handle of each column family that stalled.
+- `db.compact({ bottommost: true })`, which rewrites every blob file. It covers only the handle's
+  own column family, so run it on the primary handle of each column family that stalled.
 
 ```typescript
 const primary = RocksDatabase.open('/path/to/database');
@@ -689,8 +692,8 @@ console.log(follower.getSync('foo')); // 'bar'
 
 ### `db.catchUpWithPrimarySync(): void`
 
-Synchronous version of `catchUpWithPrimary()`. The replay runs on the JS thread, so prefer the
-async form unless the caller is already blocking.
+Synchronous version of `catchUpWithPrimary()`. The replay runs on the JS thread, so prefer the async
+form unless the caller is already blocking.
 
 ```typescript
 follower.catchUpWithPrimarySync();
@@ -699,8 +702,8 @@ follower.catchUpWithPrimarySync();
 ### `db.clear(): Promise<void>`
 
 Asynchronously removes all data in the current database (column family). The space it used is
-normally freed before the promise resolves; files an open reader still holds, or a clear cancelled by
-a close, are freed by a later compaction.
+normally freed before the promise resolves; files an open reader still holds, or a clear cancelled
+by a close, are freed by a later compaction.
 
 Every write that finished before `clear()` was called is removed, and a write made after it resolves
 is kept. A write that races the clear may or may not survive. Transactions are not aborted, and a
@@ -727,16 +730,16 @@ db.clearSync();
 ### `db.compact(options?): Promise<void>`
 
 Compacts a range of keys in the database. In RocksDB, deleted keys are not immediately removed from
-the database. Instead, they are marked as deleted and a tombstone is written. This function
-triggers a manual compaction which removes the tombstones and reclaims space. Only one compaction
-per database path can be performed at a time.
+the database. Instead, they are marked as deleted and a tombstone is written. This function triggers
+a manual compaction which removes the tombstones and reclaims space. Only one compaction per
+database path can be performed at a time.
 
 - `options: object`
   - `start?: Key` The start key of the range to compact.
   - `end?: Key` The end key of the range to compact.
-  - `bottommost?: boolean` Also compact the bottommost level, rewriting every file in range.
-    RocksDB skips that level by default when no compaction filter is installed, and it holds most
-    of the data — so an ordinary compaction leaves it untouched. Because a changed
+  - `bottommost?: boolean` Also compact the bottommost level, rewriting every file in range. RocksDB
+    skips that level by default when no compaction filter is installed, and it holds most of the
+    data — so an ordinary compaction leaves it untouched. Because a changed
     [`compression`](#compression) algorithm governs only newly written files, this is the way to
     re-encode data that already exists. It rewrites the whole range regardless of whether RocksDB
     considers it worthwhile, so it costs as much as the data is large. Defaults to `false`.
@@ -810,46 +813,45 @@ A drop retires the column family **logically** before it returns: the name is go
 `db.columns`, a later `open()` with the same name creates a fresh, empty column family, and any
 transaction that then stages a write to a handle of the dropped family, or commits one it staged
 earlier, is refused whole with `ERR_COLUMN_FAMILY_DROPPED` (`Column family "users" was dropped`).
-That terminal refusal releases the transaction's verification-table intents and bars further
-writes or commit attempts; retained reads continue until the caller aborts the transaction, and
-they still serve that transaction's own staged writes — values no commit will ever produce. A
-caller that catches the refusal instead of letting it propagate must not read a value back through
-the transaction and carry it forward.
-If a staging call fails while the generation is being retired, retirement takes precedence and the
-transaction is refused whole even when the immediate RocksDB failure was a pessimistic lock timeout.
-Handles other threads still hold keep **reading** the dropped data until they close; a
-non-transactional `putSync`/`removeSync` through such a handle is discarded.
+That terminal refusal releases the transaction's verification-table intents and bars further writes
+or commit attempts; retained reads continue until the caller aborts the transaction, and they still
+serve that transaction's own staged writes — values no commit will ever produce. A caller that
+catches the refusal instead of letting it propagate must not read a value back through the
+transaction and carry it forward. If a staging call fails while the generation is being retired,
+retirement takes precedence and the transaction is refused whole even when the immediate RocksDB
+failure was a pessimistic lock timeout. Handles other threads still hold keep **reading** the
+dropped data until they close; a non-transactional `putSync`/`removeSync` through such a handle is
+discarded.
 
 The **physical** RocksDB drop is deferred behind commits already admitted when the drop lands: a
 commit claims every column family its batch names before it writes its transaction-log batch and
-releases them after RocksDB has applied it, and the physical drop runs from whichever
-side releases last (or, for a commit a mid-flight `close()` tore out of its pipeline, from the next
-drop, open of that name, or close on the database). With no such commit (the common case) `drop()`/`dropSync()` perform the
-physical drop before returning, exactly as before. This is what keeps a drop racing another
-thread's commit from latching RocksDB's fatal `Invalid column family specified in write batch`
-error on the whole database.
+releases them after RocksDB has applied it, and the physical drop runs from whichever side releases
+last (or, for a commit a mid-flight `close()` tore out of its pipeline, from the next drop, open of
+that name, or close on the database). With no such commit (the common case) `drop()`/`dropSync()`
+perform the physical drop before returning, exactly as before. This is what keeps a drop racing
+another thread's commit from latching RocksDB's fatal
+`Invalid column family specified in write batch` error on the whole database.
 
 Consequences to know about:
 
 - A commit admitted before the drop completes successfully into the retiring generation, then the
   physical drop removes that generation. Its caller sees a successful commit, but those writes are
-  intentionally discarded with the rest of the dropped column family; a same-name reopen creates
-  a fresh, empty generation. If the transaction writes to a transaction log, its entries are still
+  intentionally discarded with the rest of the dropped column family; a same-name reopen creates a
+  fresh, empty generation. If the transaction writes to a transaction log, its entries are still
   published; consumers must order the schema drop after those entries.
 - `open()` of a name whose previous generation is still held by an admitted commit waits for the
   full admission-to-reclamation interval (bounded by `ROCKSDB_JS_CF_RECLAIM_WAIT_MS`, default
   `30000`) before creating the fresh column family; if the previous generation's physical drop
   failed, the open retries it once and throws with that error if it fails again.
-- A physical drop that fails (an I/O error writing the MANIFEST) keeps the name retired, is
-  retried on the next drop on the database, the next `open()` of that name, or close, and is
-  reported through the global `log.warn` event and the `columnFamily.pendingReclaims` stat. When
-  the failing drop was the one `drop()` itself ran, the call rejects with that error as well.
+- A physical drop that fails (an I/O error writing the MANIFEST) keeps the name retired, is retried
+  on the next drop on the database, the next `open()` of that name, or close, and is reported
+  through the global `log.warn` event and the `columnFamily.pendingReclaims` stat. When the failing
+  drop was the one `drop()` itself ran, the call rejects with that error as well.
 
-What is **not** guaranteed: a process that exits while a physical drop is still pending, or
-after one failed, leaves the column family on disk under its name, and the next open of the
-database opens it as a live column family. A backup or checkpoint taken inside that window copies
-it. Callers that need a drop to survive a crash record their own durable tombstone before
-acknowledging it.
+What is **not** guaranteed: a process that exits while a physical drop is still pending, or after
+one failed, leaves the column family on disk under its name, and the next open of the database opens
+it as a live column family. A backup or checkpoint taken inside that window copies it. Callers that
+need a drop to survive a crash record their own durable tombstone before acknowledging it.
 
 ### `db.dropSync(): void`
 
@@ -871,8 +873,8 @@ Flushes all in-memory data to disk asynchronously.
     until it can run without causing a stall, with no timeout: on a database stuck in a stall
     condition (immutable-memtable backlog, L0 stop trigger, an exhausted `WriteBufferManager`
     budget), the returned promise never settles, and since `flush()` runs on the libuv threadpool
-    (default size 4), a handful of concurrently stalled flushes can exhaust the pool and stall
-    every unrelated `fs`/`dns`/`crypto` call and cold-cache `get()` in the process, not only this
+    (default size 4), a handful of concurrently stalled flushes can exhaust the pool and stall every
+    unrelated `fs`/`dns`/`crypto` call and cold-cache `get()` in the process, not only this
     database's. Pass `true` up front, before issuing a flush you expect might stall, when it's a
     durability gate you'd rather have stall writers than wait indefinitely — there's no way to
     cancel an in-flight `flush()`, so this isn't a rescue for one already hung, and forcing the
@@ -880,12 +882,11 @@ Flushes all in-memory data to disk asynchronously.
     That cost is database-wide, covering every column family on the (process-global,
     `worker_threads`-shared) database handle, not just the caller's — and it relocates the hang
     rather than removing it: a stalled write blocks each of the database's commit threads that
-    reaches it, so every async `Transaction.commit()` behind them queues up too, including ones
-    from callers that never touched flush. This is a different knob from
-    `writeBufferManagerAllowStall` (see [`new RocksDatabase()`](#new-rocksdatabasepath-options)
-    options), with nearly opposite polarity: that one governs whether the `WriteBufferManager` may
-    stall writers at all, this one governs whether one manual flush is willing to cause a stall
-    rather than wait one out.
+    reaches it, so every async `Transaction.commit()` behind them queues up too, including ones from
+    callers that never touched flush. This is a different knob from `writeBufferManagerAllowStall`
+    (see [`new RocksDatabase()`](#new-rocksdatabasepath-options) options), with nearly opposite
+    polarity: that one governs whether the `WriteBufferManager` may stall writers at all, this one
+    governs whether one manual flush is willing to cause a stall rather than wait one out.
 
 ```typescript
 await db.flush();
@@ -903,11 +904,11 @@ Flushes all in-memory data to disk synchronously. Note that this can be an expen
 it is recommended to use `flush()` if you want to keep the event loop free.
 
 - `options: object` Same as [`flush()`](#dbflushoptions-promisevoid). The default
-  `allowWriteStall: false` wait is taken on the calling thread, which here is the JS thread — so
-  the hazard described there is strictly larger on this entry point, not smaller: instead of
-  parking one libuv pool worker it freezes the event loop outright, and it holds the in-flight
-  operation claim that `close()` waits on, so the database cannot be closed out from under it
-  either. Prefer `flush()` if there is any chance the database is in a stall condition.
+  `allowWriteStall: false` wait is taken on the calling thread, which here is the JS thread — so the
+  hazard described there is strictly larger on this entry point, not smaller: instead of parking one
+  libuv pool worker it freezes the event loop outright, and it holds the in-flight operation claim
+  that `close()` waits on, so the database cannot be closed out from under it either. Prefer
+  `flush()` if there is any chance the database is in a stall condition.
 
 ```typescript
 db.flushSync();
@@ -960,8 +961,8 @@ measured 0.8 ms p50 with nothing to sync, about 1.3 ms p50 (2.8 ms max) with up 
 1.9 ms p50 with 1 MiB, and 6 ms p50 with 16 MiB. Waiting behind another thread that syncs in a loop
 raised the 4 KiB case to 2.7 ms p50 and 43 ms max, and a memtable flush competing for the disk took
 a sync to 30 ms. Network block storage is typically slower, and a failing or saturated disk holds it
-for as long as that fsync takes. A database that writes with
-`disableWAL` has nothing for it to sync.
+for as long as that fsync takes. A database that writes with `disableWAL` has nothing for it to
+sync.
 
 On a [read-only](#new-rocksdatabasepath-options) database it returns without syncing.
 
@@ -987,11 +988,11 @@ Note that all errors are returned as rejected promises.
 
 See [`GetOptions`](#getoptions) for the available options.
 
-When the `expectedVersion` option is set and the [Verification Table](#verification-table) records
-a matching version for the key, `get()` returns the `FRESH_VERSION_FLAG` sentinel
-(`constants.FRESH_VERSION_FLAG`) instead of reading the value — signalling that any value the
-caller has already cached for this key is still fresh and no read was performed. Be sure to check
-for this sentinel before treating the result as a value:
+When the `expectedVersion` option is set and the [Verification Table](#verification-table) records a
+matching version for the key, `get()` returns the `FRESH_VERSION_FLAG` sentinel
+(`constants.FRESH_VERSION_FLAG`) instead of reading the value — signalling that any value the caller
+has already cached for this key is still fresh and no read was performed. Be sure to check for this
+sentinel before treating the result as a value:
 
 ```typescript
 import { constants } from '@harperfast/rocksdb-js';
@@ -1028,8 +1029,9 @@ Batching saves the per-key binding call (and, on a cache miss, the per-key async
 RocksDB share work across the lookups. Like `get()`, a cached batch whose values fit the 64 KiB
 shared value buffer is decoded from it, without allocating. In our measurements, with the default
 msgpack encoding, a batch of two cost about the same per key as `getSync()` (6% more with a custom
-decoder) and larger batches cost less; a batch of one takes the single-key path. See [batch-read measurements and cost accounting](docs/performance/multi-get.md),
-and benchmark your own workload with `benchmark/multi-get.mts`.
+decoder) and larger batches cost less; a batch of one takes the single-key path. See
+[batch-read measurements and cost accounting](docs/performance/multi-get.md), and benchmark your own
+workload with `benchmark/multi-get.mts`.
 
 A custom value decoder must not read the database while it decodes: the rest of the batch is still
 in the shared buffer that read would overwrite, so `getMany()` throws if one does.
@@ -1067,27 +1069,25 @@ console.log(estimated);
 ### `db.estimateCount(options?: CountEstimateOptions): CountEstimate`
 
 Estimates the number of keys in the database, or within a key range, returning
-`{ count, confidence }`. Unlike `getKeysCount()`, this never iterates: the estimate is derived
-from RocksDB statistics (memtable stats plus approximate SST sizes converted through the entry
-density of the SSTs overlapping the range), so its cost scales with the number of SSTs overlapping
-the range rather than the number of keys. Reading cold table properties can do I/O through the
-table cache, so narrow ranges are preferable. A start-only range is computed as the
-whole-database estimate minus the complement, so it does the work of the range _below_ `start`.
-Accuracy improves with range size. Resolution is bounded by SST data-block granularity, so a range
-narrower than a block is unreliable in either direction: it may over-report or report 0 for present
-keys, and its low `confidence` is the signal. Recently deleted or overwritten entries may be counted
-until compaction.
-Estimates always reflect committed state; writes pending in a transaction are not included. Set
+`{ count, confidence }`. Unlike `getKeysCount()`, this never iterates: the estimate is derived from
+RocksDB statistics (memtable stats plus approximate SST sizes converted through the entry density of
+the SSTs overlapping the range), so its cost scales with the number of SSTs overlapping the range
+rather than the number of keys. Reading cold table properties can do I/O through the table cache, so
+narrow ranges are preferable. A start-only range is computed as the whole-database estimate minus
+the complement, so it does the work of the range _below_ `start`. Accuracy improves with range size.
+Resolution is bounded by SST data-block granularity, so a range narrower than a block is unreliable
+in either direction: it may over-report or report 0 for present keys, and its low `confidence` is
+the signal. Recently deleted or overwritten entries may be counted until compaction. Estimates
+always reflect committed state; writes pending in a transaction are not included. Set
 `reverse: true` to use `getRange()`'s reverse convention (`start` is the upper bound and `end` is
-the lower bound). An inverted range (`start` ≥ `end`) returns
-`{ count: 0, confidence: 1 }`.
+the lower bound). An inverted range (`start` ≥ `end`) returns `{ count: 0, confidence: 1 }`.
 
 `confidence` is a heuristic 0–1 indicator of how trustworthy `count` is — exactly 1 only when the
 count is exact. It is derived from the estimate's resolution (data-block/memtable-sampling
 granularity relative to the count), the tombstone fraction of the overlapping SSTs, and — for
-start-only ranges — the error compounded by complement subtraction. Treat it as an ordering
-signal (e.g. when to trust an estimate for query planning vs fall back to a heuristic), not a
-statistical bound.
+start-only ranges — the error compounded by complement subtraction. Treat it as an ordering signal
+(e.g. when to trust an estimate for query planning vs fall back to a heuristic), not a statistical
+bound.
 
 ```typescript
 const { count, confidence } = db.estimateCount({ start: 'a', end: 'z' });
@@ -1096,21 +1096,20 @@ const { count, confidence } = db.estimateCount({ start: 'a', end: 'z' });
 ### `db.createCountEstimator(options?: CountEstimatorOptions): CountEstimator`
 
 Creates an estimator that progressively refines a range count estimate while the range is being
-iterated — useful for reporting a total alongside a page of results without scanning the full
-range. Before any traversal, `estimate()` returns the pure statistical estimate (same as
+iterated — useful for reporting a total alongside a page of results without scanning the full range.
+Before any traversal, `estimate()` returns the pure statistical estimate (same as
 `estimateCount(range)`). As the caller reports progress with `advance(lastKey, count)` (e.g. once
 per page), `estimate()` returns the exact traversed count plus a statistical estimate of the
-remainder, calibrated by the observed ratio of actual-to-estimated entries over the portion
-already traversed — so the count converges toward the exact total. `confidence` is the
-exactness-weighted blend of the traversed portion and the remainder's confidence, so it approaches 1
-as the exact portion grows, although a checkpoint may decrease when calibration makes a large
-correction.
-Each checkpoint reads committed state, so a traversal performed against a transaction snapshot may
-be calibrated against data committed after that snapshot.
-When traversal completes, call `finish()` and `estimate()` returns the exact count with
-confidence 1. Reverse ranges follow `getRange`: set `start` to the upper bound and `end` to the
-lower bound, then set `reverse: true`. The caller owns the progress contract: cursors must move
-monotonically through the range and each entry must be reported exactly once.
+remainder, calibrated by the observed ratio of actual-to-estimated entries over the portion already
+traversed — so the count converges toward the exact total. `confidence` is the exactness-weighted
+blend of the traversed portion and the remainder's confidence, so it approaches 1 as the exact
+portion grows, although a checkpoint may decrease when calibration makes a large correction. Each
+checkpoint reads committed state, so a traversal performed against a transaction snapshot may be
+calibrated against data committed after that snapshot. When traversal completes, call `finish()` and
+`estimate()` returns the exact count with confidence 1. Reverse ranges follow `getRange`: set
+`start` to the upper bound and `end` to the lower bound, then set `reverse: true`. The caller owns
+the progress contract: cursors must move monotonically through the range and each entry must be
+reported exactly once.
 
 ```typescript
 const range = { start: 'a', end: 'z' };
@@ -1165,11 +1164,10 @@ backward step, differences between two calls understate real time. Use
 
 The clock is monotonic within a process, not across restarts: a new process reads the wall clock
 again, so a backward step between runs can reissue a timestamp that is already a batch key in this
-node's transaction log. Opening with
-[`timestampFloorLog`](#new-rocksdatabasepath-options) raises the clock
-above every batch key still durable in the named log before the database handle is returned, so no
-transaction can be constructed below it. Keys in segments retention has purged are not durable, and
-neither is a bound advertised to peers; carry those across a restart yourself with
+node's transaction log. Opening with [`timestampFloorLog`](#new-rocksdatabasepath-options) raises
+the clock above every batch key still durable in the named log before the database handle is
+returned, so no transaction can be constructed below it. Keys in segments retention has purged are
+not durable, and neither is a bound advertised to peers; carry those across a restart yourself with
 [`raiseTimestampFloor()`](#raisetimestampfloortimestamp-number-boolean).
 
 Name only a log this process **originates**. A log written under a timestamp adopted from another
@@ -1179,10 +1177,10 @@ those nodes at every restart, and there is no way for the database to tell the t
 apart on its own.
 
 The named floor is fail closed: an unreadable segment, incomplete scan, malformed framing, or a key
-more than ten years ahead of the wall clock refuses the opted-in open rather than reissuing a durable
-batch key. The floor is process-wide, so it applies to every database open in the process. The scan
-runs while the process serializes database opens and closes, so increasing its budget can delay
-unrelated opens and closes too.
+more than ten years ahead of the wall clock refuses the opted-in open rather than reissuing a
+durable batch key. The floor is process-wide, so it applies to every database open in the process.
+The scan runs while the process serializes database opens and closes, so increasing its budget can
+delay unrelated opens and closes too.
 
 Naming an absent log warns so a fresh local log can be configured before its first write. The first
 use may create that fresh log, but if a nonempty directory appears after the warning it is refused:
@@ -1245,16 +1243,15 @@ const numKeys = db.getDBIntProperty('rocksdb.estimate-num-keys');
 
 ### `db.isWriteStalled(): boolean`
 
-Whether RocksDB is currently applying write backpressure to this database —
-delaying (rate-limiting) or fully stopping writes. Reads the live
-`rocksdb.is-write-stopped` and `rocksdb.actual-delayed-write-rate` properties.
+Whether RocksDB is currently applying write backpressure to this database — delaying (rate-limiting)
+or fully stopping writes. Reads the live `rocksdb.is-write-stopped` and
+`rocksdb.actual-delayed-write-rate` properties.
 
-This is the authoritative, live pull counterpart to the
-[`'writeStall'` event](#event-writestall): the event pushes per-column-family
-entries into a stall (rate-limited), while this reports the current state on
-demand and can never be stale. It is **database-wide** — the write controller is
-shared across every column family, so it answers "are writes stalled anywhere"
-rather than for one column family.
+This is the authoritative, live pull counterpart to the [`'writeStall'` event](#event-writestall):
+the event pushes per-column-family entries into a stall (rate-limited), while this reports the
+current state on demand and can never be stale. It is **database-wide** — the write controller is
+shared across every column family, so it answers "are writes stalled anywhere" rather than for one
+column family.
 
 ```typescript
 if (db.isWriteStalled()) {
@@ -1283,8 +1280,8 @@ for (const { key, value } of db.getRange({ start: 'a', end: 'z' })) {
 }
 ```
 
-Pass `transaction: txn` to iterate this column family through that transaction, exactly as
-`get()` does with the same option: the iterator sees the transaction's staged writes and reads on its
+Pass `transaction: txn` to iterate this column family through that transaction, exactly as `get()`
+does with the same option: the iterator sees the transaction's staged writes and reads on its
 snapshot, and range bounds apply to staged keys too. `getKeys()` and `getKeysCount()` accept it as
 well. On a transaction (`txn.getRange()`) the transaction itself is the context and takes precedence
 over a `transaction` option, as it does for `txn.get()`. Such an iterator is closed when the
@@ -1316,12 +1313,12 @@ Returns a new `ArrayBuffer` with two additional methods:
 
 Note: If a shared buffer already exists for the given `key`, the returned `ArrayBuffer` will
 reference this existing shared buffer. The buffer lives as long as its column family is open (a
-`drop()` discards it with the column family — except the default column family, which `drop()`
-only clears, so its buffers survive): it is process-wide state, so a thread dropping or garbage
+`drop()` discards it with the column family — except the default column family, which `drop()` only
+clears, so its buffers survive): it is process-wide state, so a thread dropping or garbage
 collecting its own view (or exiting) never resets it for the others. Because nothing is ever
-evicted, key the buffer on a small fixed set of names rather than on unbounded data such as
-record ids. The notify callback is removed when the `ArrayBuffer` it was registered with is
-garbage collected, or by `cancel()`.
+evicted, key the buffer on a small fixed set of names rather than on unbounded data such as record
+ids. The notify callback is removed when the `ArrayBuffer` it was registered with is garbage
+collected, or by `cancel()`.
 
 ```typescript
 const buffer = new Uint8Array(db.getUserSharedBuffer('isDone', new ArrayBuffer(1)));
@@ -1422,9 +1419,9 @@ is optimistic.
 - Optimistic: Conflicts detected at commit time.
 - Pessimistic: Conflicts throw immediately on detection.
 
-When a database is opened in optimistic mode, transactions are not locked and can be retried if
-they fail with a conflict. When a database is opened in pessimistic mode, transactions are aborted
-and cannot be retried if they fail with a conflict.
+When a database is opened in optimistic mode, transactions are not locked and can be retried if they
+fail with a conflict. When a database is opened in pessimistic mode, transactions are aborted and
+cannot be retried if they fail with a conflict.
 
 Optimistic mode is the default mode and is recommended for most use cases. Pessimistic mode is
 recommended for use cases where you need to know immediately if a conflict occurs.
@@ -1454,12 +1451,12 @@ The `attempt` parameter is the 1-based attempt number (`1` for the first run).
   Requires the column family to be opened with `verificationTable: true`. See
   [Verification Table](#verification-table). Defaults to `false`.
 - `disableSnapshot?: boolean` Whether to disable snapshots. Defaults to `false`.
-- `maxRetries?: number` The maximum number of attempts, including the first (integer, minimum `1`), for both `transaction()` and
-  `transactionSync()`. Defaults to `3`.
+- `maxRetries?: number` The maximum number of attempts, including the first (integer, minimum `1`),
+  for both `transaction()` and `transactionSync()`. Defaults to `3`.
 - `retryOnBusy?: boolean` Whether to retry the transaction if the commit fails with `IsBusy`.
   Defaults to `true` when the transaction wrote a transaction-log batch or was refused before
-  writing one (`refusedBeforeLog`), otherwise `false`. With `false`, `db.transaction()` also
-  commits without `coordinatedRetry`, so a conflict fails at once instead of waiting first.
+  writing one (`refusedBeforeLog`), otherwise `false`. With `false`, `db.transaction()` also commits
+  without `coordinatedRetry`, so a conflict fails at once instead of waiting first.
 
 ### Transaction Retry Logic
 
@@ -1467,8 +1464,8 @@ The retry mechanism will only be active when the `retryOnBusy` option is `true` 
 `retryOnBusy` is `undefined` and the transaction is bound to a transaction log. The attempts starts
 at `1` and ends at `maxRetries`.
 
-When using a transaction log and the commit fails with `ERR_BUSY`, the transaction log will be in
-a bad state and the transaction will need to be retried. If the max retries is reached or the
+When using a transaction log and the commit fails with `ERR_BUSY`, the transaction log will be in a
+bad state and the transaction will need to be retried. If the max retries is reached or the
 transaction is not retried, a `ERR_TRANSACTION_ABANDONED` error will be thrown.
 
 Users should use the `attempt` transaction callback parameter to ensure duplicate transaction log
@@ -1489,23 +1486,21 @@ never left live when the transaction does not commit:
   (again on a second call), committed readers stay behind the batch, and the log refuses new batches
   until a retry on the next batch, database flush or close marks it.
 - Under `occValidation: 'parallel'` (the default), a retried optimistic commit that RocksDB's own
-  conflict check shows would fail is refused before it writes its batch too, with
-  `refusedBeforeLog` set (needs the RocksDB build this package pins). A first attempt skips the
-  check, so commits that do not conflict pay nothing for it, and so does a retry whose batch an
-  earlier attempt already wrote.
+  conflict check shows would fail is refused before it writes its batch too, with `refusedBeforeLog`
+  set (needs the RocksDB build this package pins). A first attempt skips the check, so commits that
+  do not conflict pay nothing for it, and so does a retry whose batch an earlier attempt already
+  wrote.
 - With `transactionLogWriteIntents: true` as well, a commit that finds an older transaction holding
   a write intent on one of its keys (with `verificationTable: true`) is refused before writing its
-  batch, with `refusedBeforeLog` set on the
-  error, or, if its batch is already written from an earlier attempt, before committing. With
-  `coordinatedRetry` it waits for that transaction first. `commitSync()` never waits: it throws, and
-  `transactionSync()` retries after a short backoff.
+  batch, with `refusedBeforeLog` set on the error, or, if its batch is already written from an
+  earlier attempt, before committing. With `coordinatedRetry` it waits for that transaction first.
+  `commitSync()` never waits: it throws, and `transactionSync()` retries after a short backoff.
 - `txn.setParkDeadline(epochMs)` bounds those waits by the caller's own deadline.
 - `log.getStats().totals` reports `abortsMarked`, `abortMarkFailures`, and `watermarkPinnedUs` /
   `pinnedTransactions`: how long logged batches held committed readers back after their first
   conflict, until they committed or ended.
 - A backup waits for every batch it captures that has neither committed nor been aborted, and is
-  refused if one is still unresolved after `ROCKSDB_JS_BACKUP_UNRESOLVED_WAIT_MS` (default
-  `30000`).
+  refused if one is still unresolved after `ROCKSDB_JS_BACKUP_UNRESOLVED_WAIT_MS` (default `30000`).
 
 A reader older than the release that added aborted-batch support shows an aborted batch as live, so
 turn this on only once every reader of the logs (replicas, restores, repair tools) has it. A batch
@@ -1515,9 +1510,9 @@ before.
 When `coordinatedRetry: true`, the retry behavior changes for `IsBusy` conflicts: instead of
 rejecting (or retrying immediately and potentially conflicting again), the commit waits until the
 conflicting transaction has committed and released its write intent, then re-runs the transaction
-body immediately with no backoff. This is still bounded by `maxRetries` — if the transaction has
-not committed after the configured number of coordinated retries, the transaction is abandoned with
-an `ERR_TRANSACTION_ABANDONED` error. Coordinated retry requires the column family to be opened with
+body immediately with no backoff. This is still bounded by `maxRetries` — if the transaction has not
+committed after the configured number of coordinated retries, the transaction is abandoned with an
+`ERR_TRANSACTION_ABANDONED` error. Coordinated retry requires the column family to be opened with
 `verificationTable: true`.
 
 That wait is bounded so a conflicting transaction that is never committed or aborted cannot block
@@ -1525,8 +1520,8 @@ the commit forever: if the write intent has not been released after `ROCKSDB_JS_
 (default `5000`), the commit resolves anyway and consumes a retry attempt exactly as a real release
 would. A conflicting transaction held for longer than roughly `maxRetries` times that timeout
 therefore ends in `ERR_TRANSACTION_ABANDONED` rather than waiting indefinitely. Deployments where
-waiting is preferable to failing should raise the timeout; there is no way to disable the bound.
-In particular `0` does not disable it: `0`, negative, and unparseable values all fall back to the
+waiting is preferable to failing should raise the timeout; there is no way to disable the bound. In
+particular `0` does not disable it: `0`, negative, and unparseable values all fall back to the
 `5000` default, and a value between `1` and `49` is clamped up to `50`.
 
 ### Class: `Transaction`
@@ -1535,8 +1530,8 @@ The transaction callback is passed in a `Transaction` instance which contains al
 operations methods as the `RocksDatabase` instance plus:
 
 - `txn.abandonWrites(): void` Releases the staged writes' verification-table write intents without
-  closing the transaction, and bars any further writes or commit. Reads (including read-your-own-writes)
-  keep working until the transaction is aborted.
+  closing the transaction, and bars any further writes or commit. Reads (including
+  read-your-own-writes) keep working until the transaction is aborted.
 - `txn.abort()` Rolls back and closes the transaction. This method is automatically called after the
   transaction callback returns, so you shouldn't need to call it, but it's ok to do so. Once called,
   no further transaction operations are permitted. Calling this method multiple times has no effect.
@@ -1653,14 +1648,15 @@ if (err?.writesDisabled) {
 
 Sets or clears the last background error, mirroring the Win32 `SetLastError` / `GetLastError` pair.
 
-- **Clear** — pass `null` (or no argument). [`db.getLastError()`](#dbgetlasterror-backgrounderror--null)
-  then returns `null` and no event fires. This is how you reset the error after handling or
-  recovering it (e.g. after [`db.resume()`](#dbresume-void)) — the equivalent of
-  `SetLastError(ERROR_SUCCESS)`.
-- **Set** — pass an object (`{ message, severity?, severityName?, writesDisabled?, reason?, reasonName? }`;
-  `type` defaults to `'background'`). It is stored and the `'error'` [event](#event-error) fires with
-  the reconstructed [`BackgroundError`](#event-error). Useful for surfacing an application-level
-  "this database is unusable" state, and for deterministically exercising the error path in tests.
+- **Clear** — pass `null` (or no argument).
+  [`db.getLastError()`](#dbgetlasterror-backgrounderror--null) then returns `null` and no event
+  fires. This is how you reset the error after handling or recovering it (e.g. after
+  [`db.resume()`](#dbresume-void)) — the equivalent of `SetLastError(ERROR_SUCCESS)`.
+- **Set** — pass an object
+  (`{ message, severity?, severityName?, writesDisabled?, reason?, reasonName? }`; `type` defaults
+  to `'background'`). It is stored and the `'error'` [event](#event-error) fires with the
+  reconstructed [`BackgroundError`](#event-error). Useful for surfacing an application-level "this
+  database is unusable" state, and for deterministically exercising the error path in tests.
 
 ```typescript
 // reset after recovery
@@ -1702,8 +1698,8 @@ db.on('error', (err) => {
 
 The `'aftercommit'` event is emitted after a transaction has been committed and the transaction has
 completed including waiting for the async worker thread to finish. If the database closed after the
-commit landed, the event is not emitted; `commit()` and `commitSync()` still succeed and a process-wide
-`'log.warn'` event is emitted instead.
+commit landed, the event is not emitted; `commit()` and `commitSync()` still succeed and a
+process-wide `'log.warn'` event is emitted instead.
 
 - `result: object`
   - `next: null`
@@ -1729,9 +1725,9 @@ complete, use the `'aftercommit'` event.
 When a write fails at the filesystem level — a full disk, an exhausted quota — RocksDB records a
 background error and, for a hard-or-worse severity, stops accepting writes. The database emits an
 `'error'` event carrying a `BackgroundError` so a consumer can observe it and recover in-process
-instead of restarting. When `writesDisabled` is `true`, call
-[`db.resume()`](#dbresume-void) after the underlying condition clears. Register the listener with
-`db.on('error', ...)` before the database is put under load — or use the pull-based
+instead of restarting. When `writesDisabled` is `true`, call [`db.resume()`](#dbresume-void) after
+the underlying condition clears. Register the listener with `db.on('error', ...)` before the
+database is put under load — or use the pull-based
 [`db.getLastError()`](#dbgetlasterror-backgrounderror--null) to catch an error that fired earlier.
 
 `BackgroundError` is a real `Error` subclass, exported from the package, so both
@@ -1740,14 +1736,14 @@ instead of restarting. When `writesDisabled` is `true`, call
 - `message: string` — the RocksDB error string.
 - `name: string` — always `'BackgroundError'`.
 - `type: string` — the error-class discriminator; always `'background'`.
-- `severity: number` — the RocksDB `Status::Severity`: `1` soft, `2` hard, `3` fatal,
-  `4` unrecoverable.
+- `severity: number` — the RocksDB `Status::Severity`: `1` soft, `2` hard, `3` fatal, `4`
+  unrecoverable.
 - `severityName: string` — `'soft'`, `'hard'`, `'fatal'`, or `'unrecoverable'`.
 - `writesDisabled: boolean` — whether RocksDB has disabled writes on the database (`severity >= 2`).
   Only then is `resume()` warranted; a soft error is auto-recoverable and leaves writes enabled.
   Distinct from opening the database in read-only mode.
-- `reason?: number` / `reasonName?: string` — the originating `BackgroundErrorReason`
-  (e.g. `'flush'`, `'compaction'`), present when the error came from a reason-bearing callback.
+- `reason?: number` / `reasonName?: string` — the originating `BackgroundErrorReason` (e.g.
+  `'flush'`, `'compaction'`), present when the error came from a reason-bearing callback.
 
 ```typescript
 import { BackgroundError } from '@harperfast/rocksdb-js';
@@ -1777,21 +1773,22 @@ db.on('error', (err) => {
 
 ### Event: `'writeStall'`
 
-Emitted when a column family **enters** a RocksDB write-stall — the push signal that writes are being
-throttled or blocked (for example when `dbWriteBufferSize` is too small for the number of column
-families and RocksDB thrashes on premature flushes). Listeners receive three string arguments:
+Emitted when a column family **enters** a RocksDB write-stall — the push signal that writes are
+being throttled or blocked (for example when `dbWriteBufferSize` is too small for the number of
+column families and RocksDB thrashes on premature flushes). Listeners receive three string
+arguments:
 
 - `columnFamily: string` — the column family that entered the stall (`'default'` for the primary).
 - `previousCondition: string` — `'normal' | 'delayed' | 'stopped'`.
-- `currentCondition: string` — `'delayed'` (writes rate-limited) or `'stopped'` (writes blocked until
-  a flush frees a memtable/L0 slot).
+- `currentCondition: string` — `'delayed'` (writes rate-limited) or `'stopped'` (writes blocked
+  until a flush frees a memtable/L0 slot).
 
-The event is **rising-edge only and rate-limited** per column family. RocksDB oscillates a CF's stall
-condition many times per second during a sustained stall, so the event fires when a CF _enters_ a
-stall and then at most once per `ROCKSDB_JS_WRITE_STALL_DEBOUNCE_MS` (default 1000 ms) while it stays
-stalling — never a flood. **Recovery is not pushed**: reliably distinguishing a brief dip from a real
-recovery isn't possible without a timer, so for current state use the pull below rather than waiting
-for a `'normal'` event.
+The event is **rising-edge only and rate-limited** per column family. RocksDB oscillates a CF's
+stall condition many times per second during a sustained stall, so the event fires when a CF
+_enters_ a stall and then at most once per `ROCKSDB_JS_WRITE_STALL_DEBOUNCE_MS` (default 1000 ms)
+while it stays stalling — never a flood. **Recovery is not pushed**: reliably distinguishing a brief
+dip from a real recovery isn't possible without a timer, so for current state use the pull below
+rather than waiting for a `'normal'` event.
 
 For "are writes stalled right now?", call [`db.isWriteStalled()`](#dbiswritestalled-boolean) — it
 reads the live write-controller state and is authoritative. Note it is **database-wide** (the write
@@ -1937,8 +1934,8 @@ console.log(db.getStat('rocksdb.block.cache.miss'));
 ### `db.getStats(all?: boolean): RocksDBStats`
 
 Returns an object containing a curated list of column family-level properties, internal tickers
-stats, and internal histogram stats. Return value is an object with the stat name as the key and
-a `RocksDBStat` as the value.
+stats, and internal histogram stats. Return value is an object with the stat name as the key and a
+`RocksDBStat` as the value.
 
 By default, it only returns the most meaningful internal stats. When `all = true`, it returns the
 same column family-level properties, but includes all internal tickers and histogram stats.
@@ -1946,14 +1943,14 @@ same column family-level properties, but includes all internal tickers and histo
 Column family and ticker stat values are 64-bit unsigned integers and histogram values are
 `StatsHistogramData` objects.
 
-The result also always includes a summarized, aggregate set of `txnlog.*` keys covering all of
-the database's transaction logs, and a set of `writeBufferManager.*` keys describing the
-process-wide `WriteBufferManager`
-([`getWriteBufferManagerStats()`](#getwritebuffermanagerstats-writebuffermanagerstats)
-carries the same values plus its column-family inventory). Both sets are present regardless of
-whether statistics are enabled and can be fetched individually with `db.getStat()`. For detailed, per-log statistics —
-including memory-map usage — use [`log.getStats()`](#loggetstats-transactionlogstats). All stat
-names are documented in [docs/stats.md](docs/stats.md).
+The result also always includes a summarized, aggregate set of `txnlog.*` keys covering all of the
+database's transaction logs, and a set of `writeBufferManager.*` keys describing the process-wide
+`WriteBufferManager`
+([`getWriteBufferManagerStats()`](#getwritebuffermanagerstats-writebuffermanagerstats) carries the
+same values plus its column-family inventory). Both sets are present regardless of whether
+statistics are enabled and can be fetched individually with `db.getStat()`. For detailed, per-log
+statistics — including memory-map usage — use [`log.getStats()`](#loggetstats-transactionlogstats).
+All stat names are documented in [docs/stats.md](docs/stats.md).
 
 ```typescript
 // get essential stats
@@ -1974,7 +1971,8 @@ tickers, histograms, internal properties, and transaction log stats) is document
 
 #### `stats.StatsLevel`
 
-The `stats.StatsLevel` contains constants used to set which types of skip and reduce statistic overhead.
+The `stats.StatsLevel` contains constants used to set which types of skip and reduce statistic
+overhead.
 
 - `StatsLevel.DisableAll` Disable all metrics.
 - `StatsLevel.ExceptTickers` Disable all tickers.
@@ -2081,17 +2079,19 @@ values), whose compression otherwise defaults to none.
 Because an open-time `compression` option applies only when a column family is first opened in a
 process, if the same column family is opened a second time in the same process (another
 `RocksDatabase` on the same path/`name`, including from a `worker_thread`) with an **explicitly
-different** algorithm or level, the second open **throws** — a plain reopen (no `compression`) instead
-inherits the live setting. This is a structural limit of the open-time API: `rocksdb::DB::Open()` opens
-every column family in the database transitively in one call, so by the time a caller can name a
-newly-discovered column family explicitly, RocksDB has already opened it. Use `db.setCompression()`
-below to change the algorithm of an already-open column family without a reopen.
+different** algorithm or level, the second open **throws** — a plain reopen (no `compression`)
+instead inherits the live setting. This is a structural limit of the open-time API:
+`rocksdb::DB::Open()` opens every column family in the database transitively in one call, so by the
+time a caller can name a newly-discovered column family explicitly, RocksDB has already opened it.
+Use `db.setCompression()` below to change the algorithm of an already-open column family without a
+reopen.
 
 ### `db.setCompression(compression: string | { algorithm: string, level?: number }): void`
 
 Dynamically changes the compression algorithm (and optional level) for an **already-open** column
 family, live, with no close/reopen and no conflict with other handles that already have this column
-family open elsewhere in the process. It accepts the same `compression` shape as the open-time option:
+family open elsewhere in the process. It accepts the same `compression` shape as the open-time
+option:
 
 ```typescript
 const db = RocksDatabase.open('/path/to/db', { compression: 'none' });
@@ -2103,15 +2103,16 @@ db.setCompression({ algorithm: 'zstd', level: 19 });
 
 This is backed by RocksDB's `DB::SetOptions()`, which the RocksDB headers document as dynamically
 mutable for exactly the fields this binding needs: `ColumnFamilyOptions::compression` and
-`AdvancedColumnFamilyOptions::blob_compression_type` are both annotated `// Dynamically changeable
-through SetOptions() API` (`rocksdb/options.h`, `rocksdb/advanced_options.h`). `setCompression` sets
-both together (mirroring the open-time option) so blob-stored large values don't stay uncompressed
-after a live algorithm change. It was chosen over a per-CF options map on the root/default open call
-(the alternative design considered) because that alternative doesn't fit the motivating use case at
-all: a caller that doesn't yet know a column family's desired codec until _after_ reading its own
-catalog — itself a column family opened by that very same call — has no way to supply per-CF options
-up front. `SetOptions()` sidesteps the problem structurally: it operates on a column family that is
-already open, after the caller has had a chance to learn what codec it wants.
+`AdvancedColumnFamilyOptions::blob_compression_type` are both annotated
+`// Dynamically changeable through SetOptions() API` (`rocksdb/options.h`,
+`rocksdb/advanced_options.h`). `setCompression` sets both together (mirroring the open-time option)
+so blob-stored large values don't stay uncompressed after a live algorithm change. It was chosen
+over a per-CF options map on the root/default open call (the alternative design considered) because
+that alternative doesn't fit the motivating use case at all: a caller that doesn't yet know a column
+family's desired codec until _after_ reading its own catalog — itself a column family opened by that
+very same call — has no way to supply per-CF options up front. `SetOptions()` sidesteps the problem
+structurally: it operates on a column family that is already open, after the caller has had a chance
+to learn what codec it wants.
 
 **Verified semantics** (RocksDB's own `SetOptions()` doc explicitly limits the guarantee to what's
 listed as mutable — this was checked directly against the linked RocksDB build, not assumed):
@@ -2127,41 +2128,43 @@ listed as mutable — this was checked directly against the linked RocksDB build
   `db.compactSync({ bottommost: true })` to force those files to be rewritten under the new codec.
 - **The level is a partial update.** The new level is applied via RocksDB's nested-option syntax
   (`compression_opts={level=N;}`), which — per RocksDB's own documented example for this same API
-  (`db->SetOptions(cfh, {{"block_based_table_factory", "{prepopulate_block_cache=kDisable;}"}})`)
-  — only touches the field(s) named; every other `CompressionOptions` sub-field (window size,
-  strategy, dictionary training, ...) is left at its current live value. Omitting `level` resets it to
-  the algorithm's default (RocksDB's `kDefaultCompressionLevel` sentinel), matching the open-time
-  option's "an explicit algorithm without a level does not inherit a previously-set level" behavior —
-  it is never silently carried over from before the call.
+  (`db->SetOptions(cfh, {{"block_based_table_factory", "{prepopulate_block_cache=kDisable;}"}})`) —
+  only touches the field(s) named; every other `CompressionOptions` sub-field (window size,
+  strategy, dictionary training, ...) is left at its current live value. Omitting `level` resets it
+  to the algorithm's default (RocksDB's `kDefaultCompressionLevel` sentinel), matching the open-time
+  option's "an explicit algorithm without a level does not inherit a previously-set level" behavior
+  — it is never silently carried over from before the call.
 - **A persisted no-op request is free.** If the requested algorithm, blob algorithm, and effective
   level already match the live options, `setCompression` skips the RocksDB call entirely rather than
-  paying for a no-op OPTIONS-file write. If a prior attempt applied the setting in memory but failed to
-  persist it, the same request retries the persistence step instead. This matters because RocksDB's
-  own `SetOptions()` doc calls it "a slow call because a new OPTIONS file is serialized and persisted
-  for each call. Use only infrequently" — a caller that reconciles many column families against a
-  catalog on every boot will find most of them already at the desired codec, and this keeps that sweep
-  cheap.
+  paying for a no-op OPTIONS-file write. If a prior attempt applied the setting in memory but failed
+  to persist it, the same request retries the persistence step instead. This matters because
+  RocksDB's own `SetOptions()` doc calls it "a slow call because a new OPTIONS file is serialized
+  and persisted for each call. Use only infrequently" — a caller that reconciles many column
+  families against a catalog on every boot will find most of them already at the desired codec, and
+  this keeps that sweep cheap.
 - **A persistence failure can split live and durable state.** RocksDB applies the new options in
-  memory first, then persists an OPTIONS file reflecting them; the returned status covers the persist
-  step alone. On a failure (e.g. the volume is full or read-only), the column family may already be
-  running the new algorithm in memory while the on-disk OPTIONS file still holds the old one —
-  `setCompression` detects this case and says so explicitly in the thrown error's message, since a
-  later cold reopen (which trusts only the OPTIONS file) will silently revert to the old algorithm.
+  memory first, then persists an OPTIONS file reflecting them; the returned status covers the
+  persist step alone. On a failure (e.g. the volume is full or read-only), the column family may
+  already be running the new algorithm in memory while the on-disk OPTIONS file still holds the old
+  one — `setCompression` detects this case and says so explicitly in the thrown error's message,
+  since a later cold reopen (which trusts only the OPTIONS file) will silently revert to the old
+  algorithm.
 - **Rejected on a read-only database.** `setCompression` persists a new OPTIONS file, which a
   read-only handle (`{ readOnly: true }`) may not do — it throws `ERR_DATABASE_READONLY`, matching
   every other mutating operation on this binding.
 - **Read your write.** `db.compression` reflects the change immediately (it reads live via
-  `DB::GetOptions()`), and so does the already-open-column-family conflict check described above: once
-  `setCompression` has changed the live algorithm, a second explicit `RocksDatabase.open()` on that
-  column family is compared against the **new** value, not the one it was originally opened with.
+  `DB::GetOptions()`), and so does the already-open-column-family conflict check described above:
+  once `setCompression` has changed the live algorithm, a second explicit `RocksDatabase.open()` on
+  that column family is compared against the **new** value, not the one it was originally opened
+  with.
 - **Overrides another handle's explicit codec without notice.** The open-time conflict check exists
   so two handles on the same column family can't disagree about compression — but `setCompression`
-  bypasses it by design: it changes the live setting for every handle on that column family, including
-  one that originally opened with an explicit, different algorithm. There is currently no event or
-  other signal to such a handle when this happens.
+  bypasses it by design: it changes the live setting for every handle on that column family,
+  including one that originally opened with an explicit, different algorithm. There is currently no
+  event or other signal to such a handle when this happens.
 - **Does not change `RocksDatabase.open`'s existing open-time behavior.** `compression` at open time
-  behaves exactly as before for a column family that is not already open in the process; `setCompression`
-  is purely additive for the already-open case.
+  behaves exactly as before for a column family that is not already open in the process;
+  `setCompression` is purely additive for the already-open case.
 
 ### `supportedCompression`
 
@@ -2285,8 +2288,8 @@ automatically released when the process exits.
 Attempts to acquire a lock on the given file, creating the file and any missing parent directories.
 The lock is exclusive by default; pass `shared: true` for a shared (reader) lock, which coexists
 with other shared holders but conflicts with an exclusive holder in either direction. Returns a
-non-zero token to pass to `fileLockRelease` if the lock was acquired, or `0` if a conflicting
-holder — in any process, container, or worker thread — currently has it. Throws on a hard error.
+non-zero token to pass to `fileLockRelease` if the lock was acquired, or `0` if a conflicting holder
+— in any process, container, or worker thread — currently has it. Throws on a hard error.
 
 A shared lock needs only read access: it opens the file read-only and does not create it (falling
 back to create only when the file is missing on a writable directory), so it can lock an existing
@@ -2346,23 +2349,24 @@ The freshness check works as follows:
 
 1. Pass `{ expectedVersion }` to `get()` / `getSync()`. If the slot currently records that version,
    the read is skipped and the `FRESH_VERSION_FLAG` sentinel is returned. A read through a
-   transaction whose writes were abandoned never answers FRESH and never seeds a slot, including
-   a queued read that completes after abandonment.
+   transaction whose writes were abandoned never answers FRESH and never seeds a slot, including a
+   queued read that completes after abandonment.
 2. On a cold read, pass `{ populateVersion: true }` (or call `db.populateVersion()` afterward) to
    seed the slot with the version extracted from the value, so subsequent freshness checks hit.
 
 After abandonment, a `get()` / `getBinary()` call that previously returned FRESH synchronously can
 return a Promise when the value requires disk I/O. Downstream callers must handle both return forms,
-as required by the [`get()` MaybePromise contract](#dbgetkey-key-options-getoptions-maybepromiseany):
-`await` the result, or handle its Promise branch before inspecting the value. Use `getSync()` /
+as required by the
+[`get()` MaybePromise contract](#dbgetkey-key-options-getoptions-maybepromiseany): `await` the
+result, or handle its Promise branch before inspecting the value. Use `getSync()` /
 `getBinarySync()` when a synchronous result is required. The transaction and database entry points
 are covered by the "freshness hit becomes a cold Promise read after abandonment" cases in
 [`test/verification-table.test.ts`](test/verification-table.test.ts).
 
 Writes through a handle opened with `verificationTable: true` invalidate the slot for each written
-key at write time, so a stale version cannot survive them, and a read seeds a slot only through
-such a handle. Once one handle opens a column family with the option, the handles on it that left
-the option unset participate too (see below). Invalidation is also what enables
+key at write time, so a stale version cannot survive them, and a read seeds a slot only through such
+a handle. Once one handle opens a column family with the option, the handles on it that left the
+option unset participate too (see below). Invalidation is also what enables
 [`coordinatedRetry`](#transactionoptions): a conflicting transaction parks on the slot and retries
 once the write intent is released.
 
@@ -2373,8 +2377,7 @@ the main thread are visible to `worker_threads` workers and vice versa.
 
 The table must be sized before the first database is opened, via the
 [`verificationTableEntries`](#dbconfigoptions) config option (default `131072` slots = 1 MB; set to
-`0` to disable). Then open each cached column family with the `verificationTable: true` open
-option:
+`0` to disable). Then open each cached column family with the `verificationTable: true` open option:
 
 ```typescript
 import { RocksDatabase } from '@harperfast/rocksdb-js';
@@ -2389,17 +2392,17 @@ column family of a table); enabling it adds per-write slot invalidation overhead
 
 Participation applies to the whole column family within the process. Once a handle opens a column
 family with `verificationTable: true`, every later handle on it participates too, even one opened
-without the option, so a write through any handle invalidates its key's slot. This lasts until
-every handle on the database closes, or until the column family is opened with an explicit
-`verificationTable: false` after every participating handle on it has closed. While any handle on
-it participates, that explicit `false` throws `ERR_VERIFICATION_TABLE_CONFLICT`. Opening with
+without the option, so a write through any handle invalidates its key's slot. This lasts until every
+handle on the database closes, or until the column family is opened with an explicit
+`verificationTable: false` after every participating handle on it has closed. While any handle on it
+participates, that explicit `false` throws `ERR_VERIFICATION_TABLE_CONFLICT`. Opening with
 `verificationTable: true` throws `ERR_VERIFICATION_TABLE_CONFLICT` while a non-participating handle
-is open on that column family: one opened before any opt-in, or with an explicit `false`. After
-such a handle closes, the same error is thrown while a transaction that wrote to that column family
+is open on that column family: one opened before any opt-in, or with an explicit `false`. After such
+a handle closes, the same error is thrown while a transaction that wrote to that column family
 through such a handle has not yet committed or aborted; retry the open once it finishes. A
 transaction whose writes were abandoned — by `txn.abandonWrites()`, or by a write or commit refused
-with `ERR_COLUMN_FAMILY_DROPPED` — can no longer commit, so it stops blocking the open at that point.
-Transactions and operations on other column families do not block it.
+with `ERR_COLUMN_FAMILY_DROPPED` — can no longer commit, so it stops blocking the open at that
+point. Transactions and operations on other column families do not block it.
 
 ### `db.verifyVersion(key: Key, version: number): boolean`
 
@@ -2455,38 +2458,38 @@ figures and process memory usage:
   consumes physical RAM (RSS) when it is first read (demand paging). Querying a multi-gigabyte log
   can show `memory.mappedBytes` in the gigabytes while actual memory usage barely moves.
 - **Queries are zero-copy.** The iterator returned by `log.query()` reads only each entry's small
-  header; `entry.data` is a `Buffer` view directly into the map (no copy). Payload pages are
-  faulted into memory only if and when the entry data is actually read.
-- **Resident pages are reclaimable.** Because the maps are read-only and file-backed, every
-  resident page is "clean" — the kernel can evict it at any time under memory pressure and re-read
-  it from disk on the next access. Mapped log data therefore lives in the page cache and cannot
-  exhaust memory the way heap allocations can; a full scan of a log larger than RAM will simply
-  cycle pages through the cache.
+  header; `entry.data` is a `Buffer` view directly into the map (no copy). Payload pages are faulted
+  into memory only if and when the entry data is actually read.
+- **Resident pages are reclaimable.** Because the maps are read-only and file-backed, every resident
+  page is "clean" — the kernel can evict it at any time under memory pressure and re-read it from
+  disk on the next access. Mapped log data therefore lives in the page cache and cannot exhaust
+  memory the way heap allocations can; a full scan of a log larger than RAM will simply cycle pages
+  through the cache.
 - **Views are backed by a `SharedArrayBuffer` where the runtime supports it** (Node 24.16+, 26.1+
-  and 27+). V8 counts an external `ArrayBuffer` toward its
-  external-memory limit, and from Node 27 holding more than about twice the heap limit in them
-  forces a full GC on every new one; a shared backing store is not counted. Three things follow:
-  `entry.data.buffer instanceof ArrayBuffer` is false and Node 27's `Blob` rejects it;
-  `structuredClone`/`postMessage` of entry data share the read-only map rather than copying it, so
-  writing to such a clone faults the process (copy with `Buffer.from(entry.data)` first); and a
-  dropped view is unmapped only when ordinary allocation triggers a garbage collection, so an idle
-  worker can keep mappings, including purged files, until it next allocates.
+  and 27+). V8 counts an external `ArrayBuffer` toward its external-memory limit, and from Node 27
+  holding more than about twice the heap limit in them forces a full GC on every new one; a shared
+  backing store is not counted. Three things follow: `entry.data.buffer instanceof ArrayBuffer` is
+  false and Node 27's `Blob` rejects it; `structuredClone`/`postMessage` of entry data share the
+  read-only map rather than copying it, so writing to such a clone faults the process (copy with
+  `Buffer.from(entry.data)` first); and a dropped view is unmapped only when ordinary allocation
+  triggers a garbage collection, so an idle worker can keep mappings, including purged files, until
+  it next allocates.
 
 OS-specific differences:
 
 - **POSIX (Linux and macOS):** The active write file is mapped at the full configured
-  `transactionLogMaxSize` (an anonymous reservation with the file's contents overlaid on top), or
-  at its size when a single transaction pushed it past that target, so `memory.mappedBytes`
+  `transactionLogMaxSize` (an anonymous reservation with the file's contents overlaid on top), or at
+  its size when a single transaction pushed it past that target, so `memory.mappedBytes`
   over-reports the active file; `memory.overlayBytes` is the file-backed portion and is the closer
   proxy for real consumption.
-- **macOS:** Activity Monitor's "Memory" column reports the physical footprint, which excludes
-  clean file-backed pages — mapped log data is essentially invisible there even when resident. Use
-  process RSS (e.g. `process.memoryUsage().rss`, `ps`, or `vmmap <pid>`) to observe it.
+- **macOS:** Activity Monitor's "Memory" column reports the physical footprint, which excludes clean
+  file-backed pages — mapped log data is essentially invisible there even when resident. Use process
+  RSS (e.g. `process.memoryUsage().rss`, `ps`, or `vmmap <pid>`) to observe it.
 - **Linux:** Resident map pages are visible in process RSS, and `/proc/<pid>/smaps` reports exact
   per-file `Rss`/`Pss` for each mapped `.txnlog` file.
-- **Windows:** Maps are created with `CreateFileMapping`/`MapViewOfFile` at the file's current
-  size. There is no overlay mechanism, so `memory.overlayBytes` is always `0`, and the active
-  write file's map is not cached because it is not growable.
+- **Windows:** Maps are created with `CreateFileMapping`/`MapViewOfFile` at the file's current size.
+  There is no overlay mechanism, so `memory.overlayBytes` is always `0`, and the active write file's
+  map is not cached because it is not growable.
 
 ### `db.listLogs(): string[]`
 
@@ -2503,14 +2506,14 @@ const names = db.listLogs();
 Deletes transaction log files older than the `transactionLogRetention` (defaults to 3 days). A file
 is deleted only when it lies entirely at or before the flushed position recorded in `txn.state`, so
 every entry in it is already in RocksDB; that includes the file `txn.state` names and the file
-currently being written, so an idle, fully flushed store is left with no log files. Retention removes
-a contiguous prefix: the first file that is too new or holds an unflushed entry stops the run. When
-the flush position lags — `txn.state` stuck at an old sequence because RocksDB flushing is behind —
-every file after it is retained regardless of age; `purge.retainedUnflushedFiles` reports that case.
-While a backup with `transactionLogs` is copying a store's files, purges of that store are skipped
-(`purge.retentionPins` reports it). On a filesystem that rejects a directory fsync, the store's last
-file is kept, since `txn.state` could not be made durable before deleting it.
-Before deleting any file, the purge records the largest key it held in the log's purge watermark
+currently being written, so an idle, fully flushed store is left with no log files. Retention
+removes a contiguous prefix: the first file that is too new or holds an unflushed entry stops the
+run. When the flush position lags — `txn.state` stuck at an old sequence because RocksDB flushing is
+behind — every file after it is retained regardless of age; `purge.retainedUnflushedFiles` reports
+that case. While a backup with `transactionLogs` is copying a store's files, purges of that store
+are skipped (`purge.retentionPins` reports it). On a filesystem that rejects a directory fsync, the
+store's last file is kept, since `txn.state` could not be made durable before deleting it. Before
+deleting any file, the purge records the largest key it held in the log's purge watermark
 ([`log.getPurgeWatermark()`](#loggetpurgewatermark-transactionlogpurgewatermark)) and makes that
 durable. Use `destroy: true` only to remove the store itself; a log recreated after it starts a new
 watermark history.
@@ -2521,15 +2524,16 @@ watermark history.
   - `destroy?: boolean` When `true`, deletes transaction log stores including all log sequence files
     on disk.
   - `includeEntryCounts?: boolean` When `true`, counts the entries in each deleted log file and
-    returns an array of `{ path, entries }` objects instead of an array of file paths. Counting reads
-    each file before it is removed, so it is only performed when this option is enabled.
+    returns an array of `{ path, entries }` objects instead of an array of file paths. Counting
+    reads each file before it is removed, so it is only performed when this option is enabled.
   - `name?: string` The name of a store to limit the purging to.
 
 The method is overloaded so the return type follows `includeEntryCounts`: by default (omitted or
-`false`) it returns `string[]` — the full path of each log file deleted; when `includeEntryCounts` is
-`true` it returns `{ path: string; entries: number }[]`, each entry being the `path` of the deleted
-log file and the number of `entries` it held. Because of the overloads, the object-array form is
-returned directly when `includeEntryCounts: true` is passed as a literal, with no casting required.
+`false`) it returns `string[]` — the full path of each log file deleted; when `includeEntryCounts`
+is `true` it returns `{ path: string; entries: number }[]`, each entry being the `path` of the
+deleted log file and the number of `entries` it held. Because of the overloads, the object-array
+form is returned directly when `includeEntryCounts: true` is passed as a literal, with no casting
+required.
 
 ```typescript
 const removed = db.purgeLogs();
@@ -2647,12 +2651,12 @@ const later = log.query({ startPosition: endPosition });
   Always set, including on a log nothing has been written to yet.
 - `transaction: { startPosition: { sequence, offset }, timestamp } | undefined` Where that
   transaction's first entry is, and the timestamp each of its entries carries.
-  - It is `undefined` until `endPosition` passes a transaction a query returns that was logged
-    since the process opened the log (so on an empty log, and again after a restart or once every
-    handle on the database has closed and it is reopened), and once retention removes the segment
-    it starts in. A caller that needs it then reads the log forwards.
-  - It can stay `undefined`, or behind, while an earlier transaction is still committing: it
-    follows `endPosition`, not the newest commit.
+  - It is `undefined` until `endPosition` passes a transaction a query returns that was logged since
+    the process opened the log (so on an empty log, and again after a restart or once every handle
+    on the database has closed and it is reopened), and once retention removes the segment it starts
+    in. A caller that needs it then reads the log forwards.
+  - It can stay `undefined`, or behind, while an earlier transaction is still committing: it follows
+    `endPosition`, not the newest commit.
   - Without `transactionLogAbortMarkers`, a logged transaction that then fails to commit stays in
     the log and a query returns it, so it can be the one reported.
 - Both parts are from one publication, so they agree with each other however many threads are
@@ -2660,22 +2664,22 @@ const later = log.query({ startPosition: endPosition });
   `endPosition`, with two exceptions: after a rotation `endPosition` is the start of the next
   segment while the iterator is at the end of the transaction's segment, and transactions marked
   aborted (`transactionLogAbortMarkers`) can lie between, which a query does not return.
-- The value is shared by every handle and thread of the process that uses the log. It does not
-  keep the segment from being purged, and is subject to the same crash-durability limits as any
-  position (see `startPosition`).
+- The value is shared by every handle and thread of the process that uses the log. It does not keep
+  the segment from being purged, and is subject to the same crash-durability limits as any position
+  (see `startPosition`).
 - It takes no lock: it does not wait for a commit, a purge or a `getStats()` call on any thread,
-  including one paused part-way, and its cost does not grow with the number of log files. A
-  commit that moves `endPosition` during the read makes it read again, so the number of
-  repeats is not bounded while commits keep landing inside reads. The one exception to taking no lock is the
-  first read of a log's committed position in a process, which sets the starting position under
-  the log's locks. Use it rather than `getStats()` when reading these often.
+  including one paused part-way, and its cost does not grow with the number of log files. A commit
+  that moves `endPosition` during the read makes it read again, so the number of repeats is not
+  bounded while commits keep landing inside reads. The one exception to taking no lock is the first
+  read of a log's committed position in a process, which sets the starting position under the log's
+  locks. Use it rather than `getStats()` when reading these often.
 - Successive calls never go backwards, until the log is destroyed (`purgeLogs({ destroy: true })`):
   the log that replaces it numbers its files from 1 again. Offset `0` and the offset of a file's
   first entry are the same place, and `endPosition` can report either.
-- Returns `undefined` when the log has no open store: once every handle on its database has
-  closed or its store is closing, and after `purgeLogs({ destroy: true })` until this log next writes or `getStats()` is
-  called on it. A log from a closed handle keeps answering while another handle on the same
-  database is open.
+- Returns `undefined` when the log has no open store: once every handle on its database has closed
+  or its store is closing, and after `purgeLogs({ destroy: true })` until this log next writes or
+  `getStats()` is called on it. A log from a closed handle keeps answering while another handle on
+  the same database is open.
 
 #### `log.getPurgeWatermark(): TransactionLogPurgeWatermark`
 
@@ -2704,8 +2708,8 @@ segment that this handle no longer maps throws `TransactionLogGapError`.
   `purgeLogs({ destroy: true })` until the next write.
 
 The call is synchronous. A read-only or secondary database reads the record from disk on each call.
-The result is a snapshot: a purge can run right after it. To trust what a read returned, read the log
-first and check the watermark afterwards. See
+The result is a snapshot: a purge can run right after it. To trust what a read returned, read the
+log first and check the watermark afterwards. See
 [the purge watermark](docs/transaction-log.md#purge-watermark) for the rules.
 
 ##### `TransactionLogPurgeWatermark`
@@ -2740,14 +2744,14 @@ deleted since the record began, made durable before the call returns.
   release 2.14.0 or that cannot be read, or a directory listing that was incomplete at open.
 - **Already known**: returns the watermark unchanged; `purgedThrough` can be below `baseline`.
 - **Once.** A log that reads unknown again later (its `txn.purged` was removed, for example by the
-  downgrade procedure in [the transaction-log notes](docs/transaction-log.md#purge-watermark)) has
-  a new record, and a baseline for it must also cover everything the earlier watermark covered.
+  downgrade procedure in [the transaction-log notes](docs/transaction-log.md#purge-watermark)) has a
+  new record, and a baseline for it must also cover everything the earlier watermark covered.
 - Throws a `TypeError` unless `baseline` is a finite number at or above 0, an error when the log's
   store is closing or the record cannot be written (the log stays unknown), and
   `ERR_DATABASE_READONLY` on a read-only database. Returns `{ known: false }` when the log has no
-  store, such as after `purgeLogs({ destroy: true })` until the next write. A
-  read-only or secondary database opened after the writer's first open sees the result; one opened
-  before reports unknown until it reopens.
+  store, such as after `purgeLogs({ destroy: true })` until the next write. A read-only or secondary
+  database opened after the writer's first open sees the result; one opened before reports unknown
+  until it reopens.
 
 The call is synchronous and syncs one small file when it changes the record.
 
@@ -2772,8 +2776,8 @@ Returns an iterable/iterator that streams all log entries for the given filter.
   - `until?: TransactionLogIterator` Stops before the unread position of another iterator from a log
     that `equals()` this one, including an entry it has peeked. The bound is exclusive, compares
     segment and offset before filtering, and works across rotation, even when this query starts past
-    it. It resumes when `until` advances. A closed iterator no longer bounds the query. An invalid or
-    foreign-log iterator throws `TypeError` at query creation.
+    it. It resumes when `until` advances. A closed iterator no longer bounds the query. An invalid
+    or foreign-log iterator throws `TypeError` at query creation.
   - `exactStart?: boolean` When `true`, this will only match and iterate starting from a transaction
     with the given start timestamp. Once the specified transaction is found, all subsequent
     transactions will be returned (regardless of whether their timestamp comes before the `start`
@@ -2789,75 +2793,72 @@ Returns an iterable/iterator that streams all log entries for the given filter.
     if included). This is useful for replaying transaction logs on startup where many entries may
     have been written to the log but are no longer considered committed if they were not flushed to
     disk.
-  - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or
-    after this position, in log order, whatever its timestamp. A transaction with an earlier
-    timestamp that commits after the position is still returned, which no `start` timestamp can
-    express. Pass an iterator's `position`, or `log.getLastCommitted().endPosition` to read
-    everything committed after now, including on a log nothing has been written to yet. It
-    combines with `end`, `until` and `readUncommitted`, and throws a `TypeError` with `start`,
-    `exactStart`, `exclusiveStart` or `startFromLastFlushed`. Offset `0` means the start of the
-    segment.
-    - **The position must be one this log returned**: an iterator's `position`, or a position
-      from `getLastCommitted()` or `getStats()`. `query()` does not check that the offset is an entry
+  - `startPosition?: { sequence: number; offset: number }` Returns every committed entry at or after
+    this position, in log order, whatever its timestamp. A transaction with an earlier timestamp
+    that commits after the position is still returned, which no `start` timestamp can express. Pass
+    an iterator's `position`, or `log.getLastCommitted().endPosition` to read everything committed
+    after now, including on a log nothing has been written to yet. It combines with `end`, `until`
+    and `readUncommitted`, and throws a `TypeError` with `start`, `exactStart`, `exclusiveStart` or
+    `startFromLastFlushed`. Offset `0` means the start of the segment.
+    - **The position must be one this log returned**: an iterator's `position`, or a position from
+      `getLastCommitted()` or `getStats()`. `query()` does not check that the offset is an entry
       boundary, and any other value gives undefined results. An entry header (13 bytes: timestamp,
       length, flags) has no checksum or magic number, so an offset inside an entry is read as a
       header: a zero or `NaN` timestamp there reads as the end of the log and the iterator reports
       done at that offset on every pull; a zero or overrunning length throws `CorruptFrameError`;
       anything else is taken as an entry made of the wrong bytes (returned, or skipped when its
-      timestamp or flags say so) and reading continues from its declared end, possibly for
-      several entries. The only offsets rejected (`RangeError`) are between 1 and the segment
-      header size, past the end of a segment that is no longer written to (from the first
-      `next()` when that segment cannot be mapped at `query()`), and past the header of a segment
-      that was never written. A sequence more than one past the newest segment with entries is
-      rejected too; one past it is where the next segment will start, so the query waits there
-      until the writer reaches it. While the committed watermark still names a segment that was
-      removed, a position past that segment's header is rejected with a `RangeError` instead of a
-      gap (a position at its header waits, then reports the gap). That happens after a restart
-      that found the segment of `getStats().lastFlushedPosition` removed and no later segment
-      holding a complete transaction, until the next commit (`getStats().lastCommittedPosition`
-      itself is then such a position), and while a transaction logged before a purge is still
-      uncommitted. Re-anchor on a `RangeError` from a position this log returned as on
-      `TransactionLogGapError`.
-    - A position a `readUncommitted` query returned inside a transaction that is later aborted
-      reads the rest of that transaction as committed: the abort mark is on the transaction's first
-      entry, which a start inside it does not read. Positions from committed reads never fall
-      inside an aborted transaction.
+      timestamp or flags say so) and reading continues from its declared end, possibly for several
+      entries. The only offsets rejected (`RangeError`) are between 1 and the segment header size,
+      past the end of a segment that is no longer written to (from the first `next()` when that
+      segment cannot be mapped at `query()`), and past the header of a segment that was never
+      written. A sequence more than one past the newest segment with entries is rejected too; one
+      past it is where the next segment will start, so the query waits there until the writer
+      reaches it. While the committed watermark still names a segment that was removed, a position
+      past that segment's header is rejected with a `RangeError` instead of a gap (a position at its
+      header waits, then reports the gap). That happens after a restart that found the segment of
+      `getStats().lastFlushedPosition` removed and no later segment holding a complete transaction,
+      until the next commit (`getStats().lastCommittedPosition` itself is then such a position), and
+      while a transaction logged before a purge is still uncommitted. Re-anchor on a `RangeError`
+      from a position this log returned as on `TransactionLogGapError`.
+    - A position a `readUncommitted` query returned inside a transaction that is later aborted reads
+      the rest of that transaction as committed: the abort mark is on the transaction's first entry,
+      which a start inside it does not read. Positions from committed reads never fall inside an
+      aborted transaction.
     - **A position past `getStats().lastFlushedPosition` is not crash-durable.** Log writes are
       synced to disk only before the database flushes, not at each commit. After an OS crash or
-      power loss, the entries after the last sync may be gone, and new entries are written over
-      the same offsets, so a resume from a position past that point gives undefined results. A
-      process crash that the OS survives loses nothing. A caller that keeps positions across a
-      restart must verify the entry it reads there (for example by its timestamp), and re-anchor
-      when it does not match.
+      power loss, the entries after the last sync may be gone, and new entries are written over the
+      same offsets, so a resume from a position past that point gives undefined results. A process
+      crash that the OS survives loses nothing. A caller that keeps positions across a restart must
+      verify the entry it reads there (for example by its timestamp), and re-anchor when it does not
+      match.
     - A position in a segment that retention has purged makes the first `next()` throw
       `TransactionLogGapError`; iteration then continues at the next surviving segment, or at the
-      segment the next commit will be written to. A log handle
-      that still has the purged segment mapped reads it instead, since its entries are still the
-      committed history. A position at the very end of a segment counts as being in it, so it
-      reports a gap once that segment is purged, even though nothing after it was lost.
+      segment the next commit will be written to. A log handle that still has the purged segment
+      mapped reads it instead, since its entries are still the committed history. A position at the
+      very end of a segment counts as being in it, so it reports a gap once that segment is purged,
+      even though nothing after it was lost.
     - A position names a place in one log. A position from another log, or from before
       `purgeLogs({ destroy: true })`, may be accepted and read from an unrelated place.
 
-An unbounded query whose starting segment is temporarily unmappable reports done and retries
-its original position on the next pull.
+An unbounded query whose starting segment is temporarily unmappable reports done and retries its
+original position on the next pull.
 
-`iterator.peek()` returns the next entry without consuming it. Repeated peeks return the same
-result until `next()` consumes it once. A `done` result is not cached, so later appends remain
-visible. Errors propagate as from `next()`.
+`iterator.peek()` returns the next entry without consuming it. Repeated peeks return the same result
+until `next()` consumes it once. A `done` result is not cached, so later appends remain visible.
+Errors propagate as from `next()`.
 
-With `until`, `done: true` means the reader has caught up to the bound as of that pull. Running
-out of readable entries short of the bound throws instead, so an unavailable segment cannot
-silently trigger a handoff. Exact-start queries take the index's stop-to-tail jump only when
-its target does not pass the handoff position.
+With `until`, `done: true` means the reader has caught up to the bound as of that pull. Running out
+of readable entries short of the bound throws instead, so an unavailable segment cannot silently
+trigger a handoff. Exact-start queries take the index's stop-to-tail jump only when its target does
+not pass the handoff position.
 
 `iterator.position` is the `{ sequence, offset }` just after the last entry `next()` returned:
-`sequence` is the log file and `offset` the byte offset in it. Passed as `startPosition`, it
-resumes at the entry after that one, so after an entry whose `endTxn` is `true` it is the position
-just after that transaction. Before the first entry it is where the query started. It does not move
-when `next()` reports done, skips entries it does not return (outside `end`, or aborted), or
-throws; and a peeked entry moves it only once `next()` returns that entry. It is correct when read
-right after each `next()`, including in a `map()` callback over the iterator. Each read returns a
-new object.
+`sequence` is the log file and `offset` the byte offset in it. Passed as `startPosition`, it resumes
+at the entry after that one, so after an entry whose `endTxn` is `true` it is the position just
+after that transaction. Before the first entry it is where the query started. It does not move when
+`next()` reports done, skips entries it does not return (outside `end`, or aborted), or throws; and
+a peeked entry moves it only once `next()` returns that entry. It is correct when read right after
+each `next()`, including in a `map()` callback over the iterator. Each read returns a new object.
 
 ```typescript
 const log = db.useLog('foo');
@@ -2872,11 +2873,11 @@ for (const entry of changes) {
 }
 ```
 
-`iterator.close()` permanently ends the iterator and releases its cached entry and mapping.
-It is idempotent; later `next()` and `peek()` calls report done. Breaking out of `for...of`
-keeps the iterator resumable and does not close it. Destroying a log with
-`purgeLogs({ destroy: true })` invalidates its existing iterators; close them and create new
-iterators for a recreated log, including any `until` bounds.
+`iterator.close()` permanently ends the iterator and releases its cached entry and mapping. It is
+idempotent; later `next()` and `peek()` calls report done. Breaking out of `for...of` keeps the
+iterator resumable and does not close it. Destroying a log with `purgeLogs({ destroy: true })`
+invalidates its existing iterators; close them and create new iterators for a recreated log,
+including any `until` bounds.
 
 ```typescript
 const live = log.query();
@@ -2899,18 +2900,18 @@ These errors leave the iterator usable:
   place; retry after the input becomes readable or the pending transaction commits. Properties:
   `logId` and `position`, identifying where the read stopped.
 - `TransactionLogGapError`: the iterator reached segments it had not read yet and could not read
-  them, usually because retention purged them while the reader lagged. Their entries are not in
-  this log anymore, so a consumer that replicates the log should treat its copy as discontinuous
-  (for example, by resyncing from a full copy) rather than continuing. Properties: `logId` (the
-  last segment read), `resumeLogId` (the segment the next `next()` call reads), and
+  them, usually because retention purged them while the reader lagged. Their entries are not in this
+  log anymore, so a consumer that replicates the log should treat its copy as discontinuous (for
+  example, by resyncing from a full copy) rather than continuing. Properties: `logId` (the last
+  segment read), `resumeLogId` (the segment the next `next()` call reads), and
   `unavailableLogCount`. A new query positioned within the retained segments does not report the
   segments purged before its starting point.
 - `CorruptFrameError` (a `RangeError`): an entry's framing is broken. `resyncPosition` is where
   valid framing resumes, or `undefined` when nothing follows the break.
 
 All three classes are exported from the package. After a gap or corrupt frame, calling `next()`
-again continues past the problem. Other errors, such as a failure to open a segment, do not move
-the iterator, so retrying them without a fix fails the same way.
+again continues past the problem. Other errors, such as a failure to open a segment, do not move the
+iterator, so retrying them without a fix fails the same way.
 
 ```typescript
 const log = db.useLog('foo');
@@ -2933,9 +2934,9 @@ get the total size of all the transaction log sequence files for this log.
 
 #### `log.getStats(): TransactionLogStats`
 
-Returns a detailed statistics snapshot for this transaction log, including file/transaction
-gauges, memory-map usage, recovery positions, purge/retention gauges, and lifetime counters. All
-sizes are in bytes; timestamps are milliseconds since the Unix epoch.
+Returns a detailed statistics snapshot for this transaction log, including file/transaction gauges,
+memory-map usage, recovery positions, purge/retention gauges, and lifetime counters. All sizes are
+in bytes; timestamps are milliseconds since the Unix epoch.
 
 ```typescript
 const log = db.useLog('replication');
@@ -2956,19 +2957,20 @@ stats.totals.transactionsWritten; // lifetime count of transactions written
 > consumption.
 
 `lastCommittedPosition` and `lastCommittedTransaction` (`{ sequence, offset, timestamp }`, or
-`undefined`) are the two parts of [`log.getLastCommitted()`](#loggetlastcommitted-transactionloglastcommitted--undefined)
-as part of this snapshot, for monitoring. Code that reads them to follow the log should call
+`undefined`) are the two parts of
+[`log.getLastCommitted()`](#loggetlastcommitted-transactionloglastcommitted--undefined) as part of
+this snapshot, for monitoring. Code that reads them to follow the log should call
 `log.getLastCommitted()`, which does not take the locks `getStats()` takes.
 
-The `purge.retainedUnflushedFiles` gauge is useful for diagnosing why logs are not being cleaned
-up: a file can be older than the retention period but still retained because its transactions have
-not yet been flushed to RocksDB (purging it would be unsafe for crash recovery). An old, fully
-flushed current file counts as purgeable.
+The `purge.retainedUnflushedFiles` gauge is useful for diagnosing why logs are not being cleaned up:
+a file can be older than the retention period but still retained because its transactions have not
+yet been flushed to RocksDB (purging it would be unsafe for crash recovery). An old, fully flushed
+current file counts as purgeable.
 
 ### Transaction Log Initialization
 
-When a database is opened, `rocksdb-js` will automatically discover the transaction log files. If
-a corrupt transaction log file is detected, the `log.warn` event is emitted on the global
+When a database is opened, `rocksdb-js` will automatically discover the transaction log files. If a
+corrupt transaction log file is detected, the `log.warn` event is emitted on the global
 `RocksDatabase` instance. This should be wired up prior to opening the database.
 
 ```typescript
@@ -3005,14 +3007,14 @@ Returns an object containing all of the information in the log file.
 #### `validateTransactionLogStore(path, options?)`
 
 Validates a transaction log store directory (`<dbDir>/transaction_logs/<name>`): every
-`<sequence>.txnlog` file is checked for a valid header and intact entry framing (using the same
-scan as open-time crash recovery), file-name and sequence continuity are checked, and the
-`txn.state` side file (when present) is checked for shape and a plausible flushed position.
+`<sequence>.txnlog` file is checked for a valid header and intact entry framing (using the same scan
+as open-time crash recovery), file-name and sequence continuity are checked, and the `txn.state`
+side file (when present) is checked for shape and a plausible flushed position.
 
 Validation runs natively on a worker thread and does not require (or open) a database, so it works
 on the store of a closed database and on backup snapshots alike. It resolves with a report rather
-than throwing when the store is invalid — check `result.valid`. It rejects only when `path` does
-not exist or is not a directory.
+than throwing when the store is invalid — check `result.valid`. It rejects only when `path` does not
+exist or is not a directory.
 
 ```typescript
 const result = await validateTransactionLogStore('/path/to/db/transaction_logs/mylog');
@@ -3070,39 +3072,40 @@ Contract:
   `QueryPerformanceCounter` on Windows).
 - **Origin and lifetime**: the origin is unspecified and fixed for the life of the process. Every
   sample taken in the process is in one domain — the main thread and every `worker_threads` worker,
-  including workers started or restarted at any later time, under Node and Bun alike. Samples
-  are not meaningful across processes or restarts, and are unrelated to the Unix epoch: never compare
+  including workers started or restarted at any later time, under Node and Bun alike. Samples are
+  not meaningful across processes or restarts, and are unrelated to the Unix epoch: never compare
   them with `Date.now()`, `db.getMonotonicTimestamp()` or transaction timestamps.
 - **Monotonic, not unique**: a sample taken after another (in real time, on any thread) is `>=` it.
   Two samples can be equal — in the same clock tick, or when two distinct readings round to the same
-  double — so treat `==` as "not later" and pair the sample with a sequence number if strict ordering
-  is required. On Windows, QPC samples from different threads within ±1 native counter tick also
-  have ambiguous ordering; do not use near-equal clock samples alone to prove causality. No
+  double — so treat `==` as "not later" and pair the sample with a sequence number if strict
+  ordering is required. On Windows, QPC samples from different threads within ±1 native counter tick
+  also have ambiguous ordering; do not use near-equal clock samples alone to prove causality. No
   wall-clock ratchet is applied.
 - **Precision**: the double's spacing grows with distance from the origin: about 2 ns at 100 days,
-  61 ns at 10 years, 0.49 µs at 100 years. Conversion error is below 0.51 µs per sample through
-  100 years from the native origin. This is representation precision, not clock accuracy. Rounding is
+  61 ns at 10 years, 0.49 µs at 100 years. Conversion error is below 0.51 µs per sample through 100
+  years from the native origin. This is representation precision, not clock accuracy. Rounding is
   monotone, so distinct readings can only collapse to equality, never invert. The clock's own
   resolution is platform-defined (the C++ duration period is 1 ns on these platforms; actual clock
   resolution can be coarser). The native signed 64-bit nanosecond range is about 292 years in either
   direction from its origin; conversion to `number` does not narrow it.
-- **Independent of the wall clock**: `settimeofday`/NTP steps in either direction do not move it. NTP
-  frequency slew is platform-defined (`CLOCK_MONOTONIC` is slewed; `CLOCK_MONOTONIC_RAW` and
+- **Independent of the wall clock**: `settimeofday`/NTP steps in either direction do not move it.
+  NTP frequency slew is platform-defined (`CLOCK_MONOTONIC` is slewed; `CLOCK_MONOTONIC_RAW` and
   `QueryPerformanceCounter` are not).
 - **Suspend**: whether time the host spends suspended counts is platform-defined — `CLOCK_MONOTONIC`
   excludes it on Linux; current macOS `CLOCK_MONOTONIC_RAW` and Windows QPC include it. Do not
   assume runtime timers (`setTimeout`) use the same suspend policy. Portable suspend-inclusive
   deadlines are not provided by this API.
-- **Cost**: one clock read and a double conversion; no lock, no native allocation, no wall-clock read,
-  no database or log I/O, no per-worker calibration. Safe from any thread. The runtime may allocate a boxed JS number.
+- **Cost**: one clock read and a double conversion; no lock, no native allocation, no wall-clock
+  read, no database or log I/O, no per-worker calibration. Safe from any thread. The runtime may
+  allocate a boxed JS number.
 
 ### `raiseTimestampFloor(timestamp: number): boolean`
 
 Raises the process-wide monotonic timestamp clock — the clock behind
 [`db.getMonotonicTimestamp()`](#dbgetmonotonictimestamp-number), every transaction's initial
-timestamp and therefore every transaction-log batch key — so that every timestamp the process
-issues afterwards is strictly greater than `timestamp` (Unix epoch milliseconds). No database
-handle is needed.
+timestamp and therefore every transaction-log batch key — so that every timestamp the process issues
+afterwards is strictly greater than `timestamp` (Unix epoch milliseconds). No database handle is
+needed.
 
 ```typescript
 import { RocksDatabase, raiseTimestampFloor } from '@harperfast/rocksdb-js';
@@ -3124,11 +3127,11 @@ Contract:
   timestamp already issued, as after a backward clock step. `false` if the clock was already at or
   above it, which is the usual result at a restart. Raising is one-way; a lower value never moves
   the clock back.
-- **Throws** a `TypeError` if `timestamp` is not a number, and a `RangeError` if it is not finite, is
-  not greater than `0`, is not less than `8.64e15`, or is more than ten years ahead of the wall
+- **Throws** a `TypeError` if `timestamp` is not a number, and a `RangeError` if it is not finite,
+  is not greater than `0`, is not less than `8.64e15`, or is more than ten years ahead of the wall
   clock — the same bound `timestampFloorLog` applies to a durable key. An unusable persisted floor
-  therefore fails loudly rather than being ignored. The implausibility error includes the wall
-  clock it was checked against, since a host that booted with an unsynchronized clock trips it too.
+  therefore fails loudly rather than being ignored. The implausibility error includes the wall clock
+  it was checked against, since a host that booted with an unsynchronized clock trips it too.
 - **Process-wide**: it applies to every database and every `worker_threads` worker in the process,
   but not to other processes. Each new process must call it again.
 - **Only issued timestamps**: a transaction constructed before the call keeps its timestamp, and
@@ -3137,12 +3140,12 @@ Contract:
   above it.
 - **Not durable and not a fence**: the floor lives in memory only, and nothing stops a transaction
   constructed concurrently with the call. Persist the floor yourself, and restore it before the
-  process starts any transaction it originates. It composes with `timestampFloorLog` (the clock takes
-  the larger of the two), so keep naming the local log unless the persisted floor already covers
-  every key written to it.
-- **Trusted input only**: the floor is not lowered until the process exits, so a value hours or years
-  ahead holds every timestamp that far ahead of wall time until the clock catches up — and keys
-  written in the meantime raise the next restart's seed with them. Pass only floors this node
+  process starts any transaction it originates. It composes with `timestampFloorLog` (the clock
+  takes the larger of the two), so keep naming the local log unless the persisted floor already
+  covers every key written to it.
+- **Trusted input only**: the floor is not lowered until the process exits, so a value hours or
+  years ahead holds every timestamp that far ahead of wall time until the clock catches up — and
+  keys written in the meantime raise the next restart's seed with them. Pass only floors this node
   persisted itself, never an unvalidated value received from another node.
 
 ### `currentThreadId(): number`
@@ -3183,26 +3186,25 @@ compactions, for all open databases. It throws the first close failure after att
 claimed database; call it again to retry any descriptor whose native teardown did not complete. It
 reports pending destroy-cleanup tombstones without deleting their paths; retry those with an
 explicit `destroy()`. Called from JavaScript that a synchronous database call runs on the same
-thread, it throws "Cannot shut down during a database operation on this thread" and changes
-nothing.
+thread, it throws "Cannot shut down during a database operation on this thread" and changes nothing.
 
 You do not need to call it at exit. When rocksdb-js loads on the main thread, it registers a
 `process.on('exit')` listener that runs the same shutdown, so a `process.exit()` (which skips the
-native cleanup Node runs on a natural exit) still flushes and closes every database, including
-those opened by workers that are still running. That listener reports failures to stderr instead
-of throwing, and sets `process.exitCode` to 1 (unless it is already nonzero) when data may be left
-unflushed: a database another thread was still closing when the shutdown timed out, a final
-flush that failed, or a database left open because `process.exit()` was called from JavaScript
-that a synchronous call on it was running. Afterwards opening a database throws. It
-still runs when an earlier `exit` listener throws. It does not run when the process is killed by a
-signal it does not handle.
+native cleanup Node runs on a natural exit) still flushes and closes every database, including those
+opened by workers that are still running. That listener reports failures to stderr instead of
+throwing, and sets `process.exitCode` to 1 (unless it is already nonzero) when data may be left
+unflushed: a database another thread was still closing when the shutdown timed out, a final flush
+that failed, or a database left open because `process.exit()` was called from JavaScript that a
+synchronous call on it was running. Afterwards opening a database throws. It still runs when an
+earlier `exit` listener throws. It does not run when the process is killed by a signal it does not
+handle.
 
 Like the cleanup on a natural exit, it waits for native work already in flight (a commit, a flush
 waiting out a write stall, or a backup) without a time limit, so `process.exit()` returns only once
 that work finishes.
 
-Because it is registered when rocksdb-js loads, `exit` listeners added later run after databases
-are closed. An `exit` listener that still writes to a database must run first:
+Because it is registered when rocksdb-js loads, `exit` listeners added later run after databases are
+closed. An `exit` listener that still writes to a database must run first:
 
 ```typescript
 process.prependListener('exit', () => {
@@ -3213,8 +3215,8 @@ process.prependListener('exit', () => {
 Set `RocksDatabase.config({ shutdownOnExit: false })` to skip it, for example to leave memtables
 unflushed at `process.exit()` and exercise crash recovery in a test. The listener stays registered
 and does nothing: on a natural exit the runtime's native cleanup still flushes, and whether Bun's
-does at `process.exit()` depends on the Bun release.
-Calling `shutdown()` from your own `exit` listener as well is safe.
+does at `process.exit()` depends on the Bun release. Calling `shutdown()` from your own `exit`
+listener as well is safe.
 
 ### `versions: { 'rocksdb': string; 'rocksdb-js': string }`
 
@@ -3237,13 +3239,14 @@ once written. Unlike a backup, a checkpoint is a normal, writable database: open
 SST and blob files are **hard-linked** when `targetPath` is on the **same filesystem** as the
 database, and **copied** otherwise; other files (such as the `MANIFEST`) are always copied. As a
 result the operation is near-instant on the same filesystem and as costly as a full copy across
-filesystems. The memtable is flushed so the checkpoint includes the latest writes even when the
-WAL is disabled.
+filesystems. The memtable is flushed so the checkpoint includes the latest writes even when the WAL
+is disabled.
 
 Parent directories are created as needed. `targetPath` itself must not already exist — RocksDB
-creates the checkpoint directory — and the call rejects with `Create checkpoint failed: target
-path exists` if it does (other failures, such as a full disk, surface the RocksDB status message).
-The caller is responsible for opening the checkpoint and for eventually deleting the directory.
+creates the checkpoint directory — and the call rejects with
+`Create checkpoint failed: target path exists` if it does (other failures, such as a full disk,
+surface the RocksDB status message). The caller is responsible for opening the checkpoint and for
+eventually deleting the directory.
 
 ```typescript
 const db = RocksDatabase.open('/path/to/database');
@@ -3255,9 +3258,9 @@ const branch = RocksDatabase.open('/path/to/checkpoint');
 
 ## Backups
 
-Backups use RocksDB's `BackupEngine` to capture consistent, incremental, checksum-verified
-snapshots of a database. A backup covers the **entire database** — every column family, the
-manifest, and (by default) the write-ahead log — so it is not scoped to an individual `Store`.
+Backups use RocksDB's `BackupEngine` to capture consistent, incremental, checksum-verified snapshots
+of a database. A backup covers the **entire database** — every column family, the manifest, and (by
+default) the write-ahead log — so it is not scoped to an individual `Store`.
 
 A backup can be written to a local **directory** (incremental, with a management API) or streamed to
 a `WritableStream` as a tar archive with no intermediate copy on disk. See
@@ -3292,13 +3295,12 @@ await backups.restore('/path/to/backups', '/path/to/restored-db');
 
 ### `db.backup(backupDir: string, options?: BackupOptions): Promise<number>`
 
-Creates a new backup of the entire database into `backupDir`, creating parent directories as
-needed, and resolves with the new backup id (a monotonically increasing integer). Subsequent
-backups into the same directory are incremental — unchanged immutable files are shared rather than
-re-copied.
+Creates a new backup of the entire database into `backupDir`, creating parent directories as needed,
+and resolves with the new backup id (a monotonically increasing integer). Subsequent backups into
+the same directory are incremental — unchanged immutable files are shared rather than re-copied.
 
-When the database was opened with `disableWAL`, the memtable is flushed before the backup by
-default so unflushed data is not lost; otherwise flushing follows `options.flushBeforeBackup`.
+When the database was opened with `disableWAL`, the memtable is flushed before the backup by default
+so unflushed data is not lost; otherwise flushing follows `options.flushBeforeBackup`.
 
 `backupDir` must not be the database directory itself or a path beneath it — backing up into the
 live database directory would write backup files on top of RocksDB's own files. Such a call rejects
@@ -3375,10 +3377,11 @@ await db.backup(Writable.toWeb(createWriteStream('/path/to/backup.tar.gz')), { g
 | `transactionLogs`   | `boolean` | `false`                | Include the transaction log stores and their captured replay positions. |
 
 With `transactionLogs: true`, the archive includes `transaction_logs/<store>/` after the database
-files. Both overloads follow the shared [transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots)
-for replay positions. Take a stream backup on the primary: a read-only view cannot stream one
-([#1187](https://github.com/HarperFast/rocksdb-js/issues/1187)).
-Log retention stays pinned while the stream holds its snapshot, so a slow consumer delays log purges.
+files. Both overloads follow the shared
+[transaction log snapshot guidance](docs/backups.md#transaction-log-snapshots) for replay positions.
+Take a stream backup on the primary: a read-only view cannot stream one
+([#1187](https://github.com/HarperFast/rocksdb-js/issues/1187)). Log retention stays pinned while
+the stream holds its snapshot, so a slow consumer delays log purges.
 
 Stream backups are always full snapshots (no incremental sharing), have no `backups.*` management
 API, and **cannot be resumed** — a failed transfer must be restarted from the beginning. See
@@ -3447,14 +3450,14 @@ Deletes all but the newest `keepCount` backups.
 
 ### `backups.verify(backupDir: string, backupId: number, options?: { verifyWithChecksum?: boolean; verifyTables?: boolean; verifyTransactionLogs?: boolean }): Promise<void>`
 
-Verifies a backup's file sizes, and optionally their checksums (which requires reading all
-backed-up data). Resolves if the backup is intact and rejects otherwise.
+Verifies a backup's file sizes, and optionally their checksums (which requires reading all backed-up
+data). Resolves if the backup is intact and rejects otherwise.
 
 When the backup was created with `transactionLogs: true`, the backup's transaction log snapshot
 (`<backupDir>/transaction_logs/<backupId>/`) is also validated with
-[`validateTransactionLogStore`](#validatetransactionlogstorepath-options) in strict mode — every
-log file's header and entry framing must be intact (snapshots are copied on committed entry
-boundaries, so even a torn tail fails verification). Set `verifyTransactionLogs: false` to skip.
+[`validateTransactionLogStore`](#validatetransactionlogstorepath-options) in strict mode — every log
+file's header and entry framing must be intact (snapshots are copied on committed entry boundaries,
+so even a torn tail fails verification). Set `verifyTransactionLogs: false` to skip.
 
 Set `verifyTables: true` (default `false`) to also prove this build can read the backup's table
 files before you restore it. Each SST is opened in turn, one at a time, so file-descriptor use does
@@ -3553,10 +3556,9 @@ Options for `get()`, `getSync()`, and the `getBinary*` methods.
 
 - `options: object`
   - `expectedVersion: number` When set, the [Verification Table](#verification-table) is checked
-    before reading. If the slot holds this version, the read is skipped and the
-    `FRESH_VERSION_FLAG` sentinel is returned. After a database read, the slot is seeded with the
-    version extracted from the value. Requires the handle to be opened with
-    `verificationTable: true`.
+    before reading. If the slot holds this version, the read is skipped and the `FRESH_VERSION_FLAG`
+    sentinel is returned. After a database read, the slot is seeded with the version extracted from
+    the value. Requires the handle to be opened with `verificationTable: true`.
   - `populateVersion: boolean` When `true`, after a database read the verification-table slot is
     seeded with the version extracted from the value, eliminating the need for a separate
     `db.populateVersion()` call on cold reads. Requires the handle to participate in the
@@ -3646,13 +3648,13 @@ Options:
 A one-shot command:
 
 - prints its result to stdout and errors to stderr;
-- exits `0` on success, `1` on failure (including `get` of a missing key, a `query` row that cannot be
-  read, and `verify-logs` finding an invalid store), and `2` on a usage error;
+- exits `0` on success, `1` on failure (including `get` of a missing key, a `query` row that cannot
+  be read, and `verify-logs` finding an invalid store), and `2` on a usage error;
 - opens the database read-only when the command only reads, and read-write only for commands that
   write. A read-only open does not need the lock held by another process that has the database open,
   but it is a point-in-time read: if that process compacts while the command runs, the command can
-  fail and should be retried. To follow a live writer, use a secondary instance
-  (the `secondaryPath` open option);
+  fail and should be retried. To follow a live writer, use a secondary instance (the `secondaryPath`
+  open option);
 - creates a missing database or column family only for `put`, and asks first. It also asks before
   destructive work (`clear`, `purge-logs`, `backups ... restore`, dropping `default`). When stdin is
   not a terminal there is nobody to ask, so pass `--yes`;
@@ -3671,9 +3673,9 @@ rocksdb-js ./data backups ./backups backup
 rocksdb-js ./data clear --yes
 ```
 
-`--json` results are the command's data: `get` prints the value, `query` an array of `{ key, value }`
-(streamed, so large ranges are not buffered), `columns` an array of names, `count` `{ count }`, and
-the other commands an object describing what they did. Binary data is hex encoded.
+`--json` results are the command's data: `get` prints the value, `query` an array of
+`{ key, value }` (streamed, so large ranges are not buffered), `columns` an array of names, `count`
+`{ count }`, and the other commands an object describing what they did. Binary data is hex encoded.
 
 The REPL and one-shot mode share one command table. Available commands:
 
@@ -3707,14 +3709,14 @@ The REPL and one-shot mode share one command table. Available commands:
 ### Benchmarks
 
 `rocksdb-js bench` (or `benchmark`) runs `rocksdb-js-bench` from
-[`@harperfast/rocksdb-js-bench`](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli), which benchmarks published releases,
-passing its arguments through unchanged and exiting with its exit code. `bench run` without
-`--version`, `--versions` or `--missing` benchmarks the release the CLI came from, freshly installed
-from npm rather than the copy you have. If `rocksdb-js-bench` is not on `PATH`, it prints how to
-install it and, in a terminal, offers to run it once through `npm exec`. Run from a rocksdb-js
-checkout, it runs that checkout's `benchmark/cli` build (`pnpm build`) instead, never an installed
-copy. It does not run on Windows. A database directory named `bench` or `benchmark` is addressed as
-`./bench` or `./benchmark`.
+[`@harperfast/rocksdb-js-bench`](https://github.com/HarperFast/rocksdb-js/tree/main/benchmark/cli),
+which benchmarks published releases, passing its arguments through unchanged and exiting with its
+exit code. `bench run` without `--version`, `--versions` or `--missing` benchmarks the release the
+CLI came from, freshly installed from npm rather than the copy you have. If `rocksdb-js-bench` is
+not on `PATH`, it prints how to install it and, in a terminal, offers to run it once through
+`npm exec`. Run from a rocksdb-js checkout, it runs that checkout's `benchmark/cli` build
+(`pnpm build`) instead, never an installed copy. It does not run on Windows. A database directory
+named `bench` or `benchmark` is addressed as `./bench` or `./benchmark`.
 
 ```bash
 rocksdb-js bench run                       # benchmark this release
@@ -3781,8 +3783,8 @@ ROCKSDB_LIBC=musl pnpm rebuild
 
 ### Windows C runtime versions
 
-By default on Windows, `rocksdb-js` is compiled with the `/MT` flag. This will statically link the
-C runtime making the binary self-contained and portable.
+By default on Windows, `rocksdb-js` is compiled with the `/MT` flag. This will statically link the C
+runtime making the binary self-contained and portable.
 
 ### Building RocksDB from Source
 
