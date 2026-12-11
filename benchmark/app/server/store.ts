@@ -36,8 +36,7 @@ interface SuiteManifestRecord {
 	fetchedAt: number;
 }
 
-// Test only: holds each locked read-then-write open this long, so a test can show that concurrent
-// holders on other threads wait rather than read the same state.
+// Test only: holds each locked read-then-write open, so a test can show other threads wait for it.
 const CRITICAL_SECTION_DELAY_MS = Number(process.env.BENCH_TEST_CRITICAL_SECTION_DELAY_MS) || 0;
 
 function criticalSection(): Promise<void> | undefined {
@@ -58,22 +57,15 @@ const suiteManifests = () => table<SuiteManifestRecord>('SuiteManifest');
 const tokens = () => table<TokenRecord>('Token');
 const rateLimits = () => table<RateLimitRecord>('RateLimit');
 
-/**
- * Runs `callback` in a transaction with a fresh context, never the request's: Harper authorizes the
- * first table call made with the request context against the caller's role, and the submitter role
- * grants nothing. The transaction commits on its own, so a quota reservation stands even when the
- * request it admitted later fails. Every table call in this module goes through here.
- */
+/** Every table call in this module goes through here, never the request's context (DESIGN.md). */
 export function inTransaction<T>(callback: (context: Context) => Promise<T>): Promise<T> {
 	const context: Context = {};
 	return transaction(context, () => callback(context));
 }
 
 /**
- * Runs `callback` holding Harper's record lock on `id` of `RateLimit`, which excludes every other
- * holder of that id across this node's worker threads (and across the cluster when the database
- * replicates). The lock is taken first in the transaction, so the reads after it see what the
- * previous holder committed.
+ * Taken first in the transaction, so the reads after it see what the previous holder committed. It
+ * excludes other holders on this node only, unless the cluster has a lock transport (DESIGN.md).
  */
 function underLock<T>(id: string, callback: (context: Context) => Promise<T>): Promise<T> {
 	return inTransaction(async (context) => {

@@ -107,7 +107,7 @@ function describe(errors: ErrorObject[] | null | undefined): string {
 	return error ? `${error.instancePath || '/'} ${error.message ?? 'is invalid'}` : 'is invalid';
 }
 
-/** The document, typed, or a 400 naming the first schema violation. Only schema version 1 exists. */
+/** A 400 naming the first schema violation. Only schema version 1 exists. */
 export function validateDocument(value: unknown): ResultDocument {
 	if (!validateResult(value)) {
 		throw new ApiError(
@@ -119,7 +119,11 @@ export function validateDocument(value: unknown): ResultDocument {
 	return value;
 }
 
-/** The suite manifest read from a published tarball, or a 422 when it is not a usable manifest. */
+/**
+ * A 422 when the manifest is not usable. The manifest is cached for good once it passes, so every
+ * version it names must be one `semver` accepts (`STABLE_VERSION` alone admits leading zeros and
+ * oversized numbers), or each later submit against it would throw in `semver.lt`.
+ */
 export function validateManifest(value: unknown, version: string): RuleManifest {
 	if (!validateManifestShape(value)) {
 		throw new ApiError(
@@ -133,7 +137,13 @@ export function validateManifest(value: unknown, version: string): RuleManifest 
 		([, range]) => semver.validRange(range) === null
 	);
 	const ids = new Set(manifest.benchmarks.map((benchmark) => benchmark.id));
-	if (manifest.version !== version || invalidRange || ids.size !== manifest.benchmarks.length) {
+	if (
+		manifest.version !== version ||
+		semver.valid(manifest.version) === null ||
+		semver.valid(manifest.minimumVersion) === null ||
+		invalidRange ||
+		ids.size !== manifest.benchmarks.length
+	) {
 		throw new ApiError(
 			422,
 			'suite-invalid',
@@ -158,7 +168,6 @@ function statisticsProblem(id: string, name: string, statistics: Statistics): st
 	return undefined;
 }
 
-/** The checks that need no registry: statistic bounds and the recomputed profile hash. */
 export function checkDocument(document: ResultDocument): void {
 	for (const result of document.results) {
 		if (result.status !== 'ok') {
@@ -187,7 +196,6 @@ function sameSet(left: readonly string[], right: readonly string[]): boolean {
 	);
 }
 
-/** Checks the document against its suite's manifest: minimum release, derived features, completeness. */
 export function checkAgainstManifest(document: ResultDocument, manifest: RuleManifest): void {
 	const { version } = document.rocksdbJs;
 	if (semver.lt(version, manifest.minimumVersion)) {

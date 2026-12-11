@@ -5,7 +5,6 @@ export type SubmissionsMode = 'off' | 'owners' | 'on';
 export interface GithubAppCredentials {
 	clientId: string;
 	clientSecret: string;
-	/** PEM-encoded RSA private key of the GitHub App. */
 	privateKey: string;
 	installationId: string;
 }
@@ -73,8 +72,8 @@ function owners(value: string | undefined): Set<number> {
 }
 
 /**
- * Reads the settings from `source` (the component's secrets view). An unset submissions switch is
- * `off`, so a deployment accepts nothing until an owner opens it; a malformed value is refused.
+ * An unset submissions switch is `off`, so a deployment accepts nothing until an owner opens it; a
+ * malformed value is refused.
  */
 export function readSettings(source: (name: SettingName) => string | undefined): Settings {
 	const submissions = source('BENCH_SUBMISSIONS')?.trim() || 'off';
@@ -115,7 +114,6 @@ export function requireGithubApp(settings: Settings): GithubAppCredentials {
 	return settings.githubApp;
 }
 
-/** Refuses a submission the switch does not admit, before any other work. */
 export function assertSubmissionsOpen(settings: Settings, githubId: number): void {
 	if (settings.submissions === 'on') {
 		return;

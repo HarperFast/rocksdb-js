@@ -59,13 +59,23 @@ jobs:
         env:
           DRY_RUN: ${{ inputs.dry-run }}
         run: |
-          unset_names=$(node --input-type=module -e "
+          problems=$(node --input-type=module -e "
             const config = await import('./benchmark/cli/dist/src/config.mjs');
-            const names = ['DEFAULT_SERVER_URL', 'DEFAULT_GITHUB_CLIENT_ID'];
-            console.log(names.filter((name) => !config[name]).join(', '));
+            const problems = [];
+            let url;
+            try {
+              url = new URL(config.DEFAULT_SERVER_URL);
+            } catch {}
+            if (url?.protocol !== 'https:') {
+              problems.push('DEFAULT_SERVER_URL is not an https: URL');
+            }
+            if (typeof config.DEFAULT_GITHUB_CLIENT_ID !== 'string' || !config.DEFAULT_GITHUB_CLIENT_ID.trim()) {
+              problems.push('DEFAULT_GITHUB_CLIENT_ID is empty');
+            }
+            console.log(problems.join('; '));
           ")
-          if [ -n "$unset_names" ]; then
-            message="$unset_names unset in benchmark/cli/src/config.ts; set before publishing"
+          if [ -n "$problems" ]; then
+            message="$problems in benchmark/cli/src/config.ts; set both before publishing"
             if [ "$DRY_RUN" = "true" ]; then
               echo "::warning::$message"
             else

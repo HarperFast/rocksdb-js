@@ -24,7 +24,12 @@ function positiveInteger(value: string, name: string): number {
 	return parsed;
 }
 
-/** Reads the `GET status` query parameters by name. */
+/**
+ * Rows read for one release before the lookup gives up. A miss past it would read as "no run" and
+ * make the CLI re-run the release, so the request fails instead.
+ */
+export const MAX_STATUS_SCAN_ROWS = 100;
+
 export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 	const githubId = positiveInteger(parameters.get('githubId') ?? '', 'githubId');
 	if (githubId === 0) {
@@ -36,6 +41,9 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 	}
 	if (versions.some((version) => !STABLE_VERSION.test(version))) {
 		throw invalid('versions must be comma-separated stable release versions');
+	}
+	if (new Set(versions).size !== versions.length) {
+		throw invalid('versions must not repeat');
 	}
 	const runtime = parameters.get('runtime');
 	if (runtime !== 'node' && runtime !== 'bun') {
@@ -60,25 +68,25 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 	return query;
 }
 
-/**
- * Yields the runs of `query.githubId` for one release, on `query.runtime` and, when set, with
- * `query.profileHash`, newest first.
- */
+/** The runs of `query.githubId` for one release on `query.runtime` (and profile, when set), newest first. */
 export type RunCandidates = (query: StatusQuery, version: string) => AsyncIterable<RunRecord>;
 
-/**
- * The newest visible matching run for each requested release, one entry per requested version in
- * request order, so the answer is complete without paging. Matching is `runMatches` from the rules
- * the CLI shares.
- */
+/** One entry per requested version, in request order, so the answer is complete without paging. */
 export async function readStatus(
 	query: StatusQuery,
 	candidates: RunCandidates
 ): Promise<StatusResponse> {
 	const runtime = { name: query.runtime, major: query.runtimeMajor };
-	const found = new Map<string, RunSummary | null>();
 	const find = async (version: string): Promise<RunSummary | null> => {
+		let scanned = 0;
 		for await (const record of candidates(query, version)) {
+			if (++scanned > MAX_STATUS_SCAN_ROWS) {
+				throw new ApiError(
+					422,
+					'too-many-runs',
+					`More than ${MAX_STATUS_SCAN_ROWS} runs of ${version} to search; narrow the query with profileHash`
+				);
+			}
 			if (record.hidden || (query.profileHash && record.profileHash !== query.profileHash)) {
 				continue;
 			}
@@ -91,10 +99,7 @@ export async function readStatus(
 	};
 	const releases: StatusResponse['releases'] = [];
 	for (const version of query.versions) {
-		if (!found.has(version)) {
-			found.set(version, await find(version));
-		}
-		releases.push({ version, run: found.get(version) ?? null });
+		releases.push({ version, run: await find(version) });
 	}
 	return { releases };
 }

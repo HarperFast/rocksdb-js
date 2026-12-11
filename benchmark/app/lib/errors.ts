@@ -1,4 +1,3 @@
-/** A refusal the API reports to the caller as an `ErrorResponse` with this status and code. */
 export class ApiError extends Error {
 	readonly statusCode: number;
 	readonly code: string;
@@ -11,7 +10,7 @@ export class ApiError extends Error {
 	}
 }
 
-/** GitHub or npm failed, timed out, or answered with something unexpected; the request fails closed. */
+/** GitHub or npm failed or answered unexpectedly; the request fails closed with a 502. */
 export class UpstreamError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);

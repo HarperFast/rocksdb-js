@@ -1,6 +1,6 @@
 import { ApiError } from '../../lib/errors.ts';
 import { type RunRecord, runRecord } from '../../lib/runs.ts';
-import { parseStatusQuery, readStatus } from '../../lib/status.ts';
+import { MAX_STATUS_SCAN_ROWS, parseStatusQuery, readStatus } from '../../lib/status.ts';
 import { MAX_STATUS_VERSIONS, type StatusQuery } from '../../shared/contract.ts';
 import { resultDocument } from '../fixtures.ts';
 import assert from 'node:assert';
@@ -36,6 +36,9 @@ describe('parseStatusQuery', () => {
 			{ ...base, githubId: '0' },
 			{ ...base, githubId: 'alice' },
 			{ ...base, versions: '' },
+			{ ...base, versions: '2.16.1,,2.15.0' },
+			{ ...base, versions: '2.16.1,' },
+			{ ...base, versions: '2.16.1,2.15.0,2.16.1' },
 			{ ...base, versions: '2.16.1,latest' },
 			{ ...base, versions: versions(MAX_STATUS_VERSIONS + 1) },
 			{ ...base, runtime: 'deno' },
@@ -59,7 +62,7 @@ function run(id: string, overrides: Partial<RunRecord>): RunRecord {
 describe('readStatus', () => {
 	const statusQuery: StatusQuery = {
 		githubId: 7,
-		versions: ['2.16.1', '2.15.0', '2.16.1'],
+		versions: ['2.16.1', '2.15.0'],
 		runtime: 'node',
 		mode: 'essential',
 	};
@@ -89,7 +92,6 @@ describe('readStatus', () => {
 			[
 				['2.16.1', 'b'],
 				['2.15.0', null],
-				['2.16.1', 'b'],
 			]
 		);
 		assert.strictEqual(response.releases[0].run?.submittedAt, new Date(2).toISOString());
@@ -115,6 +117,25 @@ describe('readStatus', () => {
 			(await status(records, { profileHash: 'f'.repeat(64) })).response.releases[0].run,
 			null
 		);
+	});
+
+	test('refuses, rather than reporting no run, past the per-release scan bound', async () => {
+		const hidden = (count: number) =>
+			Array.from({ length: count }, (_, i) => run(`h${i}`, { submittedAt: 10 + i, hidden: true }));
+		assert.strictEqual((await status(hidden(MAX_STATUS_SCAN_ROWS))).response.releases[0].run, null);
+		const older = run('older', { submittedAt: 1 });
+		let yielded = 0;
+		await assert.rejects(
+			readStatus(statusQuery, async function* () {
+				for (const record of [...hidden(MAX_STATUS_SCAN_ROWS * 10), older]) {
+					yielded++;
+					yield record;
+				}
+			}),
+			(error) =>
+				error instanceof ApiError && error.statusCode === 422 && error.code === 'too-many-runs'
+		);
+		assert.strictEqual(yielded, MAX_STATUS_SCAN_ROWS + 1);
 	});
 
 	test('summarizes a run as the contract describes', async () => {

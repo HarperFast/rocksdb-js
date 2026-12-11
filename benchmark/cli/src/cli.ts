@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hideCommand } from './commands/hide.ts';
 import { runCommand } from './commands/run.ts';
 import { setupCommand } from './commands/setup.ts';
 import { statusCommand } from './commands/status.ts';
@@ -24,6 +25,7 @@ Commands:
               --out <dir>         where result files go (default: current directory)
               --timeout <min>     per-release deadline in minutes (default: 120)
   submit <file>  Submit a saved result file (--force: even if measured on battery)
+  hide <runId>   Hide one of your runs from status (--unhide: show it again)
   status    Submitted, missing and stale releases for this machine
               --user <login>      anyone's runs (needs no token)
               --all-profiles      every machine profile, not just this one
@@ -62,6 +64,7 @@ async function main(argv: string[]): Promise<number> {
 			runtime: { type: 'string', default: 'node' },
 			submit: { type: 'boolean', default: false },
 			timeout: { type: 'string', default: '120' },
+			unhide: { type: 'boolean', default: false },
 			user: { type: 'string' },
 			version: { type: 'string' },
 			versions: { type: 'string' },
@@ -104,6 +107,11 @@ async function main(argv: string[]): Promise<number> {
 				throw new Error('submit needs a result file');
 			}
 			return submitCommand(rest[0], paths, values.force);
+		case 'hide':
+			if (!rest[0]) {
+				throw new Error('hide needs a run id');
+			}
+			return hideCommand(rest[0], paths, !values.unhide);
 		case 'status':
 			return statusCommand(
 				{ user: values.user, allProfiles: values['all-profiles'], runtime, mode },

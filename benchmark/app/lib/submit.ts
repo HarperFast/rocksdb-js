@@ -22,7 +22,7 @@ export interface ManifestCache {
 
 export interface RunStore {
 	exists(id: string): Promise<boolean>;
-	/** Stores the run and its document together unless the id exists; true when it stored them. */
+	/** False, storing nothing, when the id exists; the run and its document are stored together. */
 	admit(record: RunRecord, document: ResultDocument): Promise<boolean>;
 }
 
@@ -36,7 +36,7 @@ export interface SubmitDeps {
 	runs: RunStore;
 }
 
-/** The caller's current login, or a 403 when the account is not an active HarperFast member. */
+/** The caller's current login. */
 export async function requireMember(
 	github: Pick<GithubClient, 'membership'>,
 	githubId: number
@@ -48,8 +48,29 @@ export async function requireMember(
 	return login;
 }
 
-/** The suite's manifest, from the cache or else from its verified npm tarball, which is then cached. */
-export async function loadManifest(
+// Per cache and worker thread, so concurrent first submits of one suite fetch its tarball once.
+const manifestLoads = new WeakMap<ManifestCache, Map<string, Promise<RuleManifest>>>();
+
+/** From the cache, or else from the suite's verified npm tarball, which is then cached. */
+export function loadManifest(
+	deps: Pick<SubmitDeps, 'npm' | 'manifests' | 'now'>,
+	version: string
+): Promise<RuleManifest> {
+	let loads = manifestLoads.get(deps.manifests);
+	if (!loads) {
+		loads = new Map();
+		manifestLoads.set(deps.manifests, loads);
+	}
+	const pending = loads.get(version);
+	if (pending) {
+		return pending;
+	}
+	const load = readManifest(deps, version).finally(() => loads.delete(version));
+	loads.set(version, load);
+	return load;
+}
+
+async function readManifest(
 	deps: Pick<SubmitDeps, 'npm' | 'manifests' | 'now'>,
 	version: string
 ): Promise<RuleManifest> {
@@ -64,10 +85,10 @@ export async function loadManifest(
 }
 
 /**
- * Admits a result document for `githubId`. Every check runs before anything is stored: the
- * submissions switch, the schema and local checks, the quota (reserved before any GitHub or npm
- * call, so a refused request costs nothing upstream), membership, the npm release, and the suite
- * manifest. Resubmitting a stored document is reported as a duplicate.
+ * Every check runs before anything is stored, and the quota is reserved before any GitHub or npm
+ * call, so a refused request costs nothing upstream. A resubmitted document is answered before the
+ * quota and membership: the caller already holds a valid token for this account, the answer names
+ * only a run id derived from what it sent, and nothing is stored.
  */
 export async function submitRun(
 	deps: SubmitDeps,
@@ -77,12 +98,12 @@ export async function submitRun(
 	assertSubmissionsOpen(deps.settings, githubId);
 	const document = validateDocument(body);
 	checkDocument(document);
-	await reserve(deps.quota, RATE_RULES.submit, githubId, deps.now());
-	const login = await requireMember(deps.github, githubId);
 	const runId = runKey(githubId, document);
 	if (await deps.runs.exists(runId)) {
 		return { created: false, response: { runId, duplicate: true } };
 	}
+	await reserve(deps.quota, RATE_RULES.submit, githubId, deps.now());
+	const login = await requireMember(deps.github, githubId);
 	await verifyRelease(deps.npm, document);
 	checkAgainstManifest(document, await loadManifest(deps, document.suite.version));
 	const created = await deps.runs.admit(

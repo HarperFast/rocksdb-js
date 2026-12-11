@@ -1,4 +1,4 @@
-import { UpstreamError } from './errors.ts';
+import { ApiError, UpstreamError } from './errors.ts';
 import { type BoundedResponse, type Fetch, fetchBounded, isRecord, parseJsonBody } from './http.ts';
 import type { GithubAppCredentials } from './settings.ts';
 import { sign } from 'node:crypto';
@@ -7,7 +7,6 @@ export const GITHUB_ORG = 'HarperFast';
 
 const TIMEOUT_MS = 10_000;
 const MAX_RESPONSE_BYTES = 256 * 1024;
-/** An installation token is reused until this long before GitHub expires it. */
 const INSTALLATION_TOKEN_MARGIN_MS = 5 * 60_000;
 
 export interface GithubUser {
@@ -16,13 +15,13 @@ export interface GithubUser {
 }
 
 export interface Membership {
-	/** The account's current login, or undefined when GitHub no longer has the account. */
+	/** Undefined when GitHub no longer has the account. */
 	login: string | undefined;
 	member: boolean;
 }
 
 export interface GithubClient {
-	/** The user a device-flow token belongs to, or undefined when this App did not issue it. */
+	/** Undefined when this App did not issue `token`. */
 	checkUserToken(token: string): Promise<GithubUser | undefined>;
 	revokeUserToken(token: string): Promise<void>;
 	membership(githubId: number): Promise<Membership>;
@@ -41,8 +40,16 @@ interface CachedInstallationToken {
 	expiresAt: number;
 }
 
+interface Installation {
+	entry: Promise<CachedInstallationToken>;
+	token: CachedInstallationToken;
+}
+
 // Per worker thread; a token minted on another thread is just minted again here.
 const installationTokens = new Map<string, Promise<CachedInstallationToken>>();
+
+/** GitHub refused the cached installation token before it expired, as when it is revoked early. */
+class InstallationTokenRefused extends Error {}
 
 export interface GithubClientOptions {
 	apiUrl: URL;
@@ -94,7 +101,14 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
 	}
 
 	async function mintInstallationToken(): Promise<CachedInstallationToken> {
-		const jwt = mintAppJwt(app.clientId, app.privateKey, now());
+		let jwt: string;
+		try {
+			jwt = mintAppJwt(app.clientId, app.privateKey, now());
+		} catch (error) {
+			throw new ApiError(503, 'not-configured', 'The GitHub App private key is not usable', {
+				cause: error,
+			});
+		}
 		const response = await call(
 			'POST',
 			`app/installations/${app.installationId}/access_tokens`,
@@ -111,27 +125,70 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
 		return { token: body.token, expiresAt };
 	}
 
-	async function installationAuth(): Promise<string> {
+	/**
+	 * One mint at a time per installation: every caller waiting on a mint shares its outcome, so a
+	 * failed mint fails them together instead of each starting another one after it.
+	 */
+	async function installation(): Promise<Installation> {
 		const cached = installationTokens.get(cacheKey);
 		if (cached) {
-			const installation = await cached.catch(() => undefined);
-			if (installation && installation.expiresAt - INSTALLATION_TOKEN_MARGIN_MS > now()) {
-				return `Bearer ${installation.token}`;
+			const token = await cached;
+			if (token.expiresAt - INSTALLATION_TOKEN_MARGIN_MS > now()) {
+				return { entry: cached, token };
 			}
 			if (installationTokens.get(cacheKey) !== cached) {
-				return installationAuth();
+				return installation();
 			}
 		}
-		const pending = mintInstallationToken();
-		installationTokens.set(cacheKey, pending);
-		try {
-			return `Bearer ${(await pending).token}`;
-		} catch (error) {
-			if (installationTokens.get(cacheKey) === pending) {
-				installationTokens.delete(cacheKey);
-			}
-			throw error;
+		const entry = mintInstallationToken();
+		installationTokens.set(cacheKey, entry);
+		entry.catch(() => evict(entry));
+		return { entry, token: await entry };
+	}
+
+	function evict(entry: Promise<CachedInstallationToken>): void {
+		if (installationTokens.get(cacheKey) === entry) {
+			installationTokens.delete(cacheKey);
 		}
+	}
+
+	async function lookupMembership(authorization: string, githubId: number): Promise<Membership> {
+		const userResponse = await call('GET', `user/${githubId}`, authorization);
+		if (userResponse.status === 401) {
+			throw new InstallationTokenRefused();
+		}
+		if (userResponse.status === 404) {
+			return { login: undefined, member: false };
+		}
+		if (userResponse.status !== 200) {
+			throw unexpected('user lookup', userResponse);
+		}
+		const user = parseJsonBody(userResponse, 'GitHub user lookup');
+		if (!isUser(user) || user.id !== githubId) {
+			throw new UpstreamError('GitHub returned an unexpected user');
+		}
+		const membershipResponse = await call(
+			'GET',
+			`orgs/${GITHUB_ORG}/memberships/${encodeURIComponent(user.login)}`,
+			authorization
+		);
+		if (membershipResponse.status === 401) {
+			throw new InstallationTokenRefused();
+		}
+		if (membershipResponse.status === 404) {
+			return { login: user.login, member: false };
+		}
+		if (membershipResponse.status !== 200) {
+			throw unexpected('membership lookup', membershipResponse);
+		}
+		const membership = parseJsonBody(membershipResponse, 'GitHub membership lookup');
+		if (!isRecord(membership) || typeof membership.state !== 'string') {
+			throw new UpstreamError('GitHub returned an unexpected membership');
+		}
+		// The login can change hands between the two calls; the id cannot.
+		const member =
+			membership.state === 'active' && isUser(membership.user) && membership.user.id === githubId;
+		return { login: user.login, member };
 	}
 
 	return {
@@ -167,37 +224,25 @@ export function createGithubClient(options: GithubClientOptions): GithubClient {
 		},
 
 		async membership(githubId) {
-			const authorization = await installationAuth();
-			const userResponse = await call('GET', `user/${githubId}`, authorization);
-			if (userResponse.status === 404) {
-				return { login: undefined, member: false };
+			const first = await installation();
+			try {
+				return await lookupMembership(`Bearer ${first.token.token}`, githubId);
+			} catch (error) {
+				if (!(error instanceof InstallationTokenRefused)) {
+					throw error;
+				}
 			}
-			if (userResponse.status !== 200) {
-				throw unexpected('user lookup', userResponse);
+			evict(first.entry);
+			const fresh = await installation();
+			try {
+				return await lookupMembership(`Bearer ${fresh.token.token}`, githubId);
+			} catch (error) {
+				if (error instanceof InstallationTokenRefused) {
+					evict(fresh.entry);
+					throw new UpstreamError('GitHub refused a newly minted installation token (HTTP 401)');
+				}
+				throw error;
 			}
-			const user = parseJsonBody(userResponse, 'GitHub user lookup');
-			if (!isUser(user) || user.id !== githubId) {
-				throw new UpstreamError('GitHub returned an unexpected user');
-			}
-			const membershipResponse = await call(
-				'GET',
-				`orgs/${GITHUB_ORG}/memberships/${encodeURIComponent(user.login)}`,
-				authorization
-			);
-			if (membershipResponse.status === 404) {
-				return { login: user.login, member: false };
-			}
-			if (membershipResponse.status !== 200) {
-				throw unexpected('membership lookup', membershipResponse);
-			}
-			const membership = parseJsonBody(membershipResponse, 'GitHub membership lookup');
-			if (!isRecord(membership) || typeof membership.state !== 'string') {
-				throw new UpstreamError('GitHub returned an unexpected membership');
-			}
-			// The login can change hands between the two calls; the id cannot.
-			const member =
-				membership.state === 'active' && isUser(membership.user) && membership.user.id === githubId;
-			return { login: user.login, member };
 		},
 	};
 }

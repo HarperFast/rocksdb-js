@@ -35,12 +35,12 @@ export async function fetchBounded(
 		throw new UpstreamError(`${target} failed: ${(error as Error).message}`, { cause: error });
 	}
 	if (response.status >= 300 && response.status < 400) {
-		await response.body?.cancel();
+		await discard(response);
 		throw new UpstreamError(`${target} redirected (HTTP ${response.status})`);
 	}
 	const declared = Number(response.headers.get('content-length'));
 	if (declared > limits.maxBytes) {
-		await response.body?.cancel();
+		await discard(response);
 		throw new UpstreamError(`${target} returned more than ${limits.maxBytes} bytes`);
 	}
 	const chunks: Uint8Array[] = [];
@@ -60,6 +60,13 @@ export async function fetchBounded(
 		throw new UpstreamError(`${target} failed: ${(error as Error).message}`, { cause: error });
 	}
 	return { status: response.status, body: Buffer.concat(chunks) };
+}
+
+/** The request already failed; a body that also fails to cancel changes nothing about why. */
+async function discard(response: Response): Promise<void> {
+	try {
+		await response.body?.cancel();
+	} catch {}
 }
 
 export function parseJsonBody(response: BoundedResponse, what: string): unknown {

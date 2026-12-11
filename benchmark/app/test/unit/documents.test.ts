@@ -136,6 +136,11 @@ describe('validateManifest', () => {
 		assert.deepStrictEqual(validateManifest(suiteManifest(), SUITE_VERSION), suiteManifest());
 	});
 
+	test('refuses a manifest whose own version is not valid semver', () => {
+		const manifest = { ...suiteManifest(), version: '00.1.0' };
+		assert.throws(() => validateManifest(manifest, '00.1.0'), refusedWith(422, 'suite-invalid'));
+	});
+
 	test('refuses a malformed or inconsistent manifest', () => {
 		const mutations: Array<(manifest: any) => void> = [
 			(manifest) => (manifest.version = '0.2.0'),
@@ -144,6 +149,8 @@ describe('validateManifest', () => {
 			(manifest) => delete manifest.minimumVersion,
 			(manifest) => (manifest.benchmarks[0].workloadHash = 'x'),
 			(manifest) => (manifest.package = 'other'),
+			(manifest) => (manifest.minimumVersion = '02.0.0'),
+			(manifest) => (manifest.minimumVersion = '99999999999999999999.0.0'),
 		];
 		for (const mutate of mutations) {
 			const manifest = suiteManifest();

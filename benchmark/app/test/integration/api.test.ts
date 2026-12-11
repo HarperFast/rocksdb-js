@@ -21,6 +21,7 @@ import { type ContextWithHarper, teardownHarper } from '@harperfast/integration-
 import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
 import { after, before, suite, test } from 'node:test';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 const ALICE = 1;
 const BOB = 2;
@@ -129,6 +130,40 @@ suite('results API', (suiteContext) => {
 
 	const hidePath = (runId: string) => ROUTES.runHidden.replace('{runId}', runId);
 
+	async function tokenRecord(token: string): Promise<any> {
+		const [record] = await operation({
+			operation: 'search_by_hash',
+			database: 'data',
+			table: 'Token',
+			hash_values: [hashToken(token)],
+			get_attributes: ['*'],
+		});
+		return record;
+	}
+
+	async function rateLimitKeys(): Promise<string[]> {
+		const rows = await operation({
+			operation: 'search_by_value',
+			database: 'data',
+			table: 'RateLimit',
+			attribute: 'id',
+			value: '*',
+			get_attributes: ['id'],
+		});
+		return rows.map((row: { id: string }) => row.id);
+	}
+
+	/** Polls `check` until it holds, failing after `timeoutMs`. */
+	async function eventually(check: () => Promise<boolean>, what: string, timeoutMs = 10_000) {
+		const deadline = Date.now() + timeoutMs;
+		while (!(await check())) {
+			if (Date.now() > deadline) {
+				assert.fail(`timed out waiting until ${what}`);
+			}
+			await sleep(100);
+		}
+	}
+
 	async function storedRuns(githubId: number): Promise<any[]> {
 		return operation({
 			operation: 'search_by_value',
@@ -160,6 +195,17 @@ suite('results API', (suiteContext) => {
 				],
 			},
 		});
+	});
+
+	test('status refuses repeated versions and meters each client address', async () => {
+		const repeated = await status(ALICE, { versions: '2.16.1,2.15.0,2.16.1' });
+		assert.strictEqual(repeated.status, 400);
+		assert.strictEqual(repeated.body.code, 'invalid-request');
+		const keys = await rateLimitKeys();
+		assert.ok(
+			keys.some((key) => /^status-address:[0-9a-f.:]+:\d+$/.test(key)),
+			JSON.stringify(keys)
+		);
 	});
 
 	test('anonymous writes and reads of the account are refused', async () => {
@@ -207,6 +253,9 @@ suite('results API', (suiteContext) => {
 		const replay = await exchange(ALICE, githubToken);
 		assert.strictEqual(replay.status, 409);
 		assert.strictEqual(replay.body.code, 'token-reused');
+		assert.ok(
+			(await rateLimitKeys()).some((key) => /^exchange-address:[0-9a-f.:]+:\d+$/.test(key))
+		);
 	});
 
 	test("another App's user token is refused by the exchange", async () => {
@@ -412,6 +461,11 @@ suite('results API', (suiteContext) => {
 		}
 		assert.strictEqual((await api('GET', ROUTES.whoami, { token })).status, 401);
 		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
+		await eventually(
+			async () => typeof (await tokenRecord(tokens.get(ALICE)!)).lastUsedAt === 'number',
+			'a used token records its last use'
+		);
+		assert.strictEqual((await tokenRecord(token)).lastUsedAt, null);
 	});
 
 	test('an expired token is refused', async () => {
@@ -503,6 +557,33 @@ suite('results API', (suiteContext) => {
 			200
 		);
 		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
+	});
+
+	test('submit tokens are refused while bench_submitter holds another role', async () => {
+		const users = await operation({ operation: 'list_users' });
+		const adminRole = users.find((user: any) => user.username === ctx.harper.admin.username).role
+			.role;
+		await operation({ operation: 'alter_user', username: 'bench_submitter', role: adminRole });
+		try {
+			await restartSite(ctx, options);
+			const deadline = Date.now() + 3000;
+			while (Date.now() < deadline) {
+				const response = await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) });
+				assert.strictEqual(response.status, 401, JSON.stringify(response.body));
+				await sleep(200);
+			}
+		} finally {
+			await operation({
+				operation: 'alter_user',
+				username: 'bench_submitter',
+				role: 'bench_submitter',
+			});
+			await restartSite(ctx, options);
+		}
+		await eventually(
+			async () => (await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status === 200,
+			'submit tokens work again'
+		);
 	});
 
 	test('closing submissions refuses owners; status still answers', async () => {
