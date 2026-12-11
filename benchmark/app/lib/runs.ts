@@ -11,7 +11,7 @@ export interface RunRecord {
 	rocksdbJsVersion: string;
 	runtimeName: 'node' | 'bun';
 	runtimeVersion: string;
-	/** Undefined only for a version `semver.coerce` cannot read, which result.v1.json refuses. */
+	/** Undefined only for a version without a leading major, which result.v1.json refuses. */
 	runtimeMajor: number | undefined;
 	suiteVersion: string;
 	suiteMode: BenchmarkMode;

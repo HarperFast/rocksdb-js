@@ -202,4 +202,18 @@ describe('loadManifest', () => {
 			suiteManifest()
 		);
 	});
+
+	test('refuses a cached manifest an older validator admitted', async () => {
+		const manifests = memoryManifests();
+		await manifests.put(
+			SUITE_VERSION,
+			{ ...suiteManifest(), minimumVersion: '02.0.0' },
+			'sha512-x',
+			1
+		);
+		const npm = createNpmClient(new URL('http://127.0.0.1:1/'), async () => {
+			throw new Error('unexpected fetch');
+		});
+		await assert.rejects(loadManifest({ npm, manifests, now: () => 1 }, SUITE_VERSION));
+	});
 });
