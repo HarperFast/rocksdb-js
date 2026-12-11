@@ -32,6 +32,8 @@ describe('validateDocument', () => {
 			(document) => delete document.results[0].throughput,
 			(document) => (document.results[2].reason = ''),
 			(document) => (document.results[2].reason = ' \t'),
+			(document) => (document.runtime.version = `24.16.0-${'x'.repeat(57)}`),
+			(document) => (document.runtime.version = '2147483648.0.0'),
 		];
 		for (const mutate of mutations) {
 			const document = resultDocument();
@@ -41,6 +43,14 @@ describe('validateDocument', () => {
 				refusedWith(400, 'invalid-document'),
 				String(mutate)
 			);
+		}
+	});
+
+	test('accepts the longest and highest-major runtime versions it bounds', () => {
+		for (const version of [`24.16.0-${'x'.repeat(56)}`, '999999999.0.0']) {
+			const document = resultDocument();
+			document.runtime.version = version;
+			assert.doesNotThrow(() => validateDocument(document), version);
 		}
 	});
 

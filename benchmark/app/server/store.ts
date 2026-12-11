@@ -176,11 +176,21 @@ export const runStore: RunStore & {
 		if (query.mode === 'full') {
 			conditions.push({ attribute: 'suiteMode', value: 'full' });
 		}
+		if (query.runtimeMajor !== undefined) {
+			conditions.push({ attribute: 'runtimeMajor', value: query.runtimeMajor });
+		}
 		if (query.profileHash) {
 			conditions.push({ attribute: 'profileHash', value: query.profileHash });
 		}
 		return runs().search(
-			{ conditions, sort: { attribute: 'submittedAt', descending: true } },
+			{
+				conditions,
+				sort: {
+					attribute: 'submittedAt',
+					descending: true,
+					next: { attribute: 'id', descending: true },
+				},
+			},
 			context
 		);
 	},

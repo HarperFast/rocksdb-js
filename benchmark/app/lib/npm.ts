@@ -16,7 +16,7 @@ const SUITE_TAR_LIMITS: TarLimits = {
 };
 
 /** From `GET /<name>/<version>`. */
-export interface RegistryVersion {
+interface RegistryVersion {
 	name: string;
 	version: string;
 	integrity: string;
@@ -115,7 +115,7 @@ function sha512Integrity(bytes: Buffer): string {
 	return `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 }
 
-export interface ReleaseClaim {
+interface ReleaseClaim {
 	rocksdbJs: {
 		version: string;
 		integrity: string;
@@ -187,7 +187,7 @@ export async function verifyRelease(npm: NpmClient, claim: ReleaseClaim): Promis
 	}
 }
 
-export interface FetchedSuite {
+interface FetchedSuite {
 	integrity: string;
 	/** The raw `package/dist/manifest.json`, parsed but not yet validated. */
 	manifest: unknown;

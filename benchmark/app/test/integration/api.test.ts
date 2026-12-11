@@ -1,3 +1,5 @@
+import { runRecord } from '../../lib/runs.ts';
+import { MAX_STATUS_REQUEST_ROWS } from '../../lib/status.ts';
 import { hashToken } from '../../lib/tokens.ts';
 import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
 import { hash, resultDocument } from '../fixtures.ts';
@@ -21,6 +23,7 @@ const BOB = 2;
 const CAROL = 3;
 const DAVE = 4;
 const ERIN = 5;
+const FRANK = 6;
 
 interface ApiResult {
 	status: number;
@@ -196,7 +199,7 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual(repeated.body.code, 'invalid-request');
 		const keys = await rateLimitKeys();
 		assert.ok(
-			keys.some((key) => /^status-address:[0-9a-f.:]+:\d+$/.test(key)),
+			keys.some((key) => /^status-address:[0-9a-f.:/]+:\d+$/.test(key)),
 			JSON.stringify(keys)
 		);
 	});
@@ -247,7 +250,7 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual(replay.status, 409);
 		assert.strictEqual(replay.body.code, 'token-reused');
 		assert.ok(
-			(await rateLimitKeys()).some((key) => /^exchange-address:[0-9a-f.:]+:\d+$/.test(key))
+			(await rateLimitKeys()).some((key) => /^exchange-address:[0-9a-f.:/]+:\d+$/.test(key))
 		);
 	});
 
@@ -318,6 +321,27 @@ suite('results API', (suiteContext) => {
 		const full = await status(ALICE, { mode: 'full' });
 		assert.strictEqual(full.status, 200, JSON.stringify(full.body));
 		assert.strictEqual(full.body.releases[0].run, null);
+	});
+
+	test('status queries on the runtime major and breaks submittedAt ties by id', async () => {
+		const row = (id: string, runtimeVersion: string, submittedAt: number) => {
+			const document = resultDocument();
+			document.runtime.version = runtimeVersion;
+			return runRecord(id, FRANK, 'frank', document, submittedAt);
+		};
+		const newerOnOtherMajor = Array.from({ length: MAX_STATUS_REQUEST_ROWS + 1 }, (_, i) =>
+			row(hash(`frank-22-${i}`), '22.18.0', 2000 + i)
+		);
+		const tied = ['1'.repeat(64), 'f'.repeat(64), '8'.repeat(64)];
+		await operation({
+			operation: 'insert',
+			database: 'data',
+			table: 'Run',
+			records: [...newerOnOtherMajor, ...tied.map((id) => row(id, '24.16.0', 1000))],
+		});
+		const response = await status(FRANK, { runtimeMajor: '24' });
+		assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+		assert.strictEqual(response.body.releases[0].run.runId, 'f'.repeat(64));
 	});
 
 	test('only the submitter hides a run, and a hidden run leaves status', async () => {

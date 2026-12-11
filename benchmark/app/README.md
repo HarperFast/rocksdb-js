@@ -94,8 +94,10 @@ scope until those reads are addressed.
 
 The per-address limits key on Harper's client address: the connecting socket's peer, or the source
 address a front proxy passes with the PROXY protocol. A front proxy that passes neither makes every
-client share its address, so those limits then bound all clients together. A request with no address
-skips the per-address limits; the token exchange still has its global and per-account limits.
+client share its address, so those limits then bound all clients together; rollout step 2 checks for
+this. An IPv6 client is limited by its /64 prefix, which one holder controls, and an IPv4-mapped
+IPv6 address by its IPv4 form. A request with no address skips the per-address limits; the token
+exchange still has its global and per-account limits.
 
 1. Set the request body cap in the cluster's root configuration. Harper buffers a request body
    before any handler runs, and a chunked body has no `Content-Length`, so this setting is the only
@@ -111,8 +113,9 @@ skips the per-address limits; the token exchange still has its global and per-ac
    `harper deploy setup=true provider=github-actions project=rocksdb-js-bench`. It writes the trust
    policy that pins `.github/workflows/benchmark-app-deploy.yml` on `main` and the `production`
    environment, and sets the `HARPER_CLI_TARGET` repository variable.
-3. Create the secrets above with `set_secret` and `grants: ["rocksdb-js-bench"]`, and set
-   `BENCH_SUBMISSIONS=owners` with the owners' GitHub ids.
+3. Create the secrets above with `set_secret` and `grants: ["rocksdb-js-bench"]`. Set `BENCH_OWNERS`
+   to the owners' GitHub ids and leave `BENCH_SUBMISSIONS` at `off`: the
+   [rollout checklist](#rollout-checklist) opens submissions in stages.
 4. Merge to `main`; `benchmark-app-deploy.yml` deploys the app.
 
 The `bench_submitter` role comes from `roles.yaml`, which Harper reconciles on every deploy, and the
@@ -134,9 +137,17 @@ Work through these in order. Each gate must pass before the step after it.
 
 1. **One node.** Confirm in Fabric that the cluster has exactly one node (see
    [Cluster setup](#cluster-setup-once)), and deploy the app with `BENCH_SUBMISSIONS=off`.
-2. **Publish the CLI.** Run `publish-benchmark-cli.yml`. It checks only that the CLI's default
+2. **Client addresses.** The per-address limits need Harper to see each client's own address. Set
+   `logging.external.level: debug` in the cluster's root configuration (the level the app's logger
+   writes at), then request `/api/v1/status?githubId=1&versions=2.16.1&runtime=node&mode=essential`
+   from two different networks, such as an office connection and a phone hotspot. Each request logs
+   `Status request from <address>`. The two addresses must differ and match those networks' public
+   addresses. If they are the same, the front end is hiding client addresses, and one client could
+   spend every client's exchange and status allowance: stop and fix the front end first. Set the
+   level back afterwards.
+3. **Publish the CLI.** Run `publish-benchmark-cli.yml`. It checks only that the CLI's default
    server and GitHub App are well-formed, so the steps below are what prove them.
-3. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
+4. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
    fails every submit. Check, from the deployed network, the published suite's version document and
    its `dist.tarball` (the requests `fetchSuiteManifest` makes), and one rocksdb-js version document
    and one of its prebuild version documents (the first requests `verifyRelease` makes):
@@ -150,14 +161,14 @@ Work through these in order. Each gate must pass before the step after it.
 
    All four must answer `200`.
 
-4. **Smoke test with the published CLI** once `BENCH_SUBMISSIONS=owners` is set, as an owner, with
-   `npx @harperfast/rocksdb-js-bench@<published version>` and `ROCKSDB_JS_BENCH_URL` unset, so the
+5. **Smoke test with the published CLI.** Set `BENCH_SUBMISSIONS=owners`, then, as an owner, use
+   `npx @harperfast/rocksdb-js-bench@<published version>` with `ROCKSDB_JS_BENCH_URL` unset, so the
    CLI's own default server, GitHub App and suite manifest are what is exercised:
    - `setup` completes the device flow and the token exchange without asking to confirm a client id;
    - `whoami` reports the owner as a member;
    - `run --version <v> --submit` stores a run;
    - `status` reports that run.
-5. **Open submissions** with `BENCH_SUBMISSIONS=on`, once step 4 has proved the npm manifest path in
+6. **Open submissions** with `BENCH_SUBMISSIONS=on`, once step 5 has proved the npm manifest path in
    production.
 
 ### Recovering from a lost `--revoke-all` response

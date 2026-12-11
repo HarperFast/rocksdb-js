@@ -40,7 +40,6 @@ type ResultEntry =
 	| { id: string; workloadHash: string; status: 'ok'; latency: Statistics; throughput: Statistics }
 	| { id: string; workloadHash: string; status: 'skipped'; reason: string };
 
-/** A submission that passed `result.v1.json`. */
 export interface ResultDocument {
 	schemaVersion: 1;
 	rocksdbJs: {

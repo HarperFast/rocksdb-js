@@ -1,8 +1,7 @@
 import type { RunSummary } from '../shared/contract.ts';
-import type { BenchmarkMode } from '../shared/rules.ts';
+import { type BenchmarkMode, runtimeMajor } from '../shared/rules.ts';
 import type { ResultDocument } from './documents.ts';
 
-/** A `Run` row: the compact summary the public reads use; the document lives in `RunDocument`. */
 export interface RunRecord {
 	id: string;
 	githubId: number;
@@ -12,6 +11,8 @@ export interface RunRecord {
 	rocksdbJsVersion: string;
 	runtimeName: 'node' | 'bun';
 	runtimeVersion: string;
+	/** Undefined only for a version `semver.coerce` cannot read, which result.v1.json refuses. */
+	runtimeMajor: number | undefined;
 	suiteVersion: string;
 	suiteMode: BenchmarkMode;
 	results: RunSummary['results'];
@@ -35,6 +36,7 @@ export function runRecord(
 		rocksdbJsVersion: document.rocksdbJs.version,
 		runtimeName: document.runtime.name,
 		runtimeVersion: document.runtime.version,
+		runtimeMajor: runtimeMajor(document.runtime.version),
 		suiteVersion: document.suite.version,
 		suiteMode: document.suite.mode,
 		results: document.results.map((result) =>
