@@ -4,6 +4,8 @@ import { randomBytes } from 'node:crypto';
 /** Declared in `roles.yaml`, which Harper reconciles on every deploy. */
 export const SUBMITTER_ROLE = 'bench_submitter';
 const ATTEMPTS = 60;
+/** How long a check of the submitter user stands before the next token re-reads it. */
+export const SUBMITTER_RECHECK_MS = 60_000;
 
 export interface ProvisionDeps {
 	/** A Harper operation run without authorization (`server.operation(body, {}, false)`). */
@@ -49,7 +51,7 @@ export async function provisionSubmitter(deps: ProvisionDeps): Promise<boolean> 
 	}
 }
 
-async function verifySubmitter(deps: ProvisionDeps): Promise<boolean> {
+async function verifySubmitter(deps: Pick<ProvisionDeps, 'operation' | 'error'>): Promise<boolean> {
 	const users = await deps.operation({ operation: 'list_users' });
 	const user = Array.isArray(users)
 		? (users as ListedUser[]).find((candidate) => candidate.username === SUBMITTER_USERNAME)
@@ -59,7 +61,35 @@ async function verifySubmitter(deps: ProvisionDeps): Promise<boolean> {
 		return true;
 	}
 	deps.error(
-		`The existing ${SUBMITTER_USERNAME} user ${user ? `has role ${JSON.stringify(role ?? null)} and active ${JSON.stringify(user.active ?? null)}` : 'could not be read back'}; submit tokens stay disabled until it has role ${SUBMITTER_ROLE} and is active`
+		`The existing ${SUBMITTER_USERNAME} user ${user ? `has role ${JSON.stringify(role ?? null)} and active ${JSON.stringify(user.active ?? null)}` : 'could not be read back'}; submit tokens are refused until it has role ${SUBMITTER_ROLE} and is active`
 	);
 	return false;
+}
+
+export interface SubmitterCheckDeps extends Pick<ProvisionDeps, 'operation' | 'error'> {
+	now: () => number;
+}
+
+/**
+ * Whether the submitter user still has exactly the permissionless role and is active, read again
+ * once the previous answer is `SUBMITTER_RECHECK_MS` old. Concurrent callers share one read, and a
+ * read that fails counts as a wrong user.
+ */
+export function submitterCheck(deps: SubmitterCheckDeps): () => Promise<boolean> {
+	let last: { at: number; ready: Promise<boolean> } | undefined;
+	return () => {
+		const now = deps.now();
+		if (!last || now - last.at >= SUBMITTER_RECHECK_MS) {
+			last = {
+				at: now,
+				ready: verifySubmitter(deps).catch((error: unknown) => {
+					deps.error(
+						`Could not read the ${SUBMITTER_USERNAME} user (${(error as Error)?.message}); submit tokens are refused until it can be read`
+					);
+					return false;
+				}),
+			};
+		}
+		return last.ready;
+	};
 }

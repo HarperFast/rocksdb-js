@@ -32,6 +32,11 @@ describe('submitRun', () => {
 
 	after(() => npm.close());
 
+	const slots = (rule: { scope: string }) =>
+		[...deps.quota.counts]
+			.filter(([key]) => key.startsWith(`${rule.scope}:`))
+			.reduce((total, [, count]) => total + count, 0);
+
 	beforeEach(() => {
 		npm.calls.length = 0;
 		memberships.length = 0;
@@ -75,13 +80,30 @@ describe('submitRun', () => {
 		await submitRun(deps, 7, resultDocument());
 		npm.calls.length = 0;
 		memberships.length = 0;
-		const quota = [...deps.quota.counts.values()];
 		const again = await submitRun(deps, 7, resultDocument());
 		assert.strictEqual(again.created, false);
 		assert.strictEqual(again.response.duplicate, true);
 		assert.deepStrictEqual(npm.calls, []);
 		assert.deepStrictEqual(memberships, []);
-		assert.deepStrictEqual([...deps.quota.counts.values()], quota);
+		assert.strictEqual(slots(RATE_RULES.submit), 1);
+		assert.strictEqual(slots(RATE_RULES.submitRequest), 2);
+	});
+
+	test('the request quota refuses a replay before the document is read', async () => {
+		await submitRun(deps, 7, resultDocument());
+		for (let i = 1; i < RATE_RULES.submitRequest.limit; i++) {
+			await submitRun(deps, 7, resultDocument());
+		}
+		let lookups = 0;
+		const exists = deps.runs.exists;
+		deps.runs.exists = (id) => {
+			lookups++;
+			return exists(id);
+		};
+		await assert.rejects(submitRun(deps, 7, {}), refusedWith(429, 'rate-limited'));
+		await assert.rejects(submitRun(deps, 7, resultDocument()), refusedWith(429, 'rate-limited'));
+		assert.strictEqual(lookups, 0);
+		assert.strictEqual(slots(RATE_RULES.submit), 1);
 	});
 
 	test('the submissions switch refuses before any other work', async () => {
@@ -93,12 +115,13 @@ describe('submitRun', () => {
 		assert.deepStrictEqual(memberships, []);
 	});
 
-	test('an invalid document costs no quota and reaches neither GitHub nor npm', async () => {
+	test('an invalid document costs no submit quota and reaches neither GitHub nor npm', async () => {
 		const document = resultDocument();
 		document.machine.cpuCores = 64;
 		await assert.rejects(submitRun(deps, 7, document), refusedWith(422, 'profile-hash-mismatch'));
 		await assert.rejects(submitRun(deps, 7, {}), refusedWith(400, 'invalid-document'));
-		assert.strictEqual(deps.quota.counts.size, 0);
+		assert.strictEqual(slots(RATE_RULES.submit), 0);
+		assert.strictEqual(slots(RATE_RULES.submitRequest), 2);
 		assert.deepStrictEqual(memberships, []);
 		assert.deepStrictEqual(npm.calls, []);
 	});

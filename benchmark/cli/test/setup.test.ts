@@ -1,5 +1,6 @@
 import {
 	AuthorizationDeclined,
+	confirm,
 	installIssuedToken,
 	installToken,
 	obtainToken,
@@ -18,6 +19,7 @@ import { TOKEN_LIMIT_CODE } from '../src/contract.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const serverUrl = new URL('https://bench.example');
@@ -222,13 +224,7 @@ describe('installIssuedToken', () => {
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	it.each([
-		['fails', () => json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502)],
-		[
-			'reports a non-member',
-			() => json({ login: 'octo', githubId: 7, member: false, tokenExpiresAt: null }),
-		],
-	])('saves the token and warns when the confirmation %s', async (_, whoamiResponse) => {
+	function install(whoamiResponse: () => Response) {
 		saveCredentials(paths, 'rjsb_old', serverUrl.href);
 		const warnings: string[] = [];
 		vi.spyOn(console, 'warn').mockImplementation((line) => warnings.push(String(line)));
@@ -237,14 +233,42 @@ describe('installIssuedToken', () => {
 			'DELETE https://bench.example/api/v1/tokens/current': () =>
 				new Response(null, { status: 204 }),
 		});
-		await expect(installIssuedToken(paths, serverUrl, issued, 'rjsb_old', fetch)).resolves.toBe(0);
+		const requests = () => calls.map((call) => `${call.method} ${call.authorization}`);
+		return {
+			result: installIssuedToken(paths, serverUrl, issued, 'rjsb_old', fetch),
+			warnings,
+			requests,
+		};
+	}
+
+	it('saves the token, then revokes the one it replaced once the server accepts it', async () => {
+		const { result, warnings, requests } = install(() =>
+			json({ login: 'octo', githubId: 7, member: false, tokenExpiresAt: null })
+		);
+		await expect(result).resolves.toBe(0);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
-		expect(warnings.join('\n')).toMatch(/Warning/);
-		expect(calls.map((call) => `${call.method} ${call.authorization}`)).toEqual([
-			'GET Bearer rjsb_new',
-			'DELETE Bearer rjsb_old',
-		]);
+		expect(warnings.join('\n')).toMatch(/no longer reports octo as a HarperFast member/);
+		expect(requests()).toEqual(['GET Bearer rjsb_new', 'DELETE Bearer rjsb_old']);
 	});
+
+	it.each([
+		['refused', () => json({ error: 'Invalid token', code: 'unauthorized' }, 401), 1, 'rjsb_old'],
+		[
+			'unconfirmed',
+			() => json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+			0,
+			'rjsb_new',
+		],
+	])(
+		'keeps the replaced token valid when the new one is %s',
+		async (_, whoamiResponse, exitCode, saved) => {
+			const { result, warnings, requests } = install(whoamiResponse);
+			await expect(result).resolves.toBe(exitCode);
+			expect(savedToken(paths, serverUrl)).toBe(saved);
+			expect(warnings.join('\n')).toMatch(/not revoked: both stay valid/);
+			expect(requests()).toEqual(['GET Bearer rjsb_new']);
+		}
+	);
 });
 
 describe('installToken', () => {
@@ -447,6 +471,42 @@ describe('setupCommand', () => {
 		expect(printed).toContain('rocksdb-js-bench setup --revoke-all');
 		expect(printed).toContain('signs out every machine');
 		expect(savedToken(paths, serverUrl)).toBeUndefined();
+	});
+
+	it('restores the terminal before exiting on a signal during the App confirmation', async () => {
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events: string[] = [];
+		const input = Object.assign(new PassThrough(), {
+			isTTY: true,
+			setRawMode: (mode: boolean) => events.push(`raw ${mode}`),
+		});
+		const output = Object.assign(new PassThrough(), { isTTY: true });
+		vi.spyOn(process, 'exit').mockImplementation(((code: number) => {
+			events.push(`exit ${code}`);
+		}) as typeof process.exit);
+		const { fetch } = routedFetch({
+			'GET https://bench.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+		});
+		const listening = new Set(process.listeners('SIGINT'));
+		const setup = setupCommand(
+			paths,
+			{ revokeAll: false },
+			{
+				...dependencies(fetch),
+				defaults: { serverUrl: undefined, clientId: undefined },
+				confirm: (question) => confirm(question, { input, output }),
+			}
+		);
+		await vi.waitFor(() => expect(events).toContain('raw true'));
+		for (const listener of process.listeners('SIGINT').filter((l) => !listening.has(l))) {
+			(listener as (signal: NodeJS.Signals) => void)('SIGINT');
+		}
+		await expect(setup).resolves.toBe(1);
+		expect(events.indexOf('raw false')).toBeGreaterThan(0);
+		expect(events.indexOf('raw false')).toBeLessThan(events.indexOf('exit 130'));
+		expect(process.listeners('SIGINT').filter((l) => !listening.has(l))).toEqual([]);
 	});
 
 	it('refuses --revoke-all without a terminal', async () => {

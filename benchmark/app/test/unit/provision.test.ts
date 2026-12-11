@@ -1,4 +1,9 @@
-import { provisionSubmitter, SUBMITTER_ROLE } from '../../lib/provision.ts';
+import {
+	provisionSubmitter,
+	SUBMITTER_RECHECK_MS,
+	SUBMITTER_ROLE,
+	submitterCheck,
+} from '../../lib/provision.ts';
 import { SUBMITTER_USERNAME } from '../../lib/tokens.ts';
 import assert from 'node:assert';
 import { describe, test } from 'node:test';
@@ -62,12 +67,56 @@ describe('provisionSubmitter', () => {
 			const { deps, errors } = harness([statusError(409)], listed);
 			assert.strictEqual(await provisionSubmitter(deps), false);
 			assert.strictEqual(errors.length, 1);
-			assert.match(errors[0], /submit tokens stay disabled/);
+			assert.match(errors[0], /submit tokens are refused/);
 		});
 	}
 
 	test('propagates any other failure', async () => {
 		const { deps } = harness([statusError(500)], []);
 		await assert.rejects(provisionSubmitter(deps), /HTTP 500/);
+	});
+});
+
+describe('submitterCheck', () => {
+	function checked(listed: () => unknown) {
+		const clock = { now: 0 };
+		let reads = 0;
+		const errors: string[] = [];
+		const check = submitterCheck({
+			async operation() {
+				reads++;
+				return listed();
+			},
+			error: (message) => errors.push(message),
+			now: () => clock.now,
+		});
+		return { check, clock, errors, reads: () => reads };
+	}
+
+	test('re-reads the user once the last answer is a minute old, sharing each read', async () => {
+		let users = existing({});
+		const { check, clock, reads } = checked(() => users);
+		assert.deepStrictEqual(await Promise.all([check(), check()]), [true, true]);
+		users = existing({ role: { role: 'super_user' } });
+		clock.now = SUBMITTER_RECHECK_MS - 1;
+		assert.strictEqual(await check(), true);
+		assert.strictEqual(reads(), 1);
+		clock.now = SUBMITTER_RECHECK_MS;
+		assert.strictEqual(await check(), false);
+		users = existing({ active: false });
+		clock.now = 2 * SUBMITTER_RECHECK_MS;
+		assert.strictEqual(await check(), false);
+		users = existing({});
+		clock.now = 3 * SUBMITTER_RECHECK_MS;
+		assert.strictEqual(await check(), true);
+		assert.strictEqual(reads(), 4);
+	});
+
+	test('refuses while the user cannot be read', async () => {
+		const { check, errors } = checked(() => {
+			throw new Error('down');
+		});
+		assert.strictEqual(await check(), false);
+		assert.match(errors[0], /down/);
 	});
 });

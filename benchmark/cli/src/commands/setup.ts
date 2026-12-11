@@ -17,6 +17,41 @@ import { createInterface } from 'node:readline/promises';
 // A signal's default exit would skip restoring the terminal, leaving it without echo.
 const PROMPT_SIGNALS = ['SIGHUP', 'SIGINT', 'SIGTERM'] as const;
 
+// Innermost last: what a nested prompt changed is undone before what its caller changed.
+const signalCleanups: Array<() => void> = [];
+
+function exitForSignal(signal: NodeJS.Signals): void {
+	for (const cleanup of signalCleanups.toReversed()) {
+		cleanup();
+	}
+	console.error('\nCancelled.');
+	process.exit(128 + (osConstants.signals[signal] ?? 0));
+}
+
+/**
+ * Runs `work`, exiting with the signal's status if one arrives first, after `cleanup` and those of
+ * any enclosing calls have run. Nested calls share one handler, so none exits before an inner
+ * cleanup has restored the terminal.
+ */
+async function exitOnSignal<T>(work: () => Promise<T>, cleanup: () => void = () => {}): Promise<T> {
+	if (signalCleanups.length === 0) {
+		for (const signal of PROMPT_SIGNALS) {
+			process.on(signal, exitForSignal);
+		}
+	}
+	signalCleanups.push(cleanup);
+	try {
+		return await work();
+	} finally {
+		signalCleanups.splice(signalCleanups.lastIndexOf(cleanup), 1);
+		if (signalCleanups.length === 0) {
+			for (const signal of PROMPT_SIGNALS) {
+				process.off(signal, exitForSignal);
+			}
+		}
+	}
+}
+
 async function readStdin(): Promise<string> {
 	let text = '';
 	for await (const chunk of process.stdin) {
@@ -25,47 +60,35 @@ async function readStdin(): Promise<string> {
 	return text;
 }
 
-async function confirm(question: string): Promise<boolean> {
-	const rl = createInterface({ input: process.stdin, output: process.stdout });
+export interface PromptStreams {
+	input: NodeJS.ReadableStream;
+	output: NodeJS.WritableStream;
+}
+
+export async function confirm(
+	question: string,
+	streams: PromptStreams = { input: process.stdin, output: process.stdout }
+): Promise<boolean> {
+	const rl = createInterface(streams);
 	// A hung-up terminal reports an `error` (also from the mode change on close) and never answers.
 	const hangUp = new AbortController();
 	rl.on('error', (error) => hangUp.abort(error));
-	// Readline puts a terminal in raw mode; closing it is what restores the terminal.
-	const onSignal = (signal: NodeJS.Signals) => {
-		rl.close();
-		process.exit(128 + (osConstants.signals[signal] ?? 0));
-	};
-	for (const signal of PROMPT_SIGNALS) {
-		process.on(signal, onSignal);
-	}
 	try {
-		const answer = await rl.question(question, { signal: hangUp.signal }).catch((error) => {
-			throw new Error('Cancelled', { cause: error });
-		});
+		// Readline puts a terminal in raw mode; closing it is what restores the terminal. Closing
+		// leaves the question pending, so it is also aborted.
+		const answer = await exitOnSignal(
+			() =>
+				rl.question(question, { signal: hangUp.signal }).catch((error) => {
+					throw new Error('Cancelled', { cause: error });
+				}),
+			() => {
+				rl.close();
+				hangUp.abort();
+			}
+		);
 		return /^y(es)?$/i.test(answer.trim());
 	} finally {
-		for (const signal of PROMPT_SIGNALS) {
-			process.off(signal, onSignal);
-		}
 		rl.close();
-	}
-}
-
-/** Exits as the prompts do on a signal, so an interrupted wait reports the signal in its status. */
-async function exitOnSignal<T>(work: () => Promise<T>): Promise<T> {
-	const onSignal = (signal: NodeJS.Signals) => {
-		console.error('\nCancelled.');
-		process.exit(128 + (osConstants.signals[signal] ?? 0));
-	};
-	for (const signal of PROMPT_SIGNALS) {
-		process.on(signal, onSignal);
-	}
-	try {
-		return await work();
-	} finally {
-		for (const signal of PROMPT_SIGNALS) {
-			process.off(signal, onSignal);
-		}
 	}
 }
 
@@ -172,8 +195,9 @@ export async function obtainToken(
 
 /**
  * Saves a token the exchange just issued. The exchange already proved membership, and the server may
- * have revoked every other token in issuing it, so the token is saved before anything else can fail;
- * `whoami` only confirms it, and a failure there warns.
+ * have revoked every other token in issuing it, so the token is saved before anything else can fail.
+ * The token it replaced is revoked only once `whoami` accepts the new one; until then both stay
+ * valid, and a refused new token fails the command.
  */
 export async function installIssuedToken(
 	paths: Paths,
@@ -184,16 +208,34 @@ export async function installIssuedToken(
 ): Promise<number> {
 	saveCredentials(paths, issued.token, serverUrl.href);
 	console.log(`Saved the token for ${issued.login} to ${paths.configFile}`);
+	let identity;
 	try {
-		const identity = await whoami(credentialsFor(serverUrl, issued.token), doFetch);
-		if (!identity.member) {
+		identity = await whoami(credentialsFor(serverUrl, issued.token), doFetch);
+	} catch (error) {
+		const refused = error instanceof ApiError && error.status === 401;
+		const restore = refused && replaced !== undefined && replaced !== issued.token;
+		if (restore) {
+			// The refused token is useless where it is saved; the replaced one still works.
+			saveCredentials(paths, replaced, serverUrl.href);
+		}
+		console.warn(
+			restore
+				? `The server refused the new token (${(error as Error).message}); the previous token is saved again.`
+				: refused
+					? `The server refused the new token (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it again.`
+					: `Warning: could not confirm the new token with the server (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
+		);
+		if (replaced && replaced !== issued.token) {
 			console.warn(
-				`Warning: the server no longer reports ${identity.login} as a HarperFast member; submissions will be refused.`
+				'The token it replaced was not revoked: both stay valid until they expire. Run `rocksdb-js-bench setup` again if the new one keeps failing.'
 			);
 		}
-	} catch (error) {
+		warnEnvironmentToken();
+		return refused ? 1 : 0;
+	}
+	if (!identity.member) {
 		console.warn(
-			`Warning: could not confirm the new token with the server (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
+			`Warning: the server no longer reports ${identity.login} as a HarperFast member; submissions will be refused.`
 		);
 	}
 	await retire(serverUrl, issued.token, replaced, doFetch);
@@ -252,6 +294,10 @@ async function retire(
 			}
 		}
 	}
+	warnEnvironmentToken();
+}
+
+function warnEnvironmentToken(): void {
 	if (process.env[TOKEN_KEY]) {
 		console.warn(`Warning: ${TOKEN_KEY} is set in your environment and overrides the saved token.`);
 	}

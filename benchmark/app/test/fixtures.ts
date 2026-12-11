@@ -1,4 +1,3 @@
-/** A synthetic suite manifest and a result document that is a complete run of it. */
 import type { ResultDocument, Statistics } from '../lib/documents.ts';
 import { computeProfileHash, prebuildName, type RuleManifest } from '../shared/rules.ts';
 import { createHash } from 'node:crypto';

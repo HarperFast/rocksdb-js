@@ -168,7 +168,28 @@ function statisticsProblem(id: string, name: string, statistics: Statistics): st
 	return undefined;
 }
 
+/**
+ * `STABLE_VERSION` admits leading zeros and oversized numbers, which npm never publishes; refusing
+ * them here keeps such a document from spending the submit quota on a registry lookup.
+ */
+function nonCanonicalVersion(document: ResultDocument): string | undefined {
+	const versions = {
+		'rocksdbJs.version': document.rocksdbJs.version,
+		'rocksdbJs.prebuild.version': document.rocksdbJs.prebuild.version,
+		'suite.version': document.suite.version,
+	};
+	return Object.entries(versions).find(([, version]) => semver.valid(version) !== version)?.[0];
+}
+
 export function checkDocument(document: ResultDocument): void {
+	const field = nonCanonicalVersion(document);
+	if (field) {
+		throw new ApiError(
+			400,
+			'invalid-document',
+			`Result document /${field.replaceAll('.', '/')} is not a valid version`
+		);
+	}
 	for (const result of document.results) {
 		if (result.status !== 'ok') {
 			continue;

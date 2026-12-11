@@ -1,4 +1,3 @@
-/** Local stand-ins for the GitHub API and the npm registry, served over real HTTP. */
 import { INTEGRITY, RELEASE_VERSION, SUITE_VERSION, suiteManifest } from './fixtures.ts';
 import { createHash, generateKeyPairSync, verify } from 'node:crypto';
 import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -78,8 +77,11 @@ export const GITHUB_APP = {
 export interface GithubMock extends MockServer {
 	privateKey: string;
 	accounts: Map<number, GithubAccount>;
-	/** Device-flow user tokens: token → account id and the client id of the App that issued it. */
-	userTokens: Map<string, { accountId: number; clientId: string }>;
+	/**
+	 * Device-flow user tokens: token → account id and the client id of the App that issued it, and
+	 * an `app` for the token check to report in place of that App's.
+	 */
+	userTokens: Map<string, { accountId: number; clientId: string; reportedApp?: unknown }>;
 	revoked: string[];
 	/** Installation tokens GitHub has minted, oldest first. */
 	installationTokens: string[];
@@ -174,7 +176,7 @@ export async function startGithubMock(): Promise<GithubMock> {
 				body: {
 					token: accessToken,
 					user: { id: account.id, login: account.login },
-					app: { client_id: GITHUB_APP.clientId },
+					app: 'reportedApp' in issued ? issued.reportedApp : { client_id: GITHUB_APP.clientId },
 				},
 			};
 		}

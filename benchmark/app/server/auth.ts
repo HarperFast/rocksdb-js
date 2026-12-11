@@ -11,13 +11,18 @@ import { credentialRejectionError, logger } from 'harper';
 
 /**
  * Claims only this site's tokens; any other bearer token falls through to Harper. Not cacheable, so
- * a revoked token stops working on its next request.
+ * a revoked token stops working on its next request. Every token is refused while `submitterReady`
+ * reports the submitter user has another role or is inactive.
  */
 export async function validateBearerToken(
-	token: string
+	token: string,
+	submitterReady: () => Promise<boolean>
 ): Promise<{ username: string; authExpiresAt: number; authCacheable: false } | null> {
 	if (!token.startsWith(TOKEN_PREFIX)) {
 		return null;
+	}
+	if (!(await submitterReady())) {
+		throw credentialRejectionError('Submit tokens are disabled on this server', 503);
 	}
 	const record = await activeToken(tokenStore, token, Date.now());
 	if (!record) {

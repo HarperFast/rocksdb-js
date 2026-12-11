@@ -20,9 +20,13 @@ export const RATE_RULES = {
 	exchangeAccount: { scope: 'exchange-account', limit: 20, windowMs: DAY },
 	/** Membership-checked requests other than submissions (`whoami`, hiding a run). */
 	account: { scope: 'account', limit: 600, windowMs: HOUR },
+	/** Every submit request, taken before the document is read, so a replayed document is metered. */
+	submitRequest: { scope: 'submit-request', limit: 600, windowMs: HOUR },
+	/** Submissions that reach GitHub and npm. */
 	submit: { scope: 'submit', limit: 120, windowMs: HOUR },
 	/** Anonymous status reads per client address; each can scan and return many runs. */
 	statusAddress: { scope: 'status-address', limit: 300, windowMs: HOUR },
+	statusUnaddressed: { scope: 'status-unaddressed', limit: 1200, windowMs: HOUR },
 } as const satisfies Record<string, RateRule>;
 
 export const LONGEST_WINDOW_MS = DAY;
@@ -50,16 +54,20 @@ export async function reserve(
 }
 
 /**
- * A request with no client address skips the rule rather than sharing one key with every other such
- * request, which would let a few of them lock out all the rest.
+ * A request with no client address takes a slot of `unaddressed`, shared by every such request, or
+ * skips the limit when there is none: a shared key lets a few of those requests lock out all the
+ * rest, so it suits only a route that has no other bound.
  */
 export async function reserveForAddress(
 	store: CounterStore,
 	rule: RateRule,
 	address: string | undefined,
-	now: number
+	now: number,
+	unaddressed?: RateRule
 ): Promise<void> {
 	if (address) {
 		await reserve(store, rule, address, now);
+	} else if (unaddressed) {
+		await reserve(store, unaddressed, 'all', now);
 	}
 }

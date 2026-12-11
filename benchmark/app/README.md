@@ -116,14 +116,49 @@ keeps; the user is only reached through the bearer validator). A `bench_submitte
 exists with any other role, or inactive, is not used: submit tokens stay refused and the app logs an
 error until the user is fixed and the app restarted. Nothing else needs a manual operation.
 
-Before the owner's first submit, check from the deployed network that the registry serves a
-per-version document for a scoped package without a redirect, and that its `dist.tarball` does too.
-The site refuses every redirect, so a 3xx from either fails every submit:
+Each worker thread also re-reads the user at least once a minute while serving submit tokens. Within
+a minute of the user gaining another role or being deactivated, every submit token is refused with
+`503`, and an error is logged; within a minute of the user being put back, tokens work again without
+a restart.
 
-```sh
-curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js/<version>' | head -1
-curl -sS -i --max-redirs 0 '<dist.tarball from that document>' | head -1
-```
+## Rollout checklist
 
-Both must answer `200`. Open the switch to everyone with `BENCH_SUBMISSIONS=on` once an owner's
-first submit has proved the npm manifest path in production.
+Work through these in order. Each gate must pass before the step after it.
+
+1. **One node, or a lock transport.** Before setting `BENCH_SUBMISSIONS` to anything but `off`,
+   confirm in Fabric that the cluster has exactly one node, or that it replicates through a cluster
+   lock transport (see [Cluster setup](#cluster-setup-once)). Without either, the limits and
+   single-use checks above hold per node only.
+2. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
+   fails every submit. Check, from the deployed network, the suite's version document and its
+   `dist.tarball` (the requests `fetchSuiteManifest` makes), and one rocksdb-js version document
+   (the first request `verifyRelease` makes):
+
+   ```sh
+   curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js-bench/<suite version>' | head -1
+   curl -sS -i --max-redirs 0 '<dist.tarball from that document>' | head -1
+   curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js/<rocksdb-js version>' | head -1
+   ```
+
+   All three must answer `200`.
+
+3. **Smoke test the deployed site** with `BENCH_SUBMISSIONS=owners`, from a checkout's build of the
+   CLI (`pnpm build:bench-cli`) with `ROCKSDB_JS_BENCH_URL` set to the deployed origin, before the
+   first real publish of the CLI (`publish-benchmark-cli.yml` checks only that its defaults are
+   well-formed):
+   - `rocksdb-js-bench setup` completes the device flow and the token exchange, and confirm the
+     client id it shows is the HarperFast App's;
+   - `rocksdb-js-bench whoami` reports the owner as a member;
+   - `rocksdb-js-bench run --version <v> --submit` as an owner stores a run;
+   - `rocksdb-js-bench status` reports that run.
+4. **Open submissions** with `BENCH_SUBMISSIONS=on`, once step 3 has proved the npm manifest path in
+   production.
+
+### Recovering from a lost `--revoke-all` response
+
+`setup --revoke-all` revokes every token the account holds and issues the new one in a single
+request. If the response never reaches the CLI (a dropped connection, or saving the token fails),
+every machine is signed out and the new token is lost. Run `rocksdb-js-bench setup` again: the
+account then holds only the lost token, so a plain `setup` succeeds, and the lost token expires on
+its own. Each run spends one of the account's 20 token exchanges a day, so after that many the
+account must wait for the next day.

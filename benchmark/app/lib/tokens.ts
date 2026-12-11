@@ -7,6 +7,8 @@ export const TOKEN_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_ACTIVE_TOKENS = 10;
 /** The Harper user every submit token authenticates as; its role grants nothing. */
 export const SUBMITTER_USERNAME = 'bench_submitter';
+/** How stale `lastUsedAt` may be before a request writes it again. */
+export const LAST_USE_INTERVAL_MS = 60 * 60 * 1000;
 
 const TOKEN_PATTERN = new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
@@ -77,7 +79,7 @@ export async function activeToken(
 /**
  * The token a request carries. `request.user` only proves the bearer validator claimed the request,
  * so the GitHub id comes from re-reading the token. Nothing decides anything by `lastUsedAt`, so
- * recording it never delays or fails the request.
+ * recording it never delays or fails the request, and it is written at most once an interval.
  */
 export async function authenticateBearer(
 	tokens: TokenLookup,
@@ -93,7 +95,10 @@ export async function authenticateBearer(
 	if (!record) {
 		throw new ApiError(401, 'unauthorized', 'A valid submit token is required');
 	}
-	if (options.recordUse) {
+	if (
+		options.recordUse &&
+		(record.lastUsedAt == null || now - record.lastUsedAt > LAST_USE_INTERVAL_MS)
+	) {
 		Promise.resolve()
 			.then(() => tokens.touch(record.id, now))
 			.catch(options.onRecordError);

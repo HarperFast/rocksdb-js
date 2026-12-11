@@ -122,7 +122,13 @@ export class Status extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const query = parseStatusQuery(target);
-			await reserveForAddress(counters, RATE_RULES.statusAddress, context.ip, Date.now());
+			await reserveForAddress(
+				counters,
+				RATE_RULES.statusAddress,
+				context.ip,
+				Date.now(),
+				RATE_RULES.statusUnaddressed
+			);
 			const response = await inTransaction((context) =>
 				readStatus(query, (statusQuery, version) =>
 					runStore.candidates(statusQuery, version, context)

@@ -111,7 +111,7 @@ export function createNpmClient(registry: URL, doFetch?: Fetch): NpmClient {
 	};
 }
 
-export function sha512Integrity(bytes: Buffer): string {
+function sha512Integrity(bytes: Buffer): string {
 	return `sha512-${createHash('sha512').update(bytes).digest('base64')}`;
 }
 
