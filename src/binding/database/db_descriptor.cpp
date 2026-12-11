@@ -382,7 +382,36 @@ private:
  */
 class TransactionLogEventListener : public rocksdb::EventListener {
 public:
-	TransactionLogEventListener(std::shared_ptr<DBEventListenerState> state) : state(std::move(state)) {}
+	TransactionLogEventListener(
+		std::shared_ptr<DBEventListenerState> state,
+		std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory
+	) : state(std::move(state)), compactionFilterFactory(std::move(compactionFilterFactory)) {}
+
+	void OnSubcompactionBegin(const rocksdb::SubcompactionJobInfo&) override {
+		if (this->compactionFilterFactory) {
+			RecordCompactionFilterFactory::subcompactionBegan();
+		}
+	}
+
+	void OnSubcompactionCompleted(const rocksdb::SubcompactionJobInfo& info) override {
+		if (this->compactionFilterFactory) {
+			this->compactionFilterFactory->subcompactionEnded(info.job_id);
+		}
+	}
+
+	// Runs after the job's output is visible to readers. A record the filter
+	// removed was deleted with no write intent, so its verification-table slot
+	// still answers for its version; sweep the table as clear() and drop do.
+	// A failed job installed nothing.
+	void OnCompactionCompleted(rocksdb::DB*, const rocksdb::CompactionJobInfo& info) override {
+		if (this->compactionFilterFactory && this->compactionFilterFactory->compactionEnded(info.job_id) &&
+			info.status.ok()) {
+			VerificationTable* vt = DBSettings::getInstance().getVerificationTableRaw();
+			if (vt) {
+				vt->settleAllSlots();
+			}
+		}
+	}
 
 	void OnFlushBegin(rocksdb::DB* db, const rocksdb::FlushJobInfo& flush_info) override {
 		std::string identityPath;
@@ -511,6 +540,7 @@ public:
 
 private:
 	std::shared_ptr<DBEventListenerState> state;
+	std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory;
 	std::mutex jobTrackersMutex;
 	std::unordered_map<int, JobTracker> jobTrackers;
 };
@@ -1823,12 +1853,25 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		options, attachedWriteBufferManager, settings.writeBufferManagerBudget, settings.blockCache
 	);
 
+	// One factory for every column family, because RocksDB opens all existing
+	// families below and a family's factory cannot be set afterwards. A
+	// read-only or secondary instance never compacts.
+	std::shared_ptr<RecordCompactionFilterFactory> compactionFilterFactory;
+	if (options.compactionFilter && !options.readOnly && options.secondaryPath.empty()) {
+		compactionFilterFactory = std::make_shared<RecordCompactionFilterFactory>();
+		cfOptions.compaction_filter_factory = compactionFilterFactory;
+		// With a filter installed RocksDB changes this option's default from off
+		// to 30 days, which would rewrite every file of every family, including
+		// the ones with no rules.
+		cfOptions.periodic_compaction_seconds = 0;
+	}
+
 	// Shared listener state, created BEFORE DB::Open so a background error fired
 	// during open has a valid, race-free target (the descriptor does not exist
 	// yet). The descriptor is published into it once constructed, transferring any
 	// error captured mid-open (HarperFast/rocksdb-js#754).
 	auto listenerState = std::make_shared<DBEventListenerState>();
-	auto eventListener = std::make_shared<TransactionLogEventListener>(listenerState);
+	auto eventListener = std::make_shared<TransactionLogEventListener>(listenerState, compactionFilterFactory);
 	dbOptions.listeners.push_back(eventListener);
 
 	// prepare the column family stuff - first check if database exists
@@ -2046,6 +2089,10 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
 
+	if (compactionFilterFactory) {
+		compactionFilterFactory->attach(db->GetRootDB());
+	}
+
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
 		auto column = std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandles[n]);
 		auto columnDescriptor = std::make_shared<ColumnFamilyDescriptor>(
@@ -2130,6 +2177,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	auto descriptor = std::shared_ptr<DBDescriptor>(new DBDescriptor(path, identityPath, options, cfOptions, db, attachedWriteBufferManager, std::move(columns), dbOptions.statistics, settings.commitThreads));
 	descriptor->parallelValidation = parallelValidation;
 	descriptor->occLockBuckets = occLockBuckets;
+	descriptor->compactionFilterFactory = std::move(compactionFilterFactory);
 	descriptor->secondaryLockToken = secondaryLock.token;
 	secondaryLock.token = 0;
 
@@ -2322,6 +2370,9 @@ rocksdb::Status DBDescriptor::retireColumnFamily(
 				return rocksdb::Status::OK();
 			}
 			retiredNow = true;
+			if (this->compactionFilterFactory && column->column) {
+				this->compactionFilterFactory->forgetRules(column->column->GetID());
+			}
 			if (trackForInventory) {
 				this->droppedColumns.push_back({ column, column->maxWriteBufferSizeToMaintain });
 			}
@@ -3189,7 +3240,8 @@ rocksdb::Status DBDescriptor::compactRange(
 	const rocksdb::Slice* start,
 	const rocksdb::Slice* end,
 	bool bottommost,
-	std::atomic<bool>* canceled
+	std::atomic<bool>* canceled,
+	bool sweepFiltered
 ) {
 	std::lock_guard<std::mutex> lock(this->compactMutex);
 	DEBUG_LOG("%p DBDescriptor::compactRange Compacting range (bottommost=%d)\n", this, bottommost);
@@ -3211,6 +3263,17 @@ rocksdb::Status DBDescriptor::compactRange(
 				std::chrono::steady_clock::now() < deadline) {
 				std::this_thread::sleep_for(std::chrono::milliseconds(1));
 			}
+		}
+	}
+	if (!bottommost && this->compactionFilterFactory) {
+		// The installed factory makes RocksDB's default (kIfHaveCompactionFilter)
+		// rewrite the bottommost level. That is wanted only for a caller's own
+		// compaction of a family whose rules can remove something.
+		const auto rules = sweepFiltered
+			? this->compactionFilterFactory->getRules(column->GetID())
+			: std::nullopt;
+		if (!rules || rules->empty()) {
+			options.bottommost_level_compaction = rocksdb::BottommostLevelCompaction::kSkip;
 		}
 	}
 	if (bottommost) {

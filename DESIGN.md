@@ -15,6 +15,7 @@
 - [Write-intent refusal](src/binding/transaction/DESIGN.md#write-intent-refusal) — with abort markers and `transactionLogWriteIntents` on, an attempt behind an older write intent is refused before it logs.
 - [Conflict check before the log write](src/binding/transaction/DESIGN.md#conflict-check-before-the-log-write) — with abort markers on, RocksDB's own conflict check refuses a stale optimistic attempt before it logs.
 - [Verification table](src/binding/core/DESIGN.md): slots store versions encoded with a per-key tag; only an opted-in handle publishes from a read, and its open creates the table before it can write; a park cancels its lock wake registration when it ends.
+- [Record compaction filter](src/binding/core/DESIGN.md#record-compaction-filter): fixed header discriminators, a cutoff bounded by the oldest snapshot, and why the factory is per database and holds only the root `DB*`.
 - [Database resources](src/binding/database/DESIGN.md): optimistic commit validation policy,
   per-database lock buckets, concurrent commit threads, backup table verification, reading a
   backup's `txn.state` before its file listing, why

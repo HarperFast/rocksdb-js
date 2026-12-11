@@ -72,6 +72,9 @@ Creates a new database instance.
     rewrites them (`compact({ bottommost: true })` rewrites them all). Like `writeBufferSize`, this
     applies to every column family when a database is first opened in the process and to column
     families created later; a column family that is already open keeps its setting.
+  - `compactionFilter: { expiration?, tombstone?, readBlobValues? }` Lets RocksDB remove expired
+    records and old deletion records from this column family while it compacts. Off unless set. See
+    [Compaction Filter](#compaction-filter).
   - `compression: string | { algorithm: string, level?: number }` The block/blob compression
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
     `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an
@@ -736,7 +739,8 @@ per database path can be performed at a time.
   - `end?: Key` The end key of the range to compact.
   - `bottommost?: boolean` Also compact the bottommost level, rewriting every file in range.
     RocksDB skips that level by default when no compaction filter is installed, and it holds most
-    of the data — so an ordinary compaction leaves it untouched. Because a changed
+    of the data — so an ordinary compaction leaves it untouched. (On a column family with
+    [`compactionFilter`](#compaction-filter) rules, an ordinary compaction does rewrite it.) Because a changed
     [`compression`](#compression) algorithm governs only newly written files, this is the way to
     re-encode data that already exists. It rewrites the whole range regardless of whether RocksDB
     considers it worthwhile, so it costs as much as the data is large. Defaults to `false`.
@@ -2177,6 +2181,44 @@ if (supportedCompression.includes('zstd')) {
 	// safe to open with { compression: 'zstd' }
 }
 ```
+
+## Compaction Filter
+
+The `compactionFilter` option lets RocksDB remove expired records and old deletion records during
+compaction, so the application does not have to scan for them. It is off by default, and it only
+removes values whose header marks them as expired or deleted. The header, the rules, and how
+snapshots are handled are described in [docs/compaction-filter.md](docs/compaction-filter.md).
+
+```typescript
+const db = RocksDatabase.open('/path/to/db', {
+	name: 'sessions',
+	compactionFilter: {
+		// remove a record one minute after its expiry
+		expiration: { graceMs: 60_000 },
+		// remove a deletion record three days after its version
+		tombstone: { retentionMs: 3 * 24 * 60 * 60 * 1000 },
+	},
+});
+```
+
+- `expiration?: { graceMs?: number, excludeFlags?: number }` Remove values that carry
+  `constants.RECORD_EXPIRATION_FLAG` once `expiresAt + graceMs` has passed.
+- `tombstone?: { retentionMs: number, excludeFlags?: number }` Remove values that carry
+  `constants.RECORD_TOMBSTONE_FLAG` once `version + retentionMs` has passed.
+- `excludeFlags` is a mask of header flag bits; a value with any of them set is kept.
+- `readBlobValues?: boolean` Also check values of 2 KB and more, which costs a blob read each.
+  Defaults to `false`, which keeps them.
+
+The open that first opens a database in the process must pass `compactionFilter` (an empty object is
+enough) before any of its column families can use one; a later request throws
+`ERR_COMPACTION_FILTER_UNAVAILABLE`. The rules are not stored in the database, so pass them on every
+open. An open with different rules for a column family that another handle has open with rules that
+remove something throws `ERR_COMPACTION_FILTER_CONFLICT`. Read-only and secondary opens ignore the
+option.
+
+A record that was live when the oldest open snapshot was taken is not removed while it is open. A
+record that had already expired before then can be. A column family opened with `db.use()` does not
+inherit the rules.
 
 ## Exclusive Locking
 
