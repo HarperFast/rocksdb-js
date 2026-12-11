@@ -10,7 +10,6 @@ export function canonicalJson(value: unknown): string {
 	}
 	if (value !== null && typeof value === 'object') {
 		const record = value as Record<string, unknown>;
-		// The default sort compares UTF-16 code units.
 		const keys = Object.keys(record).sort();
 		return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalJson(record[key])}`).join(',')}}`;
 	}

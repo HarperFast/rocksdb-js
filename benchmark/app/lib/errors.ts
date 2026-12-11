@@ -10,7 +10,6 @@ export class ApiError extends Error {
 	}
 }
 
-/** GitHub or npm failed or answered unexpectedly; the request fails closed with a 502. */
 export class UpstreamError extends Error {
 	constructor(message: string, options?: ErrorOptions) {
 		super(message, options);

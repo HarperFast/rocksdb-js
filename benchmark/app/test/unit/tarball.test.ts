@@ -46,7 +46,7 @@ describe('readTarEntry', () => {
 	});
 
 	test('resolves PAX long paths', async () => {
-		const long = `package/${'d'.repeat(120)}/${'f'.repeat(80)}.json`;
+		const long = `package/${'f'.repeat(150)}.json`;
 		const archive = await packTarball({ [long]: 'long' });
 		assert.strictEqual(String(await readTarEntry(archive, long, limits)), 'long');
 	});
@@ -120,6 +120,39 @@ describe('readTarEntry', () => {
 		await assert.rejects(
 			readTarEntry(gzipSync(archive), MANIFEST, limits),
 			/compressed more than once/
+		);
+	});
+
+	test('refuses an archive compressed twice whose first inflated chunk is one byte', async () => {
+		const inner = await packTarball({ [MANIFEST]: '{"a":1}' });
+		const head = gzipSync(inner.subarray(0, 1));
+		// FEXTRA pads the first member to end exactly where the first write to gunzip does.
+		const extra = 16 * 1024 - head.length - 2;
+		const first = Buffer.concat([
+			head.subarray(0, 3),
+			Buffer.from([head[3] | 0x04]),
+			head.subarray(4, 10),
+			Buffer.from([extra & 0xff, extra >> 8]),
+			Buffer.alloc(extra),
+			head.subarray(10),
+		]);
+		assert.strictEqual(first.length, 16 * 1024);
+		const archive = Buffer.concat([first, gzipSync(inner.subarray(1))]);
+		assert.deepStrictEqual(gunzipSync(archive), inner);
+		await assert.rejects(readTarEntry(archive, MANIFEST, limits), /compressed more than once/);
+	});
+
+	test('counts PAX and GNU metadata records against the entry cap', async () => {
+		// A name past ustar's 100 bytes that no prefix split can hold needs a PAX record.
+		const long = `package/${'f'.repeat(150)}.json`;
+		const archive = await packTarball({ [long]: 'long' });
+		await assert.rejects(
+			readTarEntry(archive, long, { ...limits, maxEntries: 1 }),
+			/more than 1 entries/
+		);
+		assert.strictEqual(
+			String(await readTarEntry(archive, long, { ...limits, maxEntries: 2 })),
+			'long'
 		);
 	});
 

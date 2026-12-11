@@ -103,6 +103,10 @@ export function computeProfileHash(machine: ProfileFields): string {
 	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
 }
 
+export function matchesRuntimeMajor(runtimeVersion: string, runtime: RuntimeFilter): boolean {
+	return runtime.major === undefined || semver.coerce(runtimeVersion)?.major === runtime.major;
+}
+
 /** A full run also answers for an essential one, since it measures every essential benchmark. */
 export function runMatches(
 	run: Pick<RunSummary, 'rocksdbJsVersion' | 'runtime' | 'suite'>,
@@ -110,11 +114,10 @@ export function runMatches(
 	mode: BenchmarkMode,
 	runtime: RuntimeFilter
 ): boolean {
-	const major = semver.coerce(run.runtime.version)?.major;
 	return (
 		run.rocksdbJsVersion === version &&
 		run.runtime.name === runtime.name &&
-		(runtime.major === undefined || major === runtime.major) &&
+		matchesRuntimeMajor(run.runtime.version, runtime) &&
 		(mode === 'essential' || run.suite.mode === 'full')
 	);
 }
@@ -127,7 +130,7 @@ export type SubmittedResult =
  * Why `results` is not a complete run of `manifest` in `mode` for release `version`, or an empty
  * list when it is: every benchmark of the mode exactly once with the manifest's workload hash, a
  * feature skip exactly where the release lacks a required feature, and any other skip only on a
- * benchmark that declares a `skipIf`.
+ * benchmark that declares a `skipIf`, with a reason that is not blank.
  */
 export function completenessProblems(
 	manifest: RuleManifest,
@@ -162,6 +165,8 @@ export function completenessProblems(
 				problems.push(`${result.id}: release ${version} has every feature it requires`);
 			} else if (!benchmark.skippable) {
 				problems.push(`${result.id}: declares no skipIf, so it cannot be skipped`);
+			} else if (result.reason.trim() === '') {
+				problems.push(`${result.id}: skipped without a reason`);
 			}
 		}
 	}

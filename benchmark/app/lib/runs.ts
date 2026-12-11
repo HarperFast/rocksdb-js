@@ -6,7 +6,6 @@ import type { ResultDocument } from './documents.ts';
 export interface RunRecord {
 	id: string;
 	githubId: number;
-	/** The submitter's login when the run was submitted. */
 	login: string;
 	profileHash: string;
 	machineId: string;

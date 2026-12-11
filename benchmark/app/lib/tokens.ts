@@ -3,17 +3,14 @@ import { ApiError } from './errors.ts';
 import { createHash, randomBytes } from 'node:crypto';
 
 export const TOKEN_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
-/** Unrevoked, unexpired tokens one GitHub account may hold at once. */
 export const MAX_ACTIVE_TOKENS = 10;
 /** The Harper user every submit token authenticates as; its role grants nothing. */
 export const SUBMITTER_USERNAME = 'bench_submitter';
-/** How stale `lastUsedAt` may be before a request writes it again. */
 export const LAST_USE_INTERVAL_MS = 60 * 60 * 1000;
 
 const TOKEN_PATTERN = new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
 export interface TokenRecord {
-	/** SHA-256 of the token; the token itself is never stored. */
 	id: string;
 	githubId: number;
 	name: string;
@@ -33,7 +30,7 @@ export interface TokenBearer {
 	headers: { get(name: string): string | null | undefined };
 }
 
-export interface AuthenticateOptions {
+interface AuthenticateOptions {
 	/** False for a request that must work while writes fail, such as revoking the token. */
 	recordUse: boolean;
 	onRecordError: (error: unknown) => void;

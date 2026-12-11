@@ -239,6 +239,11 @@ describe('completenessProblems', () => {
 				),
 			/^zstd: release 2.14.0 has every feature/,
 		],
+		[
+			'a blank skip reason',
+			(results) => results.map((r) => (r.id === 'zstd' ? { ...r, reason: ' \t' } : r)),
+			/^zstd: skipped without a reason$/,
+		],
 	])('reports exactly one problem for %s', (_, change, problem) => {
 		const problems = mutate(change);
 		expect(problems).toHaveLength(1);

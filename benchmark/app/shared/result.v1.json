@@ -399,7 +399,9 @@
               },
               "reason": {
                 "type": "string",
-                "maxLength": 256
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
               }
             }
           }

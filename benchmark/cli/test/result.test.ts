@@ -121,6 +121,14 @@ describe('assembleResults', () => {
 				[passed('a > get'), { id: 'a > many', state: 'skipped' }]
 			)
 		).toThrow(/a > many/);
+		expect(() =>
+			assembleResults(
+				manifest,
+				'full',
+				['getMany'],
+				[passed('a > get'), passed('a > many'), { id: 'a > zstd', state: 'skipped', note: ' ' }]
+			)
+		).toThrow(/a > zstd/);
 	});
 
 	it('fails the run when a benchmark without a declared skipIf skipped', () => {
