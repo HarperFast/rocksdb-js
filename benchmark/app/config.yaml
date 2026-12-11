@@ -1,0 +1,36 @@
+# Harper application: the rocksdb-js benchmark results API. See README.md for the cluster settings
+# and secrets a deployment needs.
+roles:
+  files: roles.yaml
+graphqlSchema:
+  files: schema.graphql
+jsResource:
+  files: resources/*.ts
+rest: true
+# Each setting the app reads (lib/settings.ts SETTING_NAMES). Secrets are granted to this component
+# in Harper's secrets store; a declared name also falls back to the process environment.
+env:
+  BENCH_SUBMISSIONS:
+    required: false
+    description: off, owners or on; unset is off
+  BENCH_OWNERS:
+    required: false
+    description: Comma-separated GitHub ids that may submit while BENCH_SUBMISSIONS is owners
+  BENCH_GITHUB_API_URL:
+    required: false
+    description: GitHub API base URL; tests only
+  BENCH_NPM_REGISTRY_URL:
+    required: false
+    description: npm registry base URL; tests only
+  GITHUB_APP_CLIENT_ID:
+    required: false
+    description: Client id of the HarperFast GitHub App
+  GITHUB_APP_CLIENT_SECRET:
+    required: false
+    description: Client secret of the GitHub App
+  GITHUB_APP_PRIVATE_KEY:
+    required: false
+    description: PEM private key of the GitHub App
+  GITHUB_APP_INSTALLATION_ID:
+    required: false
+    description: Installation id of the GitHub App on HarperFast
