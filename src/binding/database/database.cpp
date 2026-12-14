@@ -3054,7 +3054,7 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxAgeThreshold", dbHandleOptions.transactionLogMaxAgeThreshold));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxSize", dbHandleOptions.transactionLogMaxSize));
 	// Read as a double and checked before narrowing: a 32-bit read wraps at 49.7 days and turns NaN
-	// into 0, which is "off". A fraction of a millisecond is dropped, as it always was.
+	// into 0, which is "off". A fraction of a millisecond is dropped.
 	double transactionLogRetentionValue = static_cast<double>(dbHandleOptions.transactionLogRetentionMs);
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogRetentionMs", transactionLogRetentionValue));
 	if (!(transactionLogRetentionValue >= 0.0 &&

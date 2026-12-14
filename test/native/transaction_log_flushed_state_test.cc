@@ -2,6 +2,8 @@
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -772,16 +774,24 @@ TEST(TransactionLogFlushedState, AZeroRotationIntervalDoesNotRotateForever) {
 	};
 	// Retention off, a threshold that leaves no part of the retention, and a retention whose
 	// quarter is under a millisecond.
-	for (const auto& settings : { Settings{ std::chrono::milliseconds(0), 0.75f },
-			 Settings{ std::chrono::hours(72), 1.0f },
-			 Settings{ std::chrono::milliseconds(1), 0.75f } }) {
-		FlushReportingStore log;
-		log.store->close();
-		log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
-			"foo", log.storePath, 0, settings.retention, settings.maxAgeThreshold
-		);
-		EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
-		EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+	auto appends = std::async(std::launch::async, []() {
+		for (const auto& settings : { Settings{ std::chrono::milliseconds(0), 0.75f },
+				 Settings{ std::chrono::hours(72), 1.0f },
+				 Settings{ std::chrono::milliseconds(1), 0.75f } }) {
+			FlushReportingStore log;
+			log.store->close();
+			log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+				"foo", log.storePath, 0, settings.retention, settings.maxAgeThreshold
+			);
+			EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+			EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+		}
+	});
+	if (appends.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+		// The append holds its store's write mutex and never returns, so nothing can be joined.
+		std::fprintf(stderr, "AZeroRotationIntervalDoesNotRotateForever: an append is still rotating after 60 s\n");
+		std::fflush(nullptr);
+		std::_Exit(1);
 	}
 }
 

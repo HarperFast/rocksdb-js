@@ -2248,22 +2248,24 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 			this->beforeSyncWalkSnapshotForTests();
 		}
 #endif
-		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-		// Copy the sequence files to a vector so we can release the lock
-		logFilesToFlush.reserve(this->sequenceFiles.size());
-		for (const auto& [sequenceNumber, logFile] : this->sequenceFiles) {
-			logFilesToFlush.push_back(logFile);
+		{
+			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+			// Copy the sequence files to a vector so we can release the lock
+			logFilesToFlush.reserve(this->sequenceFiles.size());
+			for (const auto& [sequenceNumber, logFile] : this->sequenceFiles) {
+				logFilesToFlush.push_back(logFile);
+			}
 		}
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+		if (this->afterSyncWalkSnapshotForTests) {
+			this->afterSyncWalkSnapshotForTests();
+		}
+#endif
 	} catch (...) {
 		// Nothing was synced, so the next walk must not find the flag clear.
 		this->unsyncedAppends.store(true, std::memory_order_release);
 		throw;
 	}
-#ifdef ROCKSDB_JS_NATIVE_TESTS
-	if (this->afterSyncWalkSnapshotForTests) {
-		this->afterSyncWalkSnapshotForTests();
-	}
-#endif
 
 	auto syncFailed = [this](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
 		{
