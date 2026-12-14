@@ -462,6 +462,12 @@ struct TransactionLogFile final {
 	 */
 	uint64_t markEntryAborted(uint32_t offset, double expectedTimestamp);
 
+	/**
+	 * Makes the next flush() sync this file even when it is closed and nothing is appended to it:
+	 * for a segment an earlier process may have left unsynced.
+	 */
+	void requireSync();
+
 	/** Syncs the file unless a sync since `generation` was reached already covers it. */
 	void syncThrough(uint64_t generation);
 

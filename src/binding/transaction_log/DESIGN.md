@@ -633,10 +633,14 @@ of a store directory it creates and every directory that had to be created above
 that store may never append and no other store knows of them. What it cannot sync is left on the
 store (`createdAncestors`) for its first walk, which syncs the parent in any case.
 
-A writable load of a store that has segments starts with the flag set. An earlier process may have
-been killed after appending and before any sync, so the first walk in this process syncs the active
-segment it inherited and the directory, instead of finding nothing to do. Rotated segments this
-process never opens are not synced by any walk, here or on `main`; that is a known limitation.
+A writable load of a store that has segments starts with the flag set, and marks every segment at or
+after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the
+reopen-for-sync path an abort marker on a closed segment already uses). An earlier process may have
+been killed after appending and before any sync, and this process is about to publish positions past
+those bytes, so its first walk syncs them and the directory instead of finding nothing to do.
+Everything before the recorded position was synced before that position was published, which bounds
+the work to the segments no flush covered: usually the last one or two, and every segment once for a
+log whose position was never reported (a log-only log written by a release before this one).
 
 An explicit flush is frequent in callers that flush on a timer. With the selected position already
 written and nothing appended, `explicitFlushCompleted()` does no `fsync` and does not read

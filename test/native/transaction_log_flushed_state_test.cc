@@ -6,6 +6,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -670,6 +671,44 @@ TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectoryS
 	ASSERT_GT(rotated.logSequenceNumber, first.logSequenceNumber);
 	log.store->explicitFlushCompleted(10);
 	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 2u);
+}
+
+TEST(TransactionLogFlushedState, TheFirstWalkAfterALoadSyncsInheritedSegmentsPastTheFlushedPosition) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	// Report a position inside segment 2, then leave two more segments that no flush covered, as
+	// a process killed before its next flush would.
+	rocksdb_js::LogPosition position = log.commit(10);
+	while (position.logSequenceNumber < 2) {
+		position = log.commit(10);
+	}
+	log.store->explicitFlushCompleted(10);
+	ASSERT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 2u);
+	while (position.logSequenceNumber < 4) {
+		position = log.commit(10);
+	}
+	log.store->close();
+
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	std::map<uint32_t, int> syncs;
+	for (uint32_t sequence = 1; sequence <= 4; sequence++) {
+		rocksdb_js::TransactionLogStoreTestPeer::logFile(*log.store, sequence)->beforeSyncForTests = [&syncs, sequence]() {
+			syncs[sequence]++;
+		};
+	}
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(syncs[1], 0);
+	EXPECT_EQ(syncs[2], 1);
+	EXPECT_EQ(syncs[3], 1);
+	EXPECT_EQ(syncs[4], 1);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(syncs[2] + syncs[3] + syncs[4], 3);
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

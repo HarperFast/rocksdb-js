@@ -2656,8 +2656,14 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// handle the unrecovered tail through the CorruptFrameError/resync protocol.
 	if (!readOnly && !store->sequenceFiles.empty()) {
 		// What an earlier process appended and never synced, and the names of its segments, are
-		// this process's to make durable: its first sync walk must not find nothing to do.
+		// this process's to make durable before it publishes a position past them: its first sync
+		// walk must not find nothing to do. Everything before the recorded position was synced
+		// before that position was published, which bounds the files to sync.
 		store->unsyncedAppends.store(true, std::memory_order_release);
+		for (auto inherited = store->sequenceFiles.lower_bound(flushedPosition.logSequenceNumber);
+			inherited != store->sequenceFiles.end(); ++inherited) {
+			inherited->second->requireSync();
+		}
 	}
 	uint32_t storeCurrentSeq = store->currentSequenceNumber.load(std::memory_order_relaxed);
 	if (storeCurrentSeq > 0) {
