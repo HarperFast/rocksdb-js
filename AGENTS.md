@@ -1885,7 +1885,8 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     appended since the last sync, then writes `txn.state`. A commit with no database write shares
     the sequence of the flush before it, so a position selected after an earlier sync can cover
     bytes that sync never saw. An explicit flush passes the sequence it read before flushing, and
-    returns without file I/O when nothing was appended. See
+    returns without file I/O when nothing was appended; the first one after a writable open also
+    syncs the segments that open found past the recorded position. See
     [an explicit flush reports its position](src/binding/transaction_log/DESIGN.md#an-explicit-flush-reports-its-position).
 
 ## Debugging native heap corruption

@@ -202,13 +202,11 @@ void refuseSharedDirectory(
  * that fails syncing the directory has already replaced.
  */
 void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesystem::path& staged) {
+	bool published = false;
 	try {
-		publishStagedTransactionLogPolicyRecord(store.path, staged);
+		publishStagedTransactionLogPolicyRecord(store.path, staged, &published);
 	} catch (...) {
-		TransactionLogPolicy onDisk;
-		if (readTransactionLogPolicyRecord(store.path, onDisk) == TransactionLogPolicyRecordState::Valid) {
-			store.policyRecorded.store(true, std::memory_order_relaxed);
-		}
+		store.policyRecorded.store(published, std::memory_order_relaxed);
 		throw;
 	}
 	store.policyRecorded.store(true, std::memory_order_relaxed);
@@ -984,8 +982,8 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 		config.databasePolicy()
 	);
 
-	// Deepest first: the log directory, then each directory missing above it, which is created
-	// with it.
+	// The log directory and each directory missing above it, which is created with it. Deepest
+	// first, the order a rollback has to remove them in.
 	std::vector<std::filesystem::path> created;
 	if (createdDirectory) {
 		created.push_back(logDirectory);
@@ -996,27 +994,28 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 			created.push_back(ancestor);
 		}
 	}
-	auto removeCreated = [&created]() noexcept {
-		for (const auto& directory : created) {
-			std::error_code ignored;
-			std::filesystem::remove(directory, ignored);
-		}
-	};
-	rocksdb_js::tryCreateDirectory(logDirectory);
-	// Each new directory is an entry in the one above it. One that cannot be synced fails the
-	// creation: an obligation left on the new store would be lost with the process, and another
-	// log under the same root would publish positions without it.
-	for (const auto& directory : created) {
-		if (!rocksdb_js::syncDirectory(directory.parent_path(), /*allowUnsupported=*/true)) {
-			removeCreated();
-			throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() + " could not be created durably: " +
-				directory.parent_path().string() + " could not be synced");
-		}
-	}
 	try {
+		rocksdb_js::tryCreateDirectory(logDirectory);
+		// Each new directory is an entry in the one above it. One that cannot be synced fails the
+		// creation: an obligation left on the new store would be lost with the process, and
+		// another log under the same root would publish positions without it.
+		for (const auto& directory : created) {
+			if (!rocksdb_js::syncDirectory(directory.parent_path(), /*allowUnsupported=*/true)) {
+				throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() + " could not be created durably: " +
+					directory.parent_path().string() + " could not be synced");
+			}
+		}
 		applyPolicyAction(logDirectory, policy);
 	} catch (...) {
-		removeCreated();
+		// A directory left behind would read as durable to the retry, which syncs only what it
+		// creates. The record may have been renamed into place before its own sync failed.
+		std::error_code ignored;
+		if (createdDirectory) {
+			std::filesystem::remove(logDirectory / TRANSACTION_LOG_POLICY_RECORD_NAME, ignored);
+		}
+		for (const auto& directory : created) {
+			std::filesystem::remove(directory, ignored);
+		}
 		throw;
 	}
 

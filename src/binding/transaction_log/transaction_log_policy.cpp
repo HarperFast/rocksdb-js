@@ -92,7 +92,7 @@ TransactionLogPolicyRecordState readTransactionLogPolicyRecord(
 	try {
 		auto file = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
 		std::error_code statusError;
-		// Not followed: a link here would make the next write replace a file the store does not own.
+		// Not followed: a link here would read a policy from a file the store does not own.
 		auto status = std::filesystem::symlink_status(file, statusError);
 		if (status.type() == std::filesystem::file_type::not_found) {
 			return TransactionLogPolicyRecordState::Absent;
@@ -142,7 +142,9 @@ std::filesystem::path stageTransactionLogPolicyRecord(const std::filesystem::pat
 	throwRecordError(file, "could not be written: write failed");
 }
 
-void publishStagedTransactionLogPolicyRecord(const std::filesystem::path& storePath, const std::filesystem::path& staged) {
+void publishStagedTransactionLogPolicyRecord(
+	const std::filesystem::path& storePath, const std::filesystem::path& staged, bool* published
+) {
 	auto file = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
 	std::error_code error;
 	std::filesystem::rename(staged, file, error);
@@ -150,6 +152,9 @@ void publishStagedTransactionLogPolicyRecord(const std::filesystem::path& storeP
 		std::string reason = error.message();
 		std::filesystem::remove(staged, error);
 		throwRecordError(file, "could not be written: " + reason);
+	}
+	if (published) {
+		*published = true;
 	}
 	if (!syncDirectory(storePath, /*allowUnsupported=*/true)) {
 		throwRecordError(file, "was written but its directory could not be synced");

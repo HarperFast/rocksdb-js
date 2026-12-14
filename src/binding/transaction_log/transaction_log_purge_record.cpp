@@ -235,6 +235,10 @@ void removeTransactionLogStoreDirectory(const std::filesystem::path& storePath, 
 		if (name == TRANSACTION_LOG_POLICY_RECORD_NAME) {
 			continue;
 		}
+		// A record an open is staging for that store, which it renames into place next.
+		if (keepRecord && isTransactionLogPolicyFile(name)) {
+			continue;
+		}
 		uint32_t sequence = 0;
 		if (link && (entry.symlink_status().type() != std::filesystem::file_type::regular || (!parseTransactionLogSegmentName(name, sequence) && name != "txn.state" && name.rfind(TRANSACTION_LOG_PURGE_RECORD_NAME ".tmp-", 0) != 0 && !isTransactionLogPolicyFile(name)))) {
 			continue;

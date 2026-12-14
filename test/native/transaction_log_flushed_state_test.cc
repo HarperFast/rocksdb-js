@@ -630,15 +630,22 @@ TEST(TransactionLogFlushedState, AnIdleFlushWaitsForASyncWalkInProgress) {
 	};
 	// The walk has taken the dirty flag and is inside the sync that covers the commit.
 	std::thread walker([&]() { log.store->databaseFlushBegin(10); });
-	entered.get_future().wait();
+	if (entered.get_future().wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+		// The walk returned without syncing, so nothing holds the thread.
+		walker.join();
+		FAIL() << "the walk never reached its sync";
+	}
 
 	// Nothing to report at this sequence, so this flush is idle: it must still not return while
 	// the commit before it is not yet synced.
+	std::promise<void> idleStarted;
 	std::atomic<bool> returned = false;
 	std::thread idle([&]() {
+		idleStarted.set_value();
 		log.store->explicitFlushCompleted(5);
 		returned.store(true);
 	});
+	idleStarted.get_future().wait();
 	std::this_thread::sleep_for(std::chrono::milliseconds(150));
 	EXPECT_FALSE(returned.load());
 
@@ -709,6 +716,40 @@ TEST(TransactionLogFlushedState, TheFirstWalkAfterALoadSyncsInheritedSegmentsPas
 
 	log.store->explicitFlushCompleted(10);
 	EXPECT_EQ(syncs[2] + syncs[3] + syncs[4], 3);
+}
+
+TEST(TransactionLogFlushedState, ASegmentPurgedDuringTheWalkIsNotAFailedSync) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	rocksdb_js::LogPosition position = log.commit(10);
+	while (position.logSequenceNumber < 3) {
+		position = log.commit(10);
+	}
+	log.store->close();
+
+	// No position was reported, so the load marks every segment, and each is closed: the walk
+	// reopens one to sync it.
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	rocksdb_js::TransactionLogStoreTestPeer::logFile(*log.store, 1)->beforeSyncForTests = [&log]() {
+		log.store->purge(nullptr, /*all=*/true, /*before=*/0);
+	};
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+}
+
+TEST(TransactionLogFlushedState, AppendsWithRetentionOffAndAnAgeThresholdDoNotRotateForever) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 0, std::chrono::milliseconds(0), 0.75f
+	);
+	EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+	EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

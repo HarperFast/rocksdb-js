@@ -1860,8 +1860,10 @@ void TransactionLogStore::writeBatch(
 				this->positionInsert(logPosition);
 			}
 
-			// if the file is older than the retention threshold, rotate to the next file
-			if (this->maxAgeThreshold > 0) {
+			// if the file is older than the retention threshold, rotate to the next file. With
+			// retention off there is no window to cut segments for, and a zero interval would
+			// rotate every fresh segment without ever writing.
+			if (this->maxAgeThreshold > 0 && this->retentionMs.count() > 0) {
 				auto thresholdDuration = transactionLogRotationInterval(this->retentionMs, this->maxAgeThreshold);
 				auto now = std::chrono::system_clock::now();
 				auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - logFile->fileLastWriteTime.load(std::memory_order_relaxed));
@@ -1911,7 +1913,6 @@ void TransactionLogStore::writeBatch(
 				throw;
 			}
 			logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
-			// After the bytes land, never before: see unsyncedAppends.
 			if (!this->unsyncedAppends.load(std::memory_order_acquire)) {
 				this->unsyncedAppends.store(true, std::memory_order_release);
 			}
@@ -2259,6 +2260,19 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		throw;
 	}
 
+	auto syncFailed = [this](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
+		{
+			// A purge unlinks a segment and forgets it under this mutex. One it removed since the
+			// snapshot has nothing left to sync, and its failed reopen is not a failed sync.
+			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+			auto registered = this->sequenceFiles.find(logFile->sequenceNumber);
+			if (registered == this->sequenceFiles.end() || registered->second != logFile) {
+				return;
+			}
+		}
+		this->unsyncedAppends.store(true, std::memory_order_release);
+		this->noteLogSyncFailure(logFile->sequenceNumber, detail);
+	};
 	// Flush all log files to ensure data is synced to disk (without holding the lock)
 	for (const auto& logFile : logFilesToFlush) {
 		try {
@@ -2266,11 +2280,9 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		} catch (const std::exception& e) {
 			DEBUG_LOG("%p TransactionLogStore::syncSegments ERROR: Failed to flush log file %u: %s\n",
 				this, logFile->sequenceNumber, e.what());
-			this->unsyncedAppends.store(true, std::memory_order_release);
-			this->noteLogSyncFailure(logFile->sequenceNumber, e.what());
+			syncFailed(logFile, e.what());
 		} catch (...) {
-			this->unsyncedAppends.store(true, std::memory_order_release);
-			this->noteLogSyncFailure(logFile->sequenceNumber, "unknown error");
+			syncFailed(logFile, "unknown error");
 		}
 	}
 
@@ -2350,7 +2362,6 @@ void TransactionLogStore::databaseFlushed(rocksdb::SequenceNumber rocksSequenceN
 }
 
 void TransactionLogStore::explicitFlushCompleted(rocksdb::SequenceNumber rocksSequenceNumber) {
-	// Runs after a flush that succeeded: a failure here is reported, never thrown at its caller.
 	try {
 		if (this->cancellationUnresolved.load(std::memory_order_acquire)) {
 			this->retryFailedCancellations();

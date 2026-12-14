@@ -218,7 +218,6 @@ public:
 		TransactionLogPolicyAdmission admission
 	);
 
-	/** Restores the kept entries of an open whose later step failed. */
 	static void RetractPolicies(const std::string& dbPath, const TransactionLogPolicyUndo& undo) noexcept;
 
 	/**

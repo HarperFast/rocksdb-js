@@ -1094,6 +1094,14 @@ describe('transactionLogOptions', () => {
 			age(dbPath, 'tier', 2 * HOUR);
 		}
 
+		it('writes to a log with no record, which has no retention window to rotate by', async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, { transactionLogRetention: '0ms' }, async (db) => {
+				await logOnly(db, 'plain', 3);
+				expect(segments(dbPath, 'plain')).toEqual([1]);
+			});
+		});
+
 		it('deletes nothing by age, at open or in purgeLogs(), and still honors an explicit cutoff', async () => {
 			const dbPath = tempPath();
 			await recordedHourLog(dbPath);
