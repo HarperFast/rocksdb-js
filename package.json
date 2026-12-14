@@ -71,7 +71,7 @@
   },
   "devDependencies": {
     "@rollup/plugin-replace": "6.0.3",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@vitest/coverage-v8": "5.1.2",
     "@wasm-fmt/clang-format": "23.1.6",
     "cross-env": "10.1.0",
@@ -83,8 +83,8 @@
     "oxlint": "1.97.0",
     "prebuildify": "6.0.1",
     "semver": "7.8.6",
-    "tar": "8.1.5",
-    "tsdown": "0.23.9",
+    "tar": "8.1.7",
+    "tsdown": "0.23.10",
     "tslib": "2.9.1",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
