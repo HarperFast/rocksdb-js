@@ -116,7 +116,7 @@ TransactionLogPolicyRecordState readTransactionLogPolicyRecord(
 	}
 }
 
-void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy) {
+std::filesystem::path stageTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy) {
 	auto file = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
 	auto temp = storePath / (POLICY_RECORD_TEMP_PREFIX + std::to_string(policyRecordTempSequence.fetch_add(1, std::memory_order_relaxed)));
 	std::error_code error;
@@ -136,17 +136,33 @@ void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, con
 		}
 	}
 	if (written && syncFile(temp)) {
-		std::filesystem::rename(temp, file, error);
-		if (!error) {
-			if (syncDirectory(storePath, /*allowUnsupported=*/true)) {
-				return;
-			}
-			throwRecordError(file, "was written but its directory could not be synced");
-		}
+		return temp;
 	}
-	std::string reason = error ? error.message() : std::string("write failed");
 	std::filesystem::remove(temp, error);
-	throwRecordError(file, "could not be written: " + reason);
+	throwRecordError(file, "could not be written: write failed");
+}
+
+void publishStagedTransactionLogPolicyRecord(const std::filesystem::path& storePath, const std::filesystem::path& staged) {
+	auto file = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
+	std::error_code error;
+	std::filesystem::rename(staged, file, error);
+	if (error) {
+		std::string reason = error.message();
+		std::filesystem::remove(staged, error);
+		throwRecordError(file, "could not be written: " + reason);
+	}
+	if (!syncDirectory(storePath, /*allowUnsupported=*/true)) {
+		throwRecordError(file, "was written but its directory could not be synced");
+	}
+}
+
+void discardStagedTransactionLogPolicyRecord(const std::filesystem::path& staged) noexcept {
+	std::error_code ignored;
+	std::filesystem::remove(staged, ignored);
+}
+
+void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy) {
+	publishStagedTransactionLogPolicyRecord(storePath, stageTransactionLogPolicyRecord(storePath, policy));
 }
 
 void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath) {

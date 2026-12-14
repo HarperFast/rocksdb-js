@@ -520,24 +520,35 @@ two processes cannot interleave record writes:
   is validated against the on-disk record and kept in the entry's `requestedPolicies`.
 - `DiscoverStores()` resolves every directory, applies every record write and removal, and only then
   loads the stores. `load()` runs retention, so a record write that failed after it would leave an
-  open that both failed and deleted files.
+  open that both failed and deleted files. The writes are staged first: every new record is written
+  and synced to its temporary file before any record is replaced, so a write that runs out of space
+  or permission leaves every log's record as it was. Publishing is a rename per log and is not
+  atomic across logs; a failure or a crash between two renames leaves the earlier ones applied, each
+  a change that open asked for, and the README tells the caller to repeat the open. Making the set
+  atomic would take a journal that every later open has to recover.
+- Two listed names that are one directory (a link) are each resolved on their own, so an entry for
+  one would replace the record the other was resolved from and then purges by. A writable open with
+  entries compares the canonical paths it lists and refuses when a name with an entry shares its
+  directory.
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 
 `requestedPolicies` also keeps an equal entry admitted for a resident log, recorded or not, so a
 destroy and recreate under the same open gives the new log the entry again. Entries are published
 only after every record write of that admission succeeded, so an open refused by a failed write
-leaves none. An entry that opens an existing directory under another spelling (a case-insensitive
-volume) is refused: discovery and the store map go by the directory's own name, so it would be
-accepted and then missed before that log's retention ran. `ResolveStore()` repeats the check at
-first use for a name with a kept entry, because two entries that differ only by case can both be
-admitted while neither directory exists, and the second one's first use would otherwise replace the
-first log's record. On a descriptor that is already open, `OpenDB` runs the admission once with
-`checkOnly` before it can create a column family and again after its last check, so an entry that
-conflicts with a resident log or a kept entry leaves no column family behind. That second run can
-still refuse the open after the family exists, when a record write fails or another thread's first
-use created the log with different values in between; the family it leaves is empty and the same
-open creates it on a retry.
+leaves none, and a cold open whose discovery or timestamp-floor seed then throws retracts the ones
+it added (`RetractPolicies()`), since another handle can keep the registry entry alive. An entry
+already kept for a log is not replaced by a later equal one, which may name fewer fields. An entry
+that opens an existing directory under another spelling (a case-insensitive volume) is refused:
+discovery and the store map go by the directory's own name, so it would be accepted and then missed
+before that log's retention ran. `ResolveStore()` repeats the check at first use for a name with a
+kept entry, because two entries that differ only by case can both be admitted while neither
+directory exists, and the second one's first use would otherwise replace the first log's record. On
+a descriptor that is already open, `OpenDB` runs the admission once with `checkOnly` before it can
+create a column family and again after its last check, so an entry that conflicts with a resident
+log or a kept entry leaves no column family behind. That second run can still refuse the open after
+the family exists, when a record write fails or another thread's first use created the log with
+different values in between; the family it leaves is empty and the same open creates it on a retry.
 
 The registry entry's config is the first registrant's, which can be a read-only handle that loaded
 nothing. `DiscoverStores()` therefore also takes the opening handle's own retention-off flag and
@@ -593,21 +604,52 @@ would have published a position past bytes that were never synced. Selecting fir
 before the position was appended before the sync in step 2 began.
 
 `unsyncedAppends` makes step 2 cheap: `writeBatch()` sets it after a successful append (and after
-any failure whose extent is unknown), and `syncSegments()` clears it before it syncs, under
-`syncWalkMutex`, so an append that lands during a walk is left for the next one. The store is an
-unconditional release store under `writeMutex`, paired with an acquire exchange, so the order does
-not rest on the write syscall acting as a barrier. A walk that fails, or that throws before it
-synced anything, sets it again. Once a sync has failed the position is frozen, but each report still
-runs the walk, so entries appended afterwards are synced. On the callback path nothing is usually
-appended between begin and completion, so the completion adds no `fsync`.
+any failure whose extent is unknown), and `syncSegments()` takes it (an `acq_rel` exchange) before
+it syncs, under `syncWalkMutex`, so an append that lands during a walk is left for the next one. An
+append that finds the flag set leaves it, so a run of commits between two flushes writes the shared
+cache line once. That is sound because of two locks the walk and the append already share, not
+because of the flag's own ordering. `flushSyncHeld()` reads a segment's size under the `fileMutex`
+the append held while it wrote, so a walk either sees the append's bytes or ran before the append
+could read the flag, which it then finds clear. A segment the append rotated to is registered under
+`dataSetsMutex`, which the walk takes for its snapshot after it took the flag, so the same holds for
+a segment the snapshot missed. A walk that fails, or that throws before it synced anything, sets the
+flag again. Once a sync has failed the position is frozen, but each report still runs the walk, so
+entries appended afterwards are synced. On the callback path nothing is usually appended between
+begin and completion, so the completion adds no `fsync`.
 
-An explicit flush is frequent in callers that flush on a timer, so `explicitFlushCompleted()`
-returns after the ring scan when the selected position is already written and nothing was appended:
-no sync walk, no `fsync`, and no read of `txn.state`. The callback path keeps verifying the pathname
-(invariant 31), so a `txn.state` removed underneath an idle store is restored by the next RocksDB
-flush, not by an idle explicit one. When entries were appended but no newer position is selectable
-(the ring keeps a sample of commits, not all of them), the walk still runs: that is what makes "a
-log-only commit is synced by the next explicit flush" true.
+A walk also syncs the store directory when its snapshot holds a segment newer than the last one it
+synced the directory for (`directorySyncedThrough`, seeded at load with the newest segment an
+earlier process left), and the directory's parent the first time, for a store this process created.
+Syncing a segment makes its bytes durable and not its name, so without this a flush could report a
+position in a segment a power loss removes whole. A directory a destroy removed meanwhile is not a
+failure; any other failure freezes the position like a failed segment sync.
+
+An explicit flush is frequent in callers that flush on a timer. With the selected position already
+written and nothing appended, `explicitFlushCompleted()` does no `fsync` and does not read
+`txn.state`: it scans the ring, then takes `syncWalkMutex` and finds the flag clear. It takes that
+mutex on purpose. A walk on another thread (a RocksDB flush callback) clears the flag before its
+`fsync` returns, so returning on the flag alone would let a flush resolve ahead of the sync that
+covers an entry committed before it; an idle flush therefore waits behind a walk in progress. The
+callback path keeps verifying the pathname (invariant 31), so a `txn.state` removed underneath an
+idle store is restored by the next RocksDB flush, not by an idle explicit one. When entries were
+appended but no newer position is selectable (the ring keeps a sample of commits, not all of them),
+the walk still syncs: that is what makes "a log-only commit is synced by the next explicit flush"
+true.
+
+Measured on an M-series laptop (APFS, where a sync is `F_FULLFSYNC`):
+
+| Path                                                     | This change              | Without it                          |
+| -------------------------------------------------------- | ------------------------ | ----------------------------------- |
+| Synchronous log-only commit, flag code in / compiled out | 6.54 µs min, 6.61 median | 6.48 µs min, 6.57 median            |
+| Async commit, no flush                                   | 8.41 µs                  |                                     |
+| Async commit, `flush()` every 100 ms                     | 9.27 µs                  |                                     |
+| Async commit, `flush()` back to back (5503 flushes)      | 252 µs                   | no sync, nothing reported           |
+| Idle `flushSync()`, 10 logs of 100 segments              | 11 µs                    | 3.4 µs on `main`                    |
+| `flushSync()` after one log-only commit                  | 5.5 ms (one sync)        | 10.5 µs on `main`, nothing reported |
+
+The commit rows are 7 runs of 300,000 commits; the difference is inside run-to-run noise. The
+back-to-back row is the cost of the sync itself: appends to a segment wait behind its sync, the same
+wait a RocksDB flush's begin sync already imposes.
 
 A failure while reporting is logged through `log.warn` and never becomes the caller's flush failure:
 the flush itself succeeded.

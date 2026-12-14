@@ -46,7 +46,6 @@ struct TransactionLogStoreConfig final {
 	 */
 	std::chrono::milliseconds transactionLogRetentionMs;
 
-	/** These settings as the policy a log without a record runs with. */
 	TransactionLogPolicy databasePolicy() const {
 		return {
 			static_cast<uint64_t>(this->transactionLogRetentionMs.count()),
@@ -56,7 +55,6 @@ struct TransactionLogStoreConfig final {
 	}
 };
 
-/** `transactionLogOptions`: one entry per named log. */
 using TransactionLogPolicyRequests = std::map<std::string, TransactionLogPolicyRequest>;
 
 /**
@@ -197,9 +195,13 @@ public:
 	 * process must equal the values in force (and then records them if nothing is recorded yet); an
 	 * entry for any other log is kept for DiscoverStores() or the log's creation, and must equal an
 	 * entry already kept for it. Every entry is checked before anything is written or kept, so a
-	 * conflicting entry throws DBException having changed nothing; `checkOnly` stops there.
+	 * conflicting entry throws DBException having changed nothing; `checkOnly` stops there. Returns
+	 * the names whose kept entry this call added, for RetractPolicies().
 	 */
-	static void AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
+	static std::vector<std::string> AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
+
+	/** Drops kept entries an open added before a later step of that open failed. */
+	static void RetractPolicies(const std::string& dbPath, const std::vector<std::string>& names) noexcept;
 
 	/**
 	 * Unregisters a DBDescriptor for the given database path. Decrements the

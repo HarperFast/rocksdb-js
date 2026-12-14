@@ -148,9 +148,10 @@ const char* const REOPEN_TO_CHANGE_POLICY =
 
 } // namespace
 
-void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly) {
+std::vector<std::string> TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly) {
+	std::vector<std::string> added;
 	if (!instance || requests.empty()) {
-		return;
+		return added;
 	}
 
 	std::shared_ptr<TransactionLogStoreRegistryEntry> entry;
@@ -159,13 +160,13 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 		std::lock_guard<std::mutex> lock(instance->entriesMutex);
 		auto it = instance->entries.find(dbPath);
 		if (it == instance->entries.end()) {
-			return;
+			return added;
 		}
 		entry = it->second;
 		config = entry->config;
 	}
 	if (config.transactionLogsPath.empty()) {
-		return;
+		return added;
 	}
 
 	// Under the lock a log's creation takes, so a store is built from an entry or refuses it, never
@@ -246,7 +247,7 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 		toKeep.push_back(&named);
 	}
 	if (checkOnly) {
-		return;
+		return added;
 	}
 
 	// Records first: a write that fails refuses the open, and a refused open leaves no entry behind.
@@ -255,15 +256,42 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 		store->policyRecorded.store(true, std::memory_order_relaxed);
 	}
 	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
-	// the entry again.
+	// the entry again. An entry already kept for a loaded log stays: a later one need only equal the
+	// fields it names, and replacing the earlier one would drop the fields it leaves out.
+	added.reserve(toRecord.size() + toKeepLoaded.size() + toKeep.size());
+	auto keep = [&](const TransactionLogPolicyRequests::value_type& named) {
+		if (entry->requestedPolicies.emplace(named.first, named.second).second) {
+			added.push_back(named.first);
+		}
+	};
 	for (const auto& [store, named] : toRecord) {
-		entry->requestedPolicies.insert_or_assign(named->first, named->second);
+		keep(*named);
 	}
 	for (const auto* named : toKeepLoaded) {
-		entry->requestedPolicies.insert_or_assign(named->first, named->second);
+		keep(*named);
 	}
 	for (const auto* named : toKeep) {
-		entry->requestedPolicies.emplace(named->first, named->second);
+		keep(*named);
+	}
+	return added;
+}
+
+void TransactionLogStoreRegistry::RetractPolicies(const std::string& dbPath, const std::vector<std::string>& names) noexcept {
+	if (!instance || names.empty()) {
+		return;
+	}
+	std::shared_ptr<TransactionLogStoreRegistryEntry> entry;
+	{
+		std::lock_guard<std::mutex> lock(instance->entriesMutex);
+		auto it = instance->entries.find(dbPath);
+		if (it == instance->entries.end()) {
+			return;
+		}
+		entry = it->second;
+	}
+	std::lock_guard<std::mutex> storeLock(entry->storesMutex);
+	for (const auto& name : names) {
+		entry->requestedPolicies.erase(name);
 	}
 }
 
@@ -355,8 +383,24 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 		TransactionLogPolicyResolution policy;
 	};
 	std::vector<Discovered> discovered;
+	// Two listed names can be one directory (a link). Each is resolved on its own, so an entry for
+	// one would replace the record the other was resolved from and then purges by.
+	const bool checkSharedDirectories = !callerReadOnly && !entry->requestedPolicies.empty();
+	std::map<std::filesystem::path, std::string> physicalDirectories;
 	for (const auto& dirEntry : std::filesystem::directory_iterator(config.transactionLogsPath)) {
 		if (dirEntry.is_directory()) {
+			if (checkSharedDirectories && TransactionLogStore::isDiscoverableName(dirEntry.path().filename().string())) {
+				std::error_code canonicalError;
+				auto physical = std::filesystem::canonical(dirEntry.path(), canonicalError);
+				if (!canonicalError) {
+					auto listedName = dirEntry.path().filename().string();
+					auto [first, inserted] = physicalDirectories.emplace(physical, listedName);
+					if (!inserted && (entry->requestedPolicies.count(listedName) || entry->requestedPolicies.count(first->second))) {
+						throw rocksdb_js::DBException("transactionLogOptions names a transaction log whose directory is listed twice, as \"" +
+							first->second + "\" and \"" + listedName + "\"; a policy can be given only to a log with a directory of its own");
+					}
+				}
+			}
 			// A store already live in this process must not be re-loaded: load()
 			// runs tail recovery, which would truncate the live store's active
 			// file while its append-owned `size` keeps appending past the new
@@ -388,8 +432,31 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 
 	// Every record this open changes is written before any store is loaded: load() runs retention,
 	// and a write that failed after it would leave an open that both failed and deleted history.
-	for (const auto& found : discovered) {
-		applyPolicyAction(found.path, found.policy);
+	// Staged first for the same reason: every write that can run out of space or permission happens
+	// before one record is replaced, so such a failure leaves every log's record as it was.
+	std::vector<std::filesystem::path> staged(discovered.size());
+	try {
+		for (size_t i = 0; i < discovered.size(); i++) {
+			if (discovered[i].policy.action == TransactionLogPolicyResolution::Action::Write) {
+				staged[i] = stageTransactionLogPolicyRecord(discovered[i].path, discovered[i].policy.policy);
+			}
+		}
+		for (size_t i = 0; i < discovered.size(); i++) {
+			if (!staged[i].empty()) {
+				auto publishing = std::move(staged[i]);
+				staged[i].clear();
+				publishStagedTransactionLogPolicyRecord(discovered[i].path, publishing);
+			} else {
+				applyPolicyAction(discovered[i].path, discovered[i].policy);
+			}
+		}
+	} catch (...) {
+		for (const auto& leftover : staged) {
+			if (!leftover.empty()) {
+				discardStagedTransactionLogPolicyRecord(leftover);
+			}
+		}
+		throw;
 	}
 
 	for (const auto& found : discovered) {

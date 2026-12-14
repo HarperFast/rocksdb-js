@@ -980,7 +980,7 @@ struct TransactionLogStore final {
 		const TransactionLogPolicyResolution* policy = nullptr
 	);
 
-	/** Copies what a resolution decided onto a store that is not published yet. */
+	/** Only before the store is published: afterwards its settings are read without a lock. */
 	void applyPolicyResolution(const TransactionLogPolicyResolution& resolution);
 
 	/**
@@ -1007,6 +1007,15 @@ private:
 
 	/** Serializes sync walks, so a walk that finds nothing to sync is not racing one still syncing. */
 	std::mutex syncWalkMutex;
+
+	/**
+	 * The newest segment whose name a walk has synced into the store directory, under syncWalkMutex.
+	 * Syncing a segment makes its bytes durable and not its directory entry.
+	 */
+	uint32_t directorySyncedThrough = 0;
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	uint32_t directorySyncsForTests = 0;
+#endif
 
 	void syncSegments(bool onlyIfAppended);
 

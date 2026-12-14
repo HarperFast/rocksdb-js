@@ -34,6 +34,11 @@ struct TransactionLogStoreTestPeer {
 		return store.logSyncFailed.load();
 	}
 
+	static uint32_t directorySyncs(TransactionLogStore& store) {
+		std::lock_guard<std::mutex> lock(store.syncWalkMutex);
+		return store.directorySyncsForTests;
+	}
+
 	static void failNextSyncWalkSetup(TransactionLogStore& store) {
 		store.beforeSyncWalkSnapshotForTests = [&store]() {
 			store.beforeSyncWalkSnapshotForTests = nullptr;
@@ -641,6 +646,30 @@ TEST(TransactionLogFlushedState, AnIdleFlushWaitsForASyncWalkInProgress) {
 	idle.join();
 	EXPECT_TRUE(returned.load());
 	EXPECT_EQ(log.syncs, 1);
+}
+
+TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectorySynced) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	auto first = log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+
+	// The same segment again: its name is already durable.
+	ASSERT_EQ(log.commit(10).logSequenceNumber, first.logSequenceNumber);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+
+	rocksdb_js::LogPosition rotated = first;
+	for (int i = 0; i < 20 && rotated.logSequenceNumber == first.logSequenceNumber; i++) {
+		rotated = log.commit(10);
+	}
+	ASSERT_GT(rotated.logSequenceNumber, first.logSequenceNumber);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 2u);
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

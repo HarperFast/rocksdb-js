@@ -2648,8 +2648,16 @@ static bool readTransactionLogPolicies(
 		}
 		std::string name;
 		bool clear = false;
-		if (rocksdb_js::getProperty(env, entry, "name", name, /*required=*/true) != napi_ok ||
-			rocksdb_js::getProperty(env, entry, "clear", clear) != napi_ok) {
+		bool ownName = false;
+		bool ownClear = false;
+		napi_value nameKey;
+		napi_value clearKey;
+		if (::napi_create_string_utf8(env, "name", NAPI_AUTO_LENGTH, &nameKey) != napi_ok ||
+			::napi_create_string_utf8(env, "clear", NAPI_AUTO_LENGTH, &clearKey) != napi_ok ||
+			::napi_has_own_property(env, entry, nameKey, &ownName) != napi_ok ||
+			::napi_has_own_property(env, entry, clearKey, &ownClear) != napi_ok || !ownName ||
+			rocksdb_js::getProperty(env, entry, "name", name, /*required=*/true) != napi_ok ||
+			(ownClear && rocksdb_js::getProperty(env, entry, "clear", clear) != napi_ok)) {
 			return fail("transactionLogOptions could not be read");
 		}
 		const std::string label = "transactionLogOptions[\"" + name + "\"]";

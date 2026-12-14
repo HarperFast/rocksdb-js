@@ -2149,15 +2149,22 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	TransactionLogStoreRegistry::Register(descriptor->identityPath, logConfig);
 	// After RocksDB holds the database lock, so an open that loses it has not touched a live
 	// writer's policies, and before discovery, which loads each store and runs its retention.
+	std::vector<std::string> keptPolicies;
 	if (!options.readOnly) {
-		TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
+		keptPolicies = TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
 	}
-	TransactionLogStoreRegistry::DiscoverStores(
-		descriptor->identityPath, options.readOnly, options.transactionLogRetentionMs == 0
-	);
-	TransactionLogStoreRegistry::SeedTimestampFloor(
-		descriptor->identityPath, options.timestampFloorLog, options.readOnly
-	);
+	try {
+		TransactionLogStoreRegistry::DiscoverStores(
+			descriptor->identityPath, options.readOnly, options.transactionLogRetentionMs == 0
+		);
+		TransactionLogStoreRegistry::SeedTimestampFloor(
+			descriptor->identityPath, options.timestampFloorLog, options.readOnly
+		);
+	} catch (...) {
+		// A registry entry another handle keeps alive must not keep this refused open's entries.
+		TransactionLogStoreRegistry::RetractPolicies(descriptor->identityPath, keptPolicies);
+		throw;
+	}
 
 	return descriptor;
 }

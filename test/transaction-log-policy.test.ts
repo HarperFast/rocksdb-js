@@ -2,12 +2,14 @@ import { backups, RocksDatabase, type RocksDatabaseOptions } from '../src/index.
 import { normalizeTransactionLogOptions } from '../src/store.ts';
 import { dbRunner, generateDBPath, runFixture } from './lib/util.ts';
 import {
+	chmodSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
 	readFileSync,
 	renameSync,
 	rmSync,
+	symlinkSync,
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
@@ -580,6 +582,88 @@ describe('transactionLogOptions', () => {
 			);
 		});
 
+		it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+			'changes no record when one of several cannot be written',
+			async () => {
+				const dbPath = tempPath();
+				const year = { retention: '365d' };
+				await withOpen(dbPath, { transactionLogOptions: { a: year, b: year } }, async (db) => {
+					await logOnly(db, 'a');
+					await logOnly(db, 'b');
+				});
+				for (const blocked of ['a', 'b']) {
+					const other = blocked === 'a' ? 'b' : 'a';
+					chmodSync(storePath(dbPath, blocked), 0o555);
+					try {
+						expect(() =>
+							open(dbPath, {
+								transactionLogOptions: { a: { retention: '1h' }, b: { retention: '1h' } },
+							})
+						).toThrow(/could not be written/);
+					} finally {
+						chmodSync(storePath(dbPath, blocked), 0o755);
+					}
+					expect(readdirSync(storePath(dbPath, other)).filter((f) => f.includes('.tmp-'))).toEqual(
+						[]
+					);
+					await withOpen(dbPath, undefined, (db) => {
+						expect(config(db, 'a').retentionMs).toBe(365 * DAY);
+						expect(config(db, 'b').retentionMs).toBe(365 * DAY);
+					});
+				}
+			}
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'refuses an entry for a log whose directory is listed under two names',
+			async () => {
+				const dbPath = tempPath();
+				await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } }, (db) =>
+					logOnly(db, 'tier')
+				);
+				symlinkSync(storePath(dbPath, 'tier'), storePath(dbPath, 'alias'), 'dir');
+				age(dbPath, 'tier', 10 * DAY);
+				for (const name of ['tier', 'alias']) {
+					expect(() =>
+						open(dbPath, { transactionLogOptions: { [name]: { retention: '1h' } } })
+					).toThrow(/listed twice/);
+				}
+				expect(segments(dbPath, 'tier')).toEqual([1]);
+			}
+		);
+
+		it('keeps no entry from a cold open that discovery refused', async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, undefined, (db) => logOnly(db, 'bad'));
+			// A directory where the record goes: unreadable, and a replacement cannot be published.
+			mkdirSync(join(storePath(dbPath, 'bad'), 'txn.policy'));
+			const parked = `${dbPath}-parked`;
+			tempPaths.push(parked);
+			renameSync(join(dbPath, 'transaction_logs'), parked);
+			const reader = open(dbPath, { readOnly: true });
+			try {
+				renameSync(parked, join(dbPath, 'transaction_logs'));
+				expect(() =>
+					open(dbPath, {
+						transactionLogOptions: {
+							bad: { retention: '30d', maxSize: DEFAULT_MAX_SIZE, maxAgeThreshold: 0.75 },
+							later: { retention: '90d' },
+						},
+					})
+				).toThrow(/could not be written/);
+				await withOpen(
+					dbPath,
+					{ transactionLogOptions: { later: { retention: '1h' } } },
+					async (db) => {
+						await logOnly(db, 'later');
+						expect(config(db, 'later')).toMatchObject({ retentionMs: HOUR, policyRecorded: true });
+					}
+				);
+			} finally {
+				reader.close();
+			}
+		});
+
 		it('holds a log whose record a writer with retention off clears, after a reader registered first', async () => {
 			const dbPath = tempPath();
 			await withOpen(
@@ -763,6 +847,26 @@ describe('transactionLogOptions', () => {
 				}
 			});
 		});
+
+		it('keeps the fuller entry when a later open names only some of the same settings', () =>
+			dbRunner(
+				{ dbOptions: [{ transactionLogOptions: { tier: { retention: '365d', maxSize: 4096 } } }] },
+				async ({ db, dbPath }) => {
+					await logOnly(db, 'tier');
+					const second = open(dbPath, { transactionLogOptions: { tier: { maxSize: 4096 } } });
+					try {
+						db.purgeLogs({ name: 'tier', destroy: true });
+						await logOnly(db, 'tier');
+						expect(config(db, 'tier')).toMatchObject({
+							retentionMs: 365 * DAY,
+							maxFileSize: 4096,
+							policyRecorded: true,
+						});
+					} finally {
+						second.close();
+					}
+				}
+			));
 
 		it('keeps no entry from an open refused by a record it could not write', () =>
 			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {

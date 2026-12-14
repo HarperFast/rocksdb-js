@@ -2273,6 +2273,22 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 			this->noteLogSyncFailure(logFile->sequenceNumber, "unknown error");
 		}
 	}
+
+	uint32_t newest = logFilesToFlush.empty() ? 0 : logFilesToFlush.back()->sequenceNumber;
+	if (newest > this->directorySyncedThrough && !this->readOnly) {
+		// A directory a destroy removed meanwhile has no entries left to make durable.
+		std::error_code existsError;
+		if (rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true) &&
+			(this->directorySyncedThrough > 0 || rocksdb_js::syncDirectory(this->path.parent_path(), /*allowUnsupported=*/true))) {
+			this->directorySyncedThrough = newest;
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+			this->directorySyncsForTests++;
+#endif
+		} else if (std::filesystem::exists(this->path, existsError)) {
+			this->unsyncedAppends.store(true, std::memory_order_release);
+			this->noteLogSyncFailure(newest, "its directory could not be synced");
+		}
+	}
 }
 
 void TransactionLogStore::noteLogSyncFailure(uint32_t sequenceNumber, const char* detail) noexcept {
@@ -2608,6 +2624,10 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// writer in another process whose append-owned `size` would keep appending
 	// past the new EOF (invariant 5), and this store will never append. Readers
 	// handle the unrecovered tail through the CorruptFrameError/resync protocol.
+	if (!store->sequenceFiles.empty()) {
+		// Segments an earlier process left were named in the directory before this one started.
+		store->directorySyncedThrough = store->sequenceFiles.rbegin()->first;
+	}
 	uint32_t storeCurrentSeq = store->currentSequenceNumber.load(std::memory_order_relaxed);
 	if (storeCurrentSeq > 0) {
 		auto currentIt = store->sequenceFiles.find(storeCurrentSeq);

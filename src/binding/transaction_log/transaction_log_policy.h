@@ -76,6 +76,15 @@ TransactionLogPolicyRecordState readTransactionLogPolicyRecord(
  */
 void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy);
 
+/**
+ * The two halves of a write, for a caller changing several records: staging does all the writing
+ * and returns the synced temporary file, so every record can be staged before any is replaced.
+ * Publishing removes the staged file when it fails.
+ */
+std::filesystem::path stageTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy);
+void publishStagedTransactionLogPolicyRecord(const std::filesystem::path& storePath, const std::filesystem::path& staged);
+void discardStagedTransactionLogPolicyRecord(const std::filesystem::path& staged) noexcept;
+
 /** Throws DBException when the removal cannot be made durable. */
 void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath);
 
