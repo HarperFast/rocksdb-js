@@ -476,3 +476,105 @@ A key must belong to one batch for this, and for the head itself: a `writeBatch(
 any of its entries land gives its key up and zeroes the caller's position, because the tail it was
 handed is the next append's key too, and the failed transaction's close would otherwise release that
 append.
+
+# Per-log policy
+
+Retention, segment size and age rotation are one database open option each, and the registry entry
+keeps the first opener's values for every store on the path. `transactionLogOptions` lets a log
+carry its own. Each store directory can hold a `txn.policy` record with the three resolved settings
+(`TransactionLogPolicy`): 32 bytes, with a token, a version and a checksum, written to a temporary
+name, synced, renamed over the record, and the directory synced. All three are stored even when an
+entry named one, so a later change to the database options cannot reach a recorded log through a
+field the caller never set.
+
+`resolveTransactionLogPolicy()` (Node-free, GoogleTest-covered) is the only place that decides what
+a store runs with, from the record's state, the opener's entry and the opener's database options:
+
+| Record     | No entry                 | Entry                                          | `null`  |
+| ---------- | ------------------------ | ---------------------------------------------- | ------- |
+| absent     | database options         | entry over database options; write             | nothing |
+| valid      | the record               | entry over the record; write if it changed     | remove  |
+| unreadable | database options, _hold_ | all three fields: write; fewer: the open fails | remove  |
+
+The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
+a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic
+`writeBatch()` rotates by, after the threshold has been narrowed to the `float` the store keeps, so
+a value that passes cannot rotate on every append.
+
+**Hold.** A store whose `retentionHold` is set deletes nothing by age, at load or in `doPurge()`,
+and still cuts segments by its policy. Two cases set it: the record is unreadable, where falling
+back to the database retention could delete history the lost record kept; and the record is valid
+while the opener's database retention is off (`'0ms'`), where the opener asked for no automatic
+deletion. A purge with `before` still runs under a hold. `PurgeOptions::suppressAge` extends the
+second case to a handle that did not load the stores: `Database::PurgeLogs` sets it from its own
+handle's retention.
+
+**When records are written.** Only by a writable open, after RocksDB holds the database `LOCK`, so
+two processes cannot interleave record writes:
+
+- `AdmitPolicies()` runs between `Register()` and `DiscoverStores()` on a cold open, and from
+  `DBRegistry::OpenDB` when a later handle joins an open descriptor. Under `storesMutex` it checks
+  every entry before it changes anything. For a resident store an entry must equal the values in
+  force (and is then recorded if nothing was); a store's settings never change while it is open,
+  because `writeBatch()` and `doPurge()` read them without a lock. For a log not resident, the entry
+  is validated against the on-disk record and kept in the entry's `requestedPolicies`.
+- `DiscoverStores()` resolves every directory, applies every record write and removal, and only then
+  loads the stores. `load()` runs retention, so a record write that failed after it would leave an
+  open that both failed and deleted files.
+- `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
+  registry entry, so a log destroyed and recreated under the same open gets its entry again.
+
+A read-only or secondary load uses the record and never an entry: it writes nothing into what may be
+another process's log tree (invariant 19).
+
+The record survives what the purge record survives: `removeTransactionLogStoreDirectory()` with
+`keepRecord` keeps both, since a store a transaction is still bound to stays registered with its
+settings; a full destroy removes it. A backup snapshot carries it as an inline entry, taken from
+memory when the record is valid and from the file's bytes when it is unreadable, so a restore
+neither loses a retention nor gains one.
+
+A release without this record ignores it and purges by its own database retention. That is why the
+README tells callers to upgrade every writer first and to clear records before a downgrade.
+
+# An explicit flush reports its position
+
+`txn.state` advances from RocksDB's flush callbacks (`databaseFlushBegin()`, `databaseFlushed()`),
+and RocksDB runs neither for a flush with no memtable to write. A log whose transactions add entries
+and write nothing to the database therefore never moved its flushed position, and retention never
+deleted its segments. Close already reported the position itself
+(`DBDescriptor::recordFlushedLogPosition`); `flush()` and `flushSync()` now do too, through
+`DBDescriptor::flushAndRecord()`.
+
+`flushAndRecord()` reads `GetLatestSequenceNumber()` before the flush and passes it to every store's
+`explicitFlushCompleted()` after the flush succeeds. Every commit at or below that sequence was in a
+memtable the flush waited for, so selecting ring positions at or below it reports only entries whose
+database writes are on disk. A commit with no database write takes no sequence of its own and is
+recorded in the ring with the sequence the database already had, which is how it becomes reportable.
+
+`recordFlushedPosition()` is shared with the callback path and orders three steps:
+
+1. Select the position from the commit ring.
+2. Sync the segments if anything was appended since the last completed sync walk.
+3. Publish the position, unless a sync has failed (see "A failed sync freezes the flushed state").
+
+The order matters because of that same log-only commit. `databaseFlushBegin()` syncs before RocksDB
+writes; an entry appended after that sync can still share the flush's sequence, and the callback
+would have published a position past bytes that were never synced. Selecting first means every byte
+before the position was appended before the sync in step 2 began.
+
+`unsyncedAppends` makes step 2 cheap: `writeBatch()` sets it after a successful append (and after
+any failure whose extent is unknown), and `syncSegments()` clears it before it syncs, under
+`syncWalkMutex`, so an append that lands during a walk is left for the next one. A walk that fails
+sets it again. On the callback path nothing is usually appended between begin and completion, so the
+completion adds no `fsync`.
+
+An explicit flush is frequent in callers that flush on a timer, so `explicitFlushCompleted()`
+returns after the ring scan when the selected position is already written and nothing was appended:
+no sync walk, no `fsync`, and no read of `txn.state`. The callback path keeps verifying the pathname
+(invariant 31), so a `txn.state` removed underneath an idle store is restored by the next RocksDB
+flush, not by an idle explicit one. When entries were appended but no newer position is selectable
+(the ring keeps a sample of commits, not all of them), the walk still runs: that is what makes "a
+log-only commit is synced by the next explicit flush" true.
+
+A failure while reporting is logged through `log.warn` and never becomes the caller's flush failure:
+the flush itself succeeded.

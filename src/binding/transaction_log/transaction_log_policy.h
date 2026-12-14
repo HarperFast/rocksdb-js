@@ -1,0 +1,118 @@
+#ifndef __TRANSACTION_LOG_POLICY_H__
+#define __TRANSACTION_LOG_POLICY_H__
+
+#include <chrono>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+
+namespace rocksdb_js {
+
+#define TRANSACTION_LOG_POLICY_RECORD_NAME "txn.policy"
+
+/** Largest retention a policy or the database option accepts: the largest safe integer. */
+constexpr uint64_t TRANSACTION_LOG_MAX_RETENTION_MS = 9007199254740991ULL;
+
+/** The settings one log runs with. See DESIGN.md, "Per-log policy". */
+struct TransactionLogPolicy final {
+	uint64_t retentionMs = 0;
+	uint32_t maxFileSize = 0;
+	float maxAgeThreshold = 0;
+
+	bool operator==(const TransactionLogPolicy& other) const = default;
+};
+
+/** One `transactionLogOptions` entry: the fields it names, or a clear (`null`). */
+struct TransactionLogPolicyRequest final {
+	bool clear = false;
+	std::optional<uint64_t> retentionMs;
+	std::optional<uint32_t> maxFileSize;
+	std::optional<float> maxAgeThreshold;
+
+	bool operator==(const TransactionLogPolicyRequest& other) const = default;
+
+	bool namesEveryField() const {
+		return this->retentionMs && this->maxFileSize && this->maxAgeThreshold;
+	}
+};
+
+enum class TransactionLogPolicyRecordState {
+	Absent,
+	/** Present, and it cannot be read or does not hold a valid policy. */
+	Unreadable,
+	Valid,
+};
+
+constexpr uint32_t TRANSACTION_LOG_POLICY_RECORD_SIZE = 32;
+
+/**
+ * How old a segment's last write may be before the next append starts a new segment. The append
+ * path and policy validation both use this, so a validated policy cannot rotate on every append.
+ */
+inline std::chrono::milliseconds transactionLogRotationInterval(
+	std::chrono::milliseconds retention, float maxAgeThreshold
+) {
+	return std::chrono::duration_cast<std::chrono::milliseconds>(
+		retention * (1.0 - static_cast<double>(maxAgeThreshold))
+	);
+}
+
+/** Why `policy` cannot be recorded, or empty when it can. */
+std::string transactionLogPolicyError(const TransactionLogPolicy& policy);
+
+std::string encodeTransactionLogPolicyRecord(const TransactionLogPolicy& policy);
+
+/** False for anything but exactly one record holding a policy `transactionLogPolicyError` accepts. */
+bool decodeTransactionLogPolicyRecord(const char* data, size_t size, TransactionLogPolicy& policy);
+
+TransactionLogPolicyRecordState readTransactionLogPolicyRecord(
+	const std::filesystem::path& storePath, TransactionLogPolicy& policy
+) noexcept;
+
+/**
+ * Replaces the record through a synced temporary file, so a crash leaves the old record or the new
+ * one. Throws DBException when it cannot be made durable.
+ */
+void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy);
+
+/** Removes the record and persists the removal. Throws DBException. */
+void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath);
+
+/** Whether `filename` is the record or one of its temporary files. */
+bool isTransactionLogPolicyFile(const std::string& filename);
+
+/** What a store runs with once its record and the opener's entry for it are reconciled. */
+struct TransactionLogPolicyResolution final {
+	enum class Action {
+		None,
+		Write,
+		Remove,
+	};
+
+	TransactionLogPolicy policy;
+	/** A valid record is on disk once `action` is applied. */
+	bool recorded = false;
+	/** The record on disk cannot be read and nothing replaced it. */
+	bool unreadable = false;
+	/** No automatic retention for this store: an unreadable record, or the opener's retention is off. */
+	bool hold = false;
+	Action action = Action::None;
+};
+
+/**
+ * Reconciles a log's record with the opener's entry for it. `databasePolicy` is the opener's
+ * database-level settings, whose retention is 0 when retention is off. Throws DBException, before
+ * anything is written, for an entry whose result cannot be recorded.
+ */
+TransactionLogPolicyResolution resolveTransactionLogPolicy(
+	const std::string& name,
+	TransactionLogPolicyRecordState state,
+	const TransactionLogPolicy& recorded,
+	const TransactionLogPolicyRequest* request,
+	const TransactionLogPolicy& databasePolicy
+);
+
+} // namespace rocksdb_js
+
+#endif

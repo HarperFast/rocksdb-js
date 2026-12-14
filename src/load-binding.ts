@@ -309,6 +309,16 @@ export type TransactionLogStats = {
 		maxFileSize: number;
 		retentionMs: number;
 		maxAgeThreshold: number;
+		/**
+		 * The three settings above are this log's recorded policy (`transactionLogOptions`) rather
+		 * than the database options of the open that loaded it.
+		 */
+		policyRecorded: boolean;
+		/**
+		 * Automatic retention is off for this log: its recorded policy cannot be read, or it has one
+		 * and the database was opened with `transactionLogRetention` off.
+		 */
+		retentionHold: boolean;
 	};
 };
 
@@ -375,6 +385,18 @@ export type NativeIteratorAdvancedOptions = {
 	fillCache?: boolean;
 	readaheadSize?: number;
 	tailing?: boolean;
+};
+
+/**
+ * One `transactionLogOptions` entry in native form: `clear` removes the log's recorded policy, and
+ * a field left out keeps its recorded value.
+ */
+export type NativeTransactionLogPolicy = {
+	name: string;
+	clear?: boolean;
+	retentionMs?: number;
+	maxSize?: number;
+	maxAgeThreshold?: number;
 };
 
 /**
@@ -490,6 +512,8 @@ export type NativeDatabaseOptions = {
 	/** Target segment size in bytes; defaults to 16 MiB. `0` is rejected. */
 	transactionLogMaxSize?: number;
 	transactionLogRetentionMs?: number;
+	/** `transactionLogOptions` as the native layer reads it: one entry per named log. */
+	transactionLogPolicies?: NativeTransactionLogPolicy[];
 	transactionLogsPath?: string;
 	/**
 	 * The name of the transaction log whose batch keys this process originates

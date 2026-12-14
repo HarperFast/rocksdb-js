@@ -16,6 +16,7 @@
 #include "rocksdb/db.h"
 #include "transaction_log_entry.h"
 #include "transaction_log_file.h"
+#include "transaction_log_policy.h"
 #include "transaction_log_purge_record.h"
 
 #define RECENTLY_COMMITTED_POSITIONS_SIZE 24
@@ -258,6 +259,8 @@ struct TransactionLogStoreStats {
 	uint32_t maxFileSize = 0;
 	uint64_t retentionMs = 0;
 	float maxAgeThreshold = 0;
+	bool policyRecorded = false;
+	bool retentionHold = false;
 };
 
 /**
@@ -350,6 +353,28 @@ struct TransactionLogStore final {
 	 * number. A threshold of 0 means ignore age check.
 	 */
 	float maxAgeThreshold;
+
+	/**
+	 * The three settings above are this log's recorded policy (`txn.policy`), not the opener's
+	 * database options. Set before the store is published; afterwards only a later handle whose
+	 * entry equals the values in force sets it, having written the record. See DESIGN.md,
+	 * "Per-log policy".
+	 */
+	std::atomic<bool> policyRecorded = false;
+
+	/** The record is on disk and cannot be read. Written before the store is published. */
+	bool policyUnreadable = false;
+
+	/**
+	 * No automatic retention for this store, whatever `retentionMs` says: its record cannot be
+	 * read, or it has one and its first opener's database retention is off. `retentionMs` still
+	 * drives age rotation. Written before the store is published.
+	 */
+	bool retentionHold = false;
+
+	TransactionLogPolicy policy() const {
+		return { static_cast<uint64_t>(this->retentionMs.count()), this->maxFileSize, this->maxAgeThreshold };
+	}
 
 	/**
 	 * Set when this store was loaded by a read-only/secondary open: every file
@@ -682,14 +707,24 @@ struct TransactionLogStore final {
 	std::atomic<uint64_t> pinnedTransactions = 0;
 
 	/**
-	 * Called when a database flush job is finished, so that we can record how much of the transaction log has been flushed to db.
+	 * Called when a database flush job begins: syncs every segment, so a table file never holds a
+	 * write whose log entry a crash could lose.
 	 */
 	void databaseFlushBegin(rocksdb::SequenceNumber rocksSequenceNumber);
 
 	/**
-	 * Called when a database flush job is finished, so that we can record how much of the transaction log has been flushed to db.
+	 * Called when a database flush covering `rocksSequenceNumber` has finished: records how much of
+	 * the log has reached table files. The position is chosen first, then anything appended since the
+	 * last sync is synced, then the position is written, so it never names bytes a crash could lose.
 	 */
 	void databaseFlushed(rocksdb::SequenceNumber rocksSequenceNumber);
+
+	/**
+	 * databaseFlushed() for a flush the caller asked for, which may have had nothing to write and so
+	 * reached no flush listener. Returns without touching a file when nothing was appended and the
+	 * position already written is current. See DESIGN.md, "An explicit flush reports its position".
+	 */
+	void explicitFlushCompleted(rocksdb::SequenceNumber rocksSequenceNumber);
 
 	/**
 	 * Memory maps the transaction log file for the given sequence number and
@@ -845,12 +880,15 @@ struct TransactionLogStore final {
 	 * Purges transaction logs. By default, it deletes transaction log files older than the
 	 * retention period (3 days). If `before` is provided, it deletes transaction log files older
 	 * than the specified timestamp. If `all` is true, it deletes all transaction log files.
+	 * `suppressAge` turns the retention period off for this run, as `retentionHold` does for every
+	 * run: only `before` and `all` then choose files.
 	 */
 	void purge(
 		std::function<void(const std::filesystem::path&, uint32_t entryCount)> visitor,
 		const bool all,
 		const uint64_t before,
-		const bool countEntries = false
+		const bool countEntries = false,
+		const bool suppressAge = false
 	);
 
 	struct PurgeWatermark final {
@@ -927,6 +965,8 @@ struct TransactionLogStore final {
 	 * purge and no tail recovery, because the directory may belong to a live
 	 * writer in another process. Comes from the OPENING handle's mode (see
 	 * TransactionLogStoreRegistry::DiscoverStores).
+	 * @param policy When given, replaces the three settings above with the log's
+	 * resolved policy before retention runs.
 	 * @returns The transaction log store.
 	 */
 	static std::shared_ptr<TransactionLogStore> load(
@@ -934,8 +974,12 @@ struct TransactionLogStore final {
 		const uint32_t maxFileSize,
 		const std::chrono::milliseconds& retentionMs,
 		const float maxAgeThreshold,
-		const bool readOnly = false
+		const bool readOnly = false,
+		const TransactionLogPolicyResolution* policy = nullptr
 	);
+
+	/** Copies what a resolution decided onto a store that is not published yet. */
+	void applyPolicyResolution(const TransactionLogPolicyResolution& resolution);
 
 	/**
 	 * Whether load() would rediscover a store of this name on a later open: one
@@ -950,6 +994,18 @@ private:
 #endif
 	/** See DESIGN.md, "A failed sync freezes the flushed state". */
 	std::atomic<bool> logSyncFailed = false;
+
+	/**
+	 * Set after an append's bytes land, and taken by the next sync walk before it syncs. An append
+	 * that finds it set was written before that walk's sync, so the walk covers it.
+	 */
+	std::atomic<bool> unsyncedAppends = false;
+
+	/** Serializes sync walks, so a walk that finds nothing to sync is not racing one still syncing. */
+	std::mutex syncWalkMutex;
+
+	/** Syncs every segment; with `onlyIfAppended`, only when something was appended since the last walk. */
+	void syncSegments(bool onlyIfAppended);
 
 	struct FailedCancellation {
 		LogPosition firstEntry;
@@ -1040,7 +1096,7 @@ private:
 	 */
 	bool openIfPresent(TransactionLogFile& file);
 
-	void recordFlushedPosition(rocksdb::SequenceNumber rocksSequenceNumber);
+	void recordFlushedPosition(rocksdb::SequenceNumber rocksSequenceNumber, bool quietWhenCurrent);
 	void writeFlushedPosition(LogPosition latestSequencePosition, uint64_t observedGeneration);
 	void warnFlushedStateFailure(const char* what, const char* detail) noexcept;
 
@@ -1051,11 +1107,17 @@ private:
 		const bool all = false,
 		const uint64_t before = 0,
 		const bool countEntries = false,
-		std::optional<std::chrono::steady_clock::time_point> scanDeadline = std::nullopt
+		std::optional<std::chrono::steady_clock::time_point> scanDeadline = std::nullopt,
+		const bool suppressAge = false
 	);
 
+	/** Whether a purge run that the caller did not suppress deletes by age. */
+	bool ageRetentionEnabled(bool suppressAge) const {
+		return this->retentionMs.count() > 0 && !this->retentionHold && !suppressAge;
+	}
+
 	/** Throws filesystem_error. */
-	bool isPastRetention(TransactionLogFile& file, uint64_t before);
+	bool isPastRetention(TransactionLogFile& file, uint64_t before, bool byAge);
 
 	enum class MaxKeyResolution {
 		Resolved,
@@ -1075,7 +1137,7 @@ private:
 	);
 
 	/** Runs before purge() takes writeMutex, so appends do not wait on these reads. */
-	void scanPurgeCandidates(uint64_t before, std::chrono::steady_clock::time_point deadline);
+	void scanPurgeCandidates(uint64_t before, std::chrono::steady_clock::time_point deadline, bool byAge);
 
 	/**
 	 * Writes `record` with a generation above the newest on disk, folding in the disk's watermark when

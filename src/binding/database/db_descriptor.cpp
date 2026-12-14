@@ -2147,6 +2147,11 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	logConfig.transactionLogMaxSize = options.transactionLogMaxSize;
 	logConfig.transactionLogRetentionMs = std::chrono::milliseconds(options.transactionLogRetentionMs);
 	TransactionLogStoreRegistry::Register(descriptor->identityPath, logConfig);
+	// After RocksDB holds the database lock, so an open that loses it has not touched a live
+	// writer's policies, and before discovery, which loads each store and runs its retention.
+	if (!options.readOnly) {
+		TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
+	}
 	TransactionLogStoreRegistry::DiscoverStores(descriptor->identityPath, options.readOnly);
 	TransactionLogStoreRegistry::SeedTimestampFloor(
 		descriptor->identityPath, options.timestampFloorLog, options.readOnly
@@ -3160,11 +3165,31 @@ rocksdb::Status DBDescriptor::flush(bool allowWriteStall) {
 }
 
 void DBDescriptor::recordFlushedLogPosition(rocksdb::SequenceNumber sequence) {
-	// The sync comes first: a flush with nothing to write never reached OnFlushBegin.
+	// A flush with nothing to write never reached OnFlushBegin, so this syncs too.
 	for (auto& store : TransactionLogStoreRegistry::GetStores(this->identityPath)) {
 		store->databaseFlushBegin(sequence);
 		store->databaseFlushed(sequence);
 	}
+}
+
+rocksdb::Status DBDescriptor::flushAndRecord(bool allowWriteStall) {
+	if (this->readOnly) {
+		return rocksdb::Status::OK();
+	}
+	// Read first: every commit at or below it is in a memtable the flush below waits for.
+	const rocksdb::SequenceNumber sequence = this->db->GetLatestSequenceNumber();
+	rocksdb::Status status = this->flush(allowWriteStall);
+	if (status.ok()) {
+		// The flush succeeded; a failure to report it must not become the caller's flush failure.
+		try {
+			for (auto& store : TransactionLogStoreRegistry::GetStores(this->identityPath)) {
+				store->explicitFlushCompleted(sequence);
+			}
+		} catch (...) {
+			DEBUG_LOG("%p DBDescriptor::flushAndRecord Recording the flushed log position failed for \"%s\"\n", this, this->path.c_str());
+		}
+	}
+	return status;
 }
 
 rocksdb::Status DBDescriptor::syncWal() {

@@ -298,7 +298,10 @@ write-heavy database take minutes to close (rocksdb-js#1001). Four things hold i
   (`databaseFlushBegin`, which a flush with nothing to write never triggered) and then records
   `databaseFlushed(latest sequence)`. A clean close therefore records `txn.state` even for log-only
   transactions; a test that simulates a crash after a clean close must remove it.
-  `writeFlushedPosition` never moves `txn.state` backward, so a late listener cannot undo it.
+  `writeFlushedPosition` never moves `txn.state` backward, so a late listener cannot undo it. An
+  explicit `flush()` or `flushSync()` records its position too, through
+  `DBDescriptor::flushAndRecord` (see
+  [an explicit flush reports its position](../transaction_log/DESIGN.md#an-explicit-flush-reports-its-position)).
 - **`closeFlushed` makes a retry skip the flush.** Once background work is cancelled, a flush or
   manual compaction fails with `ShutdownInProgress`, so a quarantined close that failed after the
   cancel would wedge its `shutdown()` retry. No write can be admitted after `closing`, so nothing is

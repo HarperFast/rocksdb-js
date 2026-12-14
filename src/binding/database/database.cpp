@@ -982,7 +982,7 @@ napi_value Database::FlushSync(napi_env env, napi_callback_info info) {
 		NAPI_RETURN_UNDEFINED();
 	}
 
-	ROCKSDB_STATUS_THROWS_ERROR_LIKE((*dbHandle)->descriptor->flush(allowWriteStall), "Flush failed");
+	ROCKSDB_STATUS_THROWS_ERROR_LIKE((*dbHandle)->descriptor->flushAndRecord(allowWriteStall), "Flush failed");
 
 	NAPI_RETURN_UNDEFINED();
 }
@@ -1045,7 +1045,8 @@ napi_value Database::Flush(napi_env env, napi_callback_info info) {
 				if (!state->handle || !state->handle->opened() || state->handle->isCancelled()) {
 					state->status = rocksdb::Status::Aborted("Database closed during flush operation");
 				} else {
-					state->status = state->handle->descriptor->flush(state->allowWriteStall);
+					// Recorded here, before the signal below lets a close release the log stores.
+					state->status = state->handle->descriptor->flushAndRecord(state->allowWriteStall);
 				}
 			});
 			// signal that execute handler is complete
@@ -2574,6 +2575,134 @@ napi_value Database::ListLogs(napi_env env, napi_callback_info info) {
 }
 
 /**
+ * Reads `transactionLogPolicies`, the array the TS layer builds from `transactionLogOptions`: one
+ * `{ name, clear }` or `{ name, retentionMs?, maxSize?, maxAgeThreshold? }` per log. Every number is
+ * range-checked as a double before it is narrowed. Returns false with an exception pending.
+ */
+static bool readTransactionLogPolicies(
+	napi_env env, napi_value options, std::map<std::string, rocksdb_js::TransactionLogPolicyRequest>& policies
+) {
+	auto fail = [env](const std::string& message) {
+		::napi_throw_error(env, nullptr, message.c_str());
+		return false;
+	};
+	napi_valuetype optionsType;
+	if (::napi_typeof(env, options, &optionsType) != napi_ok || optionsType != napi_object) {
+		return true;
+	}
+	bool has = false;
+	napi_value list;
+	if (::napi_has_named_property(env, options, "transactionLogPolicies", &has) != napi_ok) {
+		return fail("transactionLogOptions could not be read");
+	}
+	if (!has) {
+		return true;
+	}
+	napi_valuetype listType;
+	if (::napi_get_named_property(env, options, "transactionLogPolicies", &list) != napi_ok ||
+		::napi_typeof(env, list, &listType) != napi_ok) {
+		return fail("transactionLogOptions could not be read");
+	}
+	if (listType == napi_undefined || listType == napi_null) {
+		return true;
+	}
+	bool isArray = false;
+	uint32_t length = 0;
+	if (::napi_is_array(env, list, &isArray) != napi_ok || !isArray ||
+		::napi_get_array_length(env, list, &length) != napi_ok) {
+		return fail("transactionLogOptions must be an object keyed by transaction log name");
+	}
+	// Absent, undefined and null all leave the field out.
+	auto readNumber = [env](napi_value entry, const char* field, std::optional<double>& result) {
+		bool hasField = false;
+		napi_value value;
+		napi_valuetype type;
+		if (::napi_has_named_property(env, entry, field, &hasField) != napi_ok) {
+			return false;
+		}
+		if (!hasField) {
+			return true;
+		}
+		if (::napi_get_named_property(env, entry, field, &value) != napi_ok || ::napi_typeof(env, value, &type) != napi_ok) {
+			return false;
+		}
+		if (type == napi_undefined || type == napi_null) {
+			return true;
+		}
+		double number = 0;
+		if (type != napi_number || ::napi_get_value_double(env, value, &number) != napi_ok) {
+			return false;
+		}
+		result = number;
+		return true;
+	};
+	for (uint32_t i = 0; i < length; i++) {
+		napi_value entry;
+		napi_valuetype entryType;
+		if (::napi_get_element(env, list, i, &entry) != napi_ok || ::napi_typeof(env, entry, &entryType) != napi_ok ||
+			entryType != napi_object) {
+			return fail("transactionLogOptions could not be read");
+		}
+		std::string name;
+		bool clear = false;
+		if (rocksdb_js::getProperty(env, entry, "name", name, /*required=*/true) != napi_ok ||
+			rocksdb_js::getProperty(env, entry, "clear", clear) != napi_ok) {
+			return fail("transactionLogOptions could not be read");
+		}
+		const std::string label = "transactionLogOptions[\"" + name + "\"]";
+		if (!rocksdb_js::TransactionLogStore::isDiscoverableName(name)) {
+			return fail("transactionLogOptions names \"" + name +
+				"\", which is not a transaction log name: it must be a single path component that does not start with \".\"");
+		}
+		if (policies.count(name)) {
+			return fail(label + " is given more than once");
+		}
+		rocksdb_js::TransactionLogPolicyRequest request;
+		request.clear = clear;
+		std::optional<double> retention;
+		std::optional<double> maxSize;
+		std::optional<double> maxAgeThreshold;
+		if (!readNumber(entry, "retentionMs", retention) || !readNumber(entry, "maxSize", maxSize) ||
+			!readNumber(entry, "maxAgeThreshold", maxAgeThreshold)) {
+			return fail(label + ": retention, maxSize and maxAgeThreshold must be numbers");
+		}
+		if (clear) {
+			if (retention || maxSize || maxAgeThreshold) {
+				return fail(label + " cannot both clear the policy and set one");
+			}
+			policies.emplace(name, request);
+			continue;
+		}
+		if (retention) {
+			if (!(*retention >= 1.0 && *retention <= static_cast<double>(rocksdb_js::TRANSACTION_LOG_MAX_RETENTION_MS)) ||
+				*retention != std::trunc(*retention)) {
+				return fail(label + ": retention must be a positive safe integer number of milliseconds");
+			}
+			request.retentionMs = static_cast<uint64_t>(*retention);
+		}
+		if (maxSize) {
+			if (!(*maxSize >= static_cast<double>(TRANSACTION_LOG_ENTRY_HEADER_SIZE) && *maxSize <= 4294967295.0) ||
+				*maxSize != std::trunc(*maxSize)) {
+				return fail(label + ": maxSize must be an integer from " + std::to_string(TRANSACTION_LOG_ENTRY_HEADER_SIZE) +
+					" to 4294967295 bytes");
+			}
+			request.maxFileSize = static_cast<uint32_t>(*maxSize);
+		}
+		if (maxAgeThreshold) {
+			if (!(*maxAgeThreshold >= 0.0 && *maxAgeThreshold <= 1.0)) {
+				return fail(label + ": maxAgeThreshold must be between 0.0 and 1.0");
+			}
+			request.maxAgeThreshold = static_cast<float>(*maxAgeThreshold);
+		}
+		if (!request.retentionMs && !request.maxFileSize && !request.maxAgeThreshold) {
+			return fail(label + " must set retention, maxSize or maxAgeThreshold, or be null to clear the log's policy");
+		}
+		policies.emplace(name, request);
+	}
+	return true;
+}
+
+/**
  * Opens the RocksDB database. This must be called before any data methods are called.
  */
 static napi_value openDatabase(napi_env env, napi_callback_info info) {
@@ -2906,7 +3035,20 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "maxWriteBufferSizeToMaintain", dbHandleOptions.maxWriteBufferSizeToMaintain));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxAgeThreshold", dbHandleOptions.transactionLogMaxAgeThreshold));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxSize", dbHandleOptions.transactionLogMaxSize));
-	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogRetentionMs", dbHandleOptions.transactionLogRetentionMs));
+	// Read as a double and checked before narrowing: a 32-bit read wraps at 49.7 days and turns NaN
+	// into 0, which is "off". A fraction of a millisecond is dropped, as it always was.
+	double transactionLogRetentionValue = static_cast<double>(dbHandleOptions.transactionLogRetentionMs);
+	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogRetentionMs", transactionLogRetentionValue));
+	if (!(transactionLogRetentionValue >= 0.0 &&
+			transactionLogRetentionValue <= static_cast<double>(TRANSACTION_LOG_MAX_RETENTION_MS))) {
+		::napi_throw_error(env, nullptr,
+			"transactionLogRetention must be a non-negative number of milliseconds no greater than Number.MAX_SAFE_INTEGER");
+		return nullptr;
+	}
+	dbHandleOptions.transactionLogRetentionMs = static_cast<uint64_t>(transactionLogRetentionValue);
+	if (!readTransactionLogPolicies(env, options, dbHandleOptions.transactionLogPolicies)) {
+		return nullptr;
+	}
 
 	std::string transactionLogsPath = (std::filesystem::path(path) / "transaction_logs").string();
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogsPath", transactionLogsPath));
@@ -2999,6 +3141,7 @@ napi_value Database::PurgeLogs(napi_env env, napi_callback_info info) {
 		// Counted so finishClose() waits for an admitted purge before its flush
 		// notifies the stores this purge may be destroying.
 		ACQUIRE_OPERATIONS_LOCK();
+		options.suppressAge = (*dbHandle)->transactionLogRetentionOff;
 		removed = (*dbHandle)->descriptor->purgeTransactionLogs(options);
 	}
 	return TransactionLogStoreRegistry::PurgedLogFilesToJS(env, removed, options.includeEntryCounts);

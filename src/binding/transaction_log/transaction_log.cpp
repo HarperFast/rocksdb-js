@@ -773,6 +773,12 @@ napi_value TransactionLog::GetStats(napi_env env, napi_callback_info info) {
 	SET_STAT(config, "maxFileSize", s.maxFileSize);
 	SET_STAT(config, "retentionMs", s.retentionMs);
 	SET_STAT(config, "maxAgeThreshold", s.maxAgeThreshold);
+	napi_value policyRecorded;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, s.policyRecorded, &policyRecorded));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, config, "policyRecorded", policyRecorded));
+	napi_value retentionHold;
+	NAPI_STATUS_THROWS(::napi_get_boolean(env, s.retentionHold, &retentionHold));
+	NAPI_STATUS_THROWS(::napi_set_named_property(env, config, "retentionHold", retentionHold));
 	NAPI_STATUS_THROWS(::napi_set_named_property(env, result, "config", config));
 
 	return result;

@@ -1869,6 +1869,25 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     close, then open a fresh read-only view and keep the writer stopped throughout the backup. See
     [backup replay position](src/binding/database/DESIGN.md#backup-replay-position).
 
+41. **A transaction log's settings come from one resolver, and its record outranks the opener**:
+    `transactionLogOptions` records retention, segment size and age rotation in the log's
+    `txn.policy`, and `resolveTransactionLogPolicy()` decides what a store runs with from that
+    record, the opener's entry and the opener's database options. A recorded log ignores the
+    database options of whichever open loads it, an entry changes only the fields it names, and an
+    unreadable record holds automatic retention rather than falling back to a database retention
+    that may be shorter. Records are written only by a writable open, all of them before any
+    `load()` (which purges), and a resident store's settings never change. See
+    [per-log policy](src/binding/transaction_log/DESIGN.md#per-log-policy).
+
+42. **A flushed position is published only after the bytes before it are synced**: `flush()`,
+    `flushSync()`, close and RocksDB's flush callbacks all go through
+    `TransactionLogStore::recordFlushedPosition`, which selects the position, then syncs what was
+    appended since the last sync, then writes `txn.state`. A commit with no database write shares
+    the sequence of the flush before it, so a position selected after an earlier sync can cover
+    bytes that sync never saw. An explicit flush passes the sequence it read before flushing, and
+    returns without file I/O when nothing was appended. See
+    [an explicit flush reports its position](src/binding/transaction_log/DESIGN.md#an-explicit-flush-reports-its-position).
+
 ## Debugging native heap corruption
 
 AddressSanitizer is the first choice (`ROCKSDB_ASAN=1 node-gyp rebuild` toggles `-fsanitize=address`

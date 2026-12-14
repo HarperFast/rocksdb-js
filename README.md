@@ -219,8 +219,16 @@ Creates a new database instance.
     cannot cover. A store configured with `0` must omit the option or set a size before opening;
     once it rotates by size, rotated segments older than `transactionLogRetention` are purged, so
     raise the retention to keep more history.
-  - `transactionLogRetention: string | number` The number of minutes to retain transaction logs
-    before purging. Defaults to `'3d'` (3 days).
+  - `transactionLogOptions: Record<string, { retention?, maxSize?, maxAgeThreshold? } | null>`
+    Retention, file size and age rotation for individual transaction logs, keyed by log name. Each
+    entry is recorded with its log and applies on every later open. See
+    [Per-log retention and file size](#per-log-retention-and-file-size).
+  - `transactionLogRetention: string | number` How long to retain transaction logs before purging: a
+    duration string (`'3d'`, `'12h'`, `'90m'`) or a number of milliseconds. Defaults to `'3d'` (3
+    days). `'0ms'` turns automatic retention off for the logs this open loads. Values are honored up
+    to `Number.MAX_SAFE_INTEGER` milliseconds; a negative, non-finite or larger number is rejected.
+    Releases before this one read the value as a 32-bit integer, so a retention above 49.7 days
+    wrapped to a shorter one (`'365d'` behaved as 17 days) and a negative number became a long one.
   - `transactionLogsPath: string` The path to store transaction logs. Defaults to
     `"${db.path}/transaction_logs"`.
   - `timestampFloorLog: string` The name of the transaction log whose batch keys this process
@@ -865,7 +873,10 @@ db.close();
 
 ### `db.flush(options?): Promise<void>`
 
-Flushes all in-memory data to disk asynchronously.
+Flushes all in-memory data to disk asynchronously. When it succeeds it also syncs every transaction
+log file appended to since the last sync and advances each log's flushed position to the entries
+committed before the call, including those of transactions that wrote nothing to the database (see
+[Logs whose transactions write nothing to the database](#logs-whose-transactions-write-nothing-to-the-database)).
 
 - `options: object`
   - `allowWriteStall?: boolean` Whether the flush may proceed even though it will stall writes for
@@ -2491,6 +2502,101 @@ OS-specific differences:
   There is no overlay mechanism, so `memory.overlayBytes` is always `0`, and the active write file's
   map is not cached because it is not growable.
 
+### Per-log retention and file size
+
+By default every log in a database uses the database's `transactionLogRetention`,
+`transactionLogMaxSize` and `transactionLogMaxAgeThreshold`. The `transactionLogOptions` open option
+gives individual logs their own, keyed by log name:
+
+```typescript
+const db = RocksDatabase.open('/path/to/database', {
+	transactionLogOptions: {
+		'tier-1m': { retention: '48h', maxSize: 4 * 1024 * 1024 },
+		'tier-10m': { retention: '30d' },
+		'tier-1h': { retention: '365d' },
+	},
+});
+```
+
+- `retention: string | number` How long this log's files are kept: a duration string or a positive
+  whole number of milliseconds.
+- `maxSize: number` The target size of this log's files in bytes.
+- `maxAgeThreshold: number` As `transactionLogMaxAgeThreshold`, for this log. With a threshold above
+  `0`, `retention * (1 - maxAgeThreshold)` must be at least 1 ms.
+
+A log's settings are recorded with the log, in a `txn.policy` file in its directory, and from then
+on they belong to the log rather than to whichever open loads it:
+
+- **A later open that leaves the log out keeps its record.** So does an open that passes no
+  `transactionLogOptions` at all, and one with different database-level options: changing
+  `transactionLogRetention` does not reach a log that has a record.
+- **An entry changes only the fields it names.** `{ maxSize: 8388608 }` for a log recorded with a
+  `'365d'` retention keeps the `'365d'`. A field left out takes the database-level option only when
+  the log has no record yet, which is also when its record is first written.
+- **`null` clears the record.** `transactionLogOptions: { 'tier-1h': null }` removes it, and the log
+  goes back to the database-level options of each open. Leaving the key out does not clear anything.
+- **A log that already exists gets its record from a cold open that names it**: the first open of
+  the database in a process. That open applies the new retention before it returns, so files already
+  older than it are purged then.
+
+To reset one field of a recorded log to a different value, name the new value. Clearing with `null`
+and adding the entry back on a later open leaves the log on the database-level retention in between,
+and that open purges by it.
+
+Within one process, the first open of a database loads its logs. A later open of the same database
+(another `RocksDatabase` instance, or a worker thread) may name a loaded log only with the values it
+already runs with: that records them if nothing was recorded, and any other value, or `null` for a
+recorded log, throws. Close every handle and reopen to change a policy. An entry for a log that does
+not exist yet is kept until the log is first used, by any handle, and a different entry for the same
+log from a later open throws.
+
+Read-only and secondary opens validate the option and otherwise ignore it: they use each log's
+record and never write one.
+
+Other things that follow from the record:
+
+- A recorded log opened with `transactionLogRetention: '0ms'` keeps its recorded file size and
+  rotation, and that open deletes none of its files by age, at open or from `purgeLogs()` without
+  `before`. A `purgeLogs()` call through a handle opened with `'0ms'` never deletes by age,
+  whichever handle loaded the logs.
+- If `txn.policy` cannot be read, the log's automatic retention is put on hold rather than falling
+  back to the database-level retention, which may be shorter, and a `log.warn` event reports it.
+  Reopen with an entry that names all three settings, or `null`, to replace it; an entry naming
+  fewer is rejected, since the rest would come from the database-level options.
+- Backups made with `transactionLogs` carry each log's record, and a restore brings it back.
+- `purgeLogs({ destroy: true })` removes the record with the log. A log recreated while the database
+  stays open gets the entry its open gave again.
+- [`log.getStats()`](#loggetstats-transactionlogstats) reports the settings a log runs with in
+  `config`, with `policyRecorded` and `retentionHold`.
+- **Upgrade every writer before recording a policy, and clear it before downgrading.** A release
+  without this option ignores `txn.policy`: it applies its own database-level retention to the log
+  and can purge files the record meant to keep.
+
+#### Logs whose transactions write nothing to the database
+
+Retention only deletes a file once it lies at or before the log's flushed position, which is what
+protects entries a database write still needs for replay (see
+[`db.purgeLogs()`](#dbpurgelogsoptions-string)). A transaction that adds log entries and writes
+nothing to the database leaves nothing for RocksDB to flush, so that position used to stand still
+for such a log and its files were never purged.
+
+[`db.flush()`](#dbflushoptions-promisevoid) and [`db.flushSync()`](#dbflushsyncoptions-void) now
+report the position themselves: when the flush succeeds, every log's flushed position advances to
+the entries committed before the call, whether or not there was a memtable to write. The database's
+own close does the same, as before. So a log-only log is purged by age as long as something flushes
+the database: call `flush()` periodically, or before `purgeLogs()`.
+
+Durability follows the same call. A committed log entry is written to its file but not synced until
+a flush: RocksDB's own flushes sync the log files before they write, and `flush()` / `flushSync()`
+sync whatever was appended since the last sync before they record the position. A log-only commit is
+therefore durable against power loss once the next `flush()` or `flushSync()` returns, or the
+database closes. A process crash alone loses nothing that was written. A `flush()` with nothing new
+to report does no file I/O for the logs; one that follows new log entries pays one `fsync` per log
+file written since the last one.
+
+A transaction that mixes a log entry with a put is covered by the same rule as any other database
+write: its log file is kept until a flush has written the put to disk.
+
 ### `db.listLogs(): string[]`
 
 Returns an array of log store names.
@@ -2503,17 +2609,19 @@ const names = db.listLogs();
 
 ### `db.purgeLogs({ includeEntryCounts: true, ...options }): { path: string; entries: number }[]`
 
-Deletes transaction log files older than the `transactionLogRetention` (defaults to 3 days). A file
-is deleted only when it lies entirely at or before the flushed position recorded in `txn.state`, so
-every entry in it is already in RocksDB; that includes the file `txn.state` names and the file
-currently being written, so an idle, fully flushed store is left with no log files. Retention
-removes a contiguous prefix: the first file that is too new or holds an unflushed entry stops the
-run. When the flush position lags — `txn.state` stuck at an old sequence because RocksDB flushing is
-behind — every file after it is retained regardless of age; `purge.retainedUnflushedFiles` reports
-that case. While a backup with `transactionLogs` is copying a store's files, purges of that store
-are skipped (`purge.retentionPins` reports it). On a filesystem that rejects a directory fsync, the
-store's last file is kept, since `txn.state` could not be made durable before deleting it. Before
-deleting any file, the purge records the largest key it held in the log's purge watermark
+Deletes transaction log files older than their log's retention: the one recorded for the log through
+[`transactionLogOptions`](#per-log-retention-and-file-size), otherwise `transactionLogRetention`
+(defaults to 3 days). A file is deleted only when it lies entirely at or before the flushed position
+recorded in `txn.state`, so every entry in it is already in RocksDB; that includes the file
+`txn.state` names and the file currently being written, so an idle, fully flushed store is left with
+no log files. Retention removes a contiguous prefix: the first file that is too new or holds an
+unflushed entry stops the run. When the flush position lags — `txn.state` stuck at an old sequence
+because RocksDB flushing is behind — every file after it is retained regardless of age;
+`purge.retainedUnflushedFiles` reports that case. While a backup with `transactionLogs` is copying a
+store's files, purges of that store are skipped (`purge.retentionPins` reports it). On a filesystem
+that rejects a directory fsync, the store's last file is kept, since `txn.state` could not be made
+durable before deleting it. Before deleting any file, the purge records the largest key it held in
+the log's purge watermark
 ([`log.getPurgeWatermark()`](#loggetpurgewatermark-transactionlogpurgewatermark)) and makes that
 durable. Use `destroy: true` only to remove the store itself; a log recreated after it starts a new
 watermark history.
@@ -2948,6 +3056,9 @@ stats.memory.mappedBytes; // bytes mapped into memory (virtual address space)
 stats.memory.overlayBytes; // POSIX file-backed overlay portion (0 on Windows)
 stats.replayGapBytes; // bytes between the last flushed position and the write head
 stats.purge.retainedUnflushedFiles; // files past retention but kept (not yet flushed to RocksDB)
+stats.config.retentionMs; // the retention this log runs with
+stats.config.policyRecorded; // true when it comes from the log's own record (transactionLogOptions)
+stats.config.retentionHold; // true when automatic retention is off for this log
 stats.totals.transactionsWritten; // lifetime count of transactions written
 ```
 

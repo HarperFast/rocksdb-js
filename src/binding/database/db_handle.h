@@ -85,6 +85,12 @@ struct DBHandle final : Closable, AsyncWorkHandle, public std::enable_shared_fro
 	bool readOnly = false;
 
 	/**
+	 * This handle opened with `transactionLogRetention` off, so its `purgeLogs()` deletes nothing by
+	 * age, whatever the log stores another handle loaded were configured with.
+	 */
+	bool transactionLogRetentionOff = false;
+
+	/**
 	 * Whether to disable WAL.
 	 */
 	bool disableWAL = false;

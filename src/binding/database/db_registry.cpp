@@ -807,6 +807,7 @@ void DBRegistry::OpenDB(
 
 	DBKey key{ identityPath, options.readOnly, options.secondaryPath };
 	auto entryIterator = instance->databases.end();
+	bool descriptorWasOpen = false;
 	// Armed on the first wait for a reclaiming generation, so time spent
 	// waiting for a closing database on this path does not count against it.
 	std::optional<std::chrono::steady_clock::time_point> reclaimDeadline;
@@ -975,6 +976,7 @@ void DBRegistry::OpenDB(
 		// 2. descriptor is nullptr (database doesn't exist)
 
 		if (entry.descriptor) {
+			descriptorWasOpen = true;
 			// database exists and is not closing, proceed with existing logic
 			// check if the database is already open with a different mode
 			if (options.mode != entry.descriptor->mode) {
@@ -1207,6 +1209,11 @@ void DBRegistry::OpenDB(
 	}
 
 	throwIfVerificationTableConflict(columnDescriptor, options);
+	// The last check that can refuse this open, so a refused open leaves no entry behind. A
+	// descriptor opened above admitted its own entries before it loaded its log stores.
+	if (descriptorWasOpen && !options.readOnly) {
+		TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies);
+	}
 	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
 	if (options.verificationTable && !columnDescriptor->verificationTable &&
 		columnDescriptor->nonVerifyingHandleDetached.load()) {

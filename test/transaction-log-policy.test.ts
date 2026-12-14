@@ -1,0 +1,897 @@
+import { backups, RocksDatabase, type RocksDatabaseOptions } from '../src/index.ts';
+import { normalizeTransactionLogOptions } from '../src/store.ts';
+import { dbRunner, generateDBPath, runFixture } from './lib/util.ts';
+import {
+	existsSync,
+	mkdirSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	utimesSync,
+	writeFileSync,
+} from 'node:fs';
+import { join } from 'node:path';
+import * as tar from 'tar';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const HOUR = 60 * 60 * 1000;
+const DAY = 24 * HOUR;
+const DEFAULT_RETENTION = 3 * DAY;
+const DEFAULT_MAX_SIZE = 16 * 1024 * 1024;
+
+const tempPaths: string[] = [];
+
+function tempPath(): string {
+	const p = generateDBPath();
+	tempPaths.push(p);
+	return p;
+}
+
+function storePath(dbPath: string, name: string): string {
+	return join(dbPath, 'transaction_logs', name);
+}
+
+function segments(dbPath: string, name: string): number[] {
+	const dir = storePath(dbPath, name);
+	if (!existsSync(dir)) {
+		return [];
+	}
+	return readdirSync(dir)
+		.filter((file) => file.endsWith('.txnlog'))
+		.map((file) => Number.parseInt(file, 10))
+		.sort((a, b) => a - b);
+}
+
+function age(dbPath: string, name: string, ms: number): void {
+	const old = new Date(Date.now() - ms);
+	for (const sequence of segments(dbPath, name)) {
+		utimesSync(join(storePath(dbPath, name), `${sequence}.txnlog`), old, old);
+	}
+}
+
+/** A transaction that adds a log entry and writes nothing to the database. */
+async function logOnly(db: RocksDatabase, name: string, count = 1): Promise<void> {
+	const log = db.useLog(name);
+	for (let i = 0; i < count; i++) {
+		await db.transaction((txn) => {
+			log.addEntry(Buffer.alloc(150, 1), txn.id);
+		});
+	}
+}
+
+/** A transaction that adds a log entry and puts a record. */
+async function logAndPut(db: RocksDatabase, name: string, key: string): Promise<void> {
+	const log = db.useLog(name);
+	await db.transaction((txn) => {
+		log.addEntry(Buffer.alloc(150, 1), txn.id);
+		db.putSync(key, 'value', { transaction: txn });
+	});
+}
+
+function config(db: RocksDatabase, name: string) {
+	return db.useLog(name).getStats().config;
+}
+
+function open(dbPath: string, options?: RocksDatabaseOptions): RocksDatabase {
+	return RocksDatabase.open(dbPath, options);
+}
+
+/** Opens, runs `fn`, and closes even when `fn` throws. */
+async function withOpen<T>(
+	dbPath: string,
+	options: RocksDatabaseOptions | undefined,
+	fn: (db: RocksDatabase) => T | Promise<T>
+): Promise<T> {
+	const db = open(dbPath, options);
+	try {
+		return await fn(db);
+	} finally {
+		db.close();
+	}
+}
+
+describe('transactionLogOptions', () => {
+	afterEach(() => {
+		for (const p of tempPaths) {
+			rmSync(p, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+			rmSync(`${p}.tar`, { force: true, maxRetries: 3, retryDelay: 500 });
+			rmSync(`${p}.json`, { force: true, maxRetries: 3, retryDelay: 500 });
+		}
+		tempPaths.length = 0;
+	});
+
+	describe('a log whose transactions write nothing to the database', () => {
+		for (const flush of ['flush', 'flushSync'] as const) {
+			it(`is purged once past its retention after ${flush}() reports it`, () =>
+				dbRunner(
+					{ dbOptions: [{ transactionLogOptions: { events: { retention: '1h', maxSize: 400 } } }] },
+					async ({ db, dbPath }) => {
+						const log = db.useLog('events');
+						await logOnly(db, 'events', 6);
+						expect(segments(dbPath, 'events')).toEqual([1, 2, 3]);
+						expect(log.getStats().lastFlushedPosition).toEqual({ sequence: 0, offset: 0 });
+
+						// Nothing has reported these entries as flushed, so age alone deletes nothing.
+						age(dbPath, 'events', 2 * HOUR);
+						expect(db.purgeLogs()).toEqual([]);
+
+						if (flush === 'flush') {
+							await db.flush();
+						} else {
+							db.flushSync();
+						}
+						const stats = log.getStats();
+						expect(stats.lastFlushedPosition).toEqual(stats.nextLogPosition);
+
+						expect(db.purgeLogs().sort()).toEqual(
+							[1, 2, 3].map((sequence) => join(storePath(dbPath, 'events'), `${sequence}.txnlog`))
+						);
+						expect(segments(dbPath, 'events')).toEqual([]);
+
+						await logOnly(db, 'events');
+						expect(Array.from(log.query({ start: 0 }))).toHaveLength(1);
+					}
+				));
+		}
+
+		it('is purged at open after a restart, by the retention recorded with it', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { events: { retention: '1h', maxSize: 400 } } },
+				async (db) => {
+					await logOnly(db, 'events', 6);
+				}
+			);
+			expect(segments(dbPath, 'events')).toEqual([1, 2, 3]);
+			age(dbPath, 'events', 2 * HOUR);
+
+			// This open does not name the log, and its own retention is three days.
+			await withOpen(dbPath, undefined, (db) => {
+				expect(segments(dbPath, 'events')).toEqual([]);
+				expect(config(db, 'events')).toMatchObject({
+					retentionMs: HOUR,
+					maxFileSize: 400,
+					policyRecorded: true,
+					retentionHold: false,
+				});
+			});
+		});
+
+		it('keeps what flush() reported, and nothing more, across a kill', async () => {
+			const dbPath = tempPath();
+			const expectedPath = `${dbPath}.json`;
+			await runFixture(join(__dirname, 'fixtures', 'fork-log-only-flush-kill.mts'), dbPath, {
+				args: [expectedPath],
+				killsItself: true,
+			});
+			const { flushed, next } = JSON.parse(readFileSync(expectedPath, 'utf8'));
+
+			const state = readFileSync(join(storePath(dbPath, 'events'), 'txn.state'));
+			expect({ offset: state.readUInt32LE(0), sequence: state.readUInt32LE(4) }).toEqual(flushed);
+
+			const before = segments(dbPath, 'events');
+			expect(before).toContain(next.sequence);
+			age(dbPath, 'events', 2 * HOUR);
+
+			await withOpen(dbPath, undefined, (db) => {
+				// The commit after the flush was never reported, so its segment outlives its retention.
+				expect(segments(dbPath, 'events')).toEqual(
+					before.filter((sequence) => sequence > flushed.sequence)
+				);
+				expect(Array.from(db.useLog('events').query({ start: 0 }))).toHaveLength(1);
+			});
+		}, 20_000);
+
+		it('reports a commit made after a reopen', async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, undefined, (db) => logOnly(db, 'events', 2));
+			await withOpen(dbPath, undefined, async (db) => {
+				const log = db.useLog('events');
+				const reopened = log.getStats().lastFlushedPosition;
+				await logOnly(db, 'events');
+				await db.flush();
+				const stats = log.getStats();
+				expect(stats.lastFlushedPosition).toEqual(stats.nextLogPosition);
+				expect(stats.lastFlushedPosition.offset).toBeGreaterThan(reopened.offset);
+			});
+		});
+	});
+
+	it('purges two logs with different retentions independently, at open and in purgeLogs()', async () => {
+		const dbPath = tempPath();
+		await withOpen(
+			dbPath,
+			{
+				transactionLogOptions: {
+					minute: { retention: '1h', maxSize: 400 },
+					hour: { retention: '30d', maxSize: 400 },
+				},
+			},
+			async (db) => {
+				for (const name of ['minute', 'hour', 'plain']) {
+					await logOnly(db, name, 4);
+				}
+			}
+		);
+		expect(segments(dbPath, 'minute')).toEqual([1, 2]);
+		expect(segments(dbPath, 'hour')).toEqual([1, 2]);
+		expect(segments(dbPath, 'plain')).toEqual([1]);
+
+		for (const name of ['minute', 'hour', 'plain']) {
+			age(dbPath, name, 2 * DAY);
+		}
+		await withOpen(dbPath, undefined, (db) => {
+			expect(segments(dbPath, 'minute')).toEqual([]);
+			expect(segments(dbPath, 'hour')).toEqual([1, 2]);
+			expect(segments(dbPath, 'plain')).toEqual([1]);
+
+			for (const name of ['hour', 'plain']) {
+				age(dbPath, name, 10 * DAY);
+			}
+			expect(db.purgeLogs()).toEqual([join(storePath(dbPath, 'plain'), '1.txnlog')]);
+			expect(segments(dbPath, 'hour')).toEqual([1, 2]);
+
+			age(dbPath, 'hour', 31 * DAY);
+			expect(db.purgeLogs()).toHaveLength(2);
+			expect(segments(dbPath, 'hour')).toEqual([]);
+		});
+	});
+
+	it('keeps every segment past the flushed position of a log that backs store data', () =>
+		dbRunner(
+			{ dbOptions: [{ transactionLogOptions: { audit: { retention: '1h', maxSize: 400 } } }] },
+			async ({ db, dbPath }) => {
+				const log = db.useLog('audit');
+				for (let i = 0; i < 4; i++) {
+					await logAndPut(db, 'audit', `flushed-${i}`);
+				}
+				db.flushSync();
+				const flushed = log.getStats().lastFlushedPosition;
+				expect(flushed).toEqual({ sequence: 2, offset: log.getStats().nextLogPosition.offset });
+				for (let i = 0; i < 4; i++) {
+					await logAndPut(db, 'audit', `unflushed-${i}`);
+				}
+				expect(segments(dbPath, 'audit')).toEqual([1, 2, 3, 4]);
+
+				age(dbPath, 'audit', 2 * HOUR);
+				expect(db.purgeLogs().sort()).toEqual(
+					[1, 2].map((sequence) => join(storePath(dbPath, 'audit'), `${sequence}.txnlog`))
+				);
+				expect(segments(dbPath, 'audit')).toEqual([3, 4]);
+				expect(log.getStats().lastFlushedPosition).toEqual(flushed);
+			}
+		));
+
+	it('never reports a put that is still in the memtable', () =>
+		dbRunner(
+			{
+				dbOptions: [{ transactionLogOptions: { tier: { retention: '1h', maxSize: 400 } } }],
+			},
+			async ({ db, dbPath }) => {
+				const dictionary = open(dbPath, { name: 'dictionary' });
+				try {
+					const log = db.useLog('tier');
+					// A log entry and a put into another column family, then entries alone.
+					await db.transaction((txn) => {
+						log.addEntry(Buffer.alloc(150, 1), txn.id);
+						dictionary.putSync('term', 1, { transaction: txn });
+					});
+					await logOnly(db, 'tier', 5);
+					expect(segments(dbPath, 'tier')).toEqual([1, 2, 3]);
+
+					// No flush ran: the put is replayable only from the log, so nothing is purgeable.
+					age(dbPath, 'tier', 2 * HOUR);
+					expect(log.getStats().lastFlushedPosition).toEqual({ sequence: 0, offset: 0 });
+					expect(db.purgeLogs()).toEqual([]);
+
+					// The flush writes the put's memtable before the position is recorded.
+					await db.flush();
+					expect(log.getStats().lastFlushedPosition).toEqual(log.getStats().nextLogPosition);
+					expect(db.purgeLogs()).toHaveLength(3);
+				} finally {
+					dictionary.close();
+				}
+
+				db.close();
+				db.open();
+				const reopened = open(dbPath, { name: 'dictionary' });
+				try {
+					expect(reopened.getSync('term')).toBe(1);
+				} finally {
+					reopened.close();
+				}
+			}
+		));
+
+	describe('retention values', () => {
+		it('honors a retention above 49.7 days at both scopes', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{
+					transactionLogRetention: '365d',
+					transactionLogOptions: { decade: { retention: '3650d' } },
+				},
+				async (db) => {
+					await logOnly(db, 'decade');
+					await logOnly(db, 'plain');
+					expect(config(db, 'decade').retentionMs).toBe(3650 * DAY);
+					expect(config(db, 'plain').retentionMs).toBe(365 * DAY);
+					expect(config(db, 'plain').policyRecorded).toBe(false);
+				}
+			);
+		});
+
+		it('rejects a database-level retention that is not a usable number of milliseconds', () => {
+			for (const retention of [-1, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER * 4]) {
+				const dbPath = tempPath();
+				expect(() => open(dbPath, { transactionLogRetention: retention })).toThrow(
+					/transactionLogRetention must be a non-negative number|Invalid duration/
+				);
+				// Nothing was opened, so nothing is left registered for the path.
+				open(dbPath).close();
+			}
+		});
+	});
+
+	describe('validation', () => {
+		it('rejects malformed entries before anything opens', () => {
+			const bad: [unknown, RegExp][] = [
+				[[], /keyed by transaction log name/],
+				['events', /keyed by transaction log name/],
+				[new Map(), /keyed by transaction log name/],
+				[{ events: 5 }, /must be an object/],
+				[{ events: [] }, /must be an object/],
+				[{ events: {} }, /must set retention, maxSize or maxAgeThreshold/],
+				[{ events: { retention: undefined } }, /must set retention, maxSize or maxAgeThreshold/],
+				[{ events: { retentionMs: 5 } }, /unknown setting "retentionMs"/],
+				[{ events: { retention: 0 } }, /positive whole number of milliseconds/],
+				[{ events: { retention: '0ms' } }, /positive whole number of milliseconds/],
+				[{ events: { retention: -5 } }, /positive whole number of milliseconds/],
+				[{ events: { retention: 1.5 } }, /positive whole number of milliseconds/],
+				[{ events: { retention: Number.NaN } }, /positive whole number of milliseconds/],
+				[
+					{ events: { retention: Number.POSITIVE_INFINITY } },
+					/positive whole number of milliseconds/,
+				],
+				[{ events: { retention: 'soon' } }, /retention is not a duration: "soon"/],
+				[{ events: { retention: true } }, /duration string or a number/],
+				[{ events: { maxSize: 0 } }, /positive integer number of bytes/],
+				[{ events: { maxSize: 1.5 } }, /positive integer number of bytes/],
+				[{ events: { maxSize: '4096' } }, /positive integer number of bytes/],
+				[{ events: { maxAgeThreshold: 1.1 } }, /between 0\.0 and 1\.0/],
+				[{ events: { maxAgeThreshold: -0.1 } }, /between 0\.0 and 1\.0/],
+				[{ events: { maxAgeThreshold: Number.NaN } }, /between 0\.0 and 1\.0/],
+			];
+			for (const [option, message] of bad) {
+				expect(
+					() => normalizeTransactionLogOptions(option as never),
+					JSON.stringify(option)
+				).toThrow(message);
+			}
+			expect(normalizeTransactionLogOptions(undefined)).toBeUndefined();
+			expect(normalizeTransactionLogOptions({ events: undefined })).toBeUndefined();
+			expect(
+				normalizeTransactionLogOptions({ a: null, b: { retention: '2d', maxAgeThreshold: 0 } })
+			).toEqual([
+				{ name: 'a', clear: true },
+				{ name: 'b', retentionMs: 2 * DAY, maxAgeThreshold: 0 },
+			]);
+		});
+
+		it('rejects an entry the native layer cannot apply, and opens nothing', () => {
+			const cases: [RocksDatabaseOptions, RegExp][] = [
+				[
+					{ transactionLogOptions: { '.hidden': { retention: '1h' } } },
+					/not a transaction log name/,
+				],
+				[{ transactionLogOptions: { 'a/b': { retention: '1h' } } }, /not a transaction log name/],
+				[{ transactionLogOptions: { events: { maxSize: 4 } } }, /maxSize must be an integer from/],
+				[
+					{ transactionLogOptions: { events: { maxSize: 2 ** 32 } } },
+					/maxSize must be an integer from/,
+				],
+				// The database's default threshold of 0.75 leaves a quarter of 2 ms to rotate in.
+				[{ transactionLogOptions: { events: { retention: 2 } } }, /less than 1 ms/],
+				// Nothing is recorded and the database's retention is off, so the size names no retention.
+				[
+					{ transactionLogRetention: '0ms', transactionLogOptions: { events: { maxSize: 4096 } } },
+					/must set retention/,
+				],
+			];
+			for (const [options, message] of cases) {
+				const dbPath = tempPath();
+				expect(() => open(dbPath, options), JSON.stringify(options)).toThrow(message);
+				// A failed open leaves nothing registered, so the path opens cleanly afterwards.
+				open(dbPath).close();
+				expect(existsSync(storePath(dbPath, 'events'))).toBe(false);
+			}
+		});
+	});
+
+	describe('across restarts', () => {
+		it('changes only the fields a later entry names, and keeps a log the option leaves out', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d', maxSize: 4096 } } },
+				async (db) => {
+					await logOnly(db, 'tier');
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						maxFileSize: 4096,
+						maxAgeThreshold: 0.75,
+						policyRecorded: true,
+					});
+				}
+			);
+
+			await withOpen(
+				dbPath,
+				{
+					transactionLogRetention: '1h',
+					transactionLogMaxAgeThreshold: 0.5,
+					transactionLogOptions: { tier: { maxSize: 8192 } },
+				},
+				(db) => {
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						maxFileSize: 8192,
+						maxAgeThreshold: 0.75,
+						policyRecorded: true,
+					});
+				}
+			);
+
+			await withOpen(
+				dbPath,
+				{ transactionLogRetention: '1h', transactionLogMaxSize: 1024 },
+				(db) => {
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						maxFileSize: 8192,
+						maxAgeThreshold: 0.75,
+					});
+				}
+			);
+		});
+
+		it('clears a recorded policy with null', async () => {
+			const dbPath = tempPath();
+			const record = join(storePath(dbPath, 'tier'), 'txn.policy');
+			await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } }, (db) =>
+				logOnly(db, 'tier')
+			);
+			expect(existsSync(record)).toBe(true);
+
+			await withOpen(dbPath, { transactionLogOptions: { tier: null } }, (db) => {
+				expect(existsSync(record)).toBe(false);
+				expect(config(db, 'tier')).toMatchObject({
+					retentionMs: DEFAULT_RETENTION,
+					maxFileSize: DEFAULT_MAX_SIZE,
+					policyRecorded: false,
+				});
+			});
+			// Clearing what is not recorded, or a log that does not exist, is not an error.
+			await withOpen(dbPath, { transactionLogOptions: { tier: null, absent: null } }, (db) => {
+				expect(db.listLogs()).toEqual(['tier']);
+			});
+		});
+
+		it('protects a recorded log from an open with a shorter database retention', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { year: { retention: '365d' } } },
+				async (db) => {
+					await logOnly(db, 'year');
+					await logOnly(db, 'plain');
+				}
+			);
+			age(dbPath, 'year', 2 * DAY);
+			age(dbPath, 'plain', 2 * DAY);
+
+			await withOpen(dbPath, { transactionLogRetention: '1h' }, () => {
+				expect(segments(dbPath, 'year')).toEqual([1]);
+				expect(segments(dbPath, 'plain')).toEqual([]);
+			});
+		});
+
+		it('provisions a log that already exists on the cold open that names it', async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, undefined, (db) => logOnly(db, 'old'));
+			age(dbPath, 'old', 2 * HOUR);
+
+			await withOpen(dbPath, { transactionLogOptions: { old: { retention: '1h' } } }, (db) => {
+				expect(segments(dbPath, 'old')).toEqual([]);
+				expect(config(db, 'old')).toMatchObject({ retentionMs: HOUR, policyRecorded: true });
+			});
+		});
+
+		it('validates and otherwise ignores the option on a read-only open', async () => {
+			const dbPath = tempPath();
+			const record = join(storePath(dbPath, 'tier'), 'txn.policy');
+			await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } }, (db) =>
+				logOnly(db, 'tier')
+			);
+			const recorded = readFileSync(record);
+
+			await withOpen(
+				dbPath,
+				{ readOnly: true, transactionLogOptions: { tier: { retention: '1h' }, other: null } },
+				(db) => {
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						policyRecorded: true,
+					});
+				}
+			);
+			expect(readFileSync(record)).toEqual(recorded);
+			expect(() =>
+				open(dbPath, { readOnly: true, transactionLogOptions: { tier: { retention: 0 } } })
+			).toThrow(/positive whole number/);
+		});
+	});
+
+	describe('a second open in the same process', () => {
+		it('accepts an entry equal to what the log runs with, and records it if nothing was', () =>
+			dbRunner(
+				{
+					skipOpen: true,
+					dbOptions: [
+						{ transactionLogOptions: { tier: { retention: '30d', maxSize: 4096 } } },
+						{
+							transactionLogOptions: {
+								tier: { retention: '30d' },
+								plain: { retention: '3d', maxSize: DEFAULT_MAX_SIZE },
+							},
+						},
+					],
+				},
+				async ({ db, dbPath }, { db: second }) => {
+					db.open();
+					await logOnly(db, 'tier');
+					await logOnly(db, 'plain');
+					expect(config(db, 'plain').policyRecorded).toBe(false);
+
+					second.open();
+					expect(config(second, 'tier')).toMatchObject({
+						retentionMs: 30 * DAY,
+						maxFileSize: 4096,
+					});
+					expect(config(db, 'plain')).toMatchObject({
+						retentionMs: DEFAULT_RETENTION,
+						policyRecorded: true,
+					});
+					expect(existsSync(join(storePath(dbPath, 'plain'), 'txn.policy'))).toBe(true);
+				}
+			));
+
+		it('refuses to change or clear the policy of a log that is already open', () =>
+			dbRunner(
+				{
+					skipOpen: true,
+					dbOptions: [{ transactionLogOptions: { tier: { retention: '30d', maxSize: 4096 } } }],
+				},
+				async ({ db, dbPath }) => {
+					db.open();
+					await logOnly(db, 'tier');
+					await logOnly(db, 'plain');
+
+					const refused: [RocksDatabaseOptions['transactionLogOptions'], RegExp][] = [
+						[{ tier: { retention: '1h' } }, /cannot change it now/],
+						[{ tier: { maxSize: 8192 } }, /cannot change it now/],
+						[{ tier: { maxAgeThreshold: 0.5 } }, /cannot change it now/],
+						[{ tier: null }, /cannot clear it now/],
+						[{ plain: { retention: '1h' } }, /cannot change it now/],
+					];
+					for (const [transactionLogOptions, message] of refused) {
+						expect(
+							() => open(dbPath, { transactionLogOptions }),
+							JSON.stringify(transactionLogOptions)
+						).toThrow(message);
+					}
+					expect(config(db, 'tier')).toMatchObject({ retentionMs: 30 * DAY, maxFileSize: 4096 });
+					expect(config(db, 'plain').policyRecorded).toBe(false);
+					// Clearing what has no record is a no-op, even while the log is open.
+					open(dbPath, { transactionLogOptions: { plain: null } }).close();
+				}
+			));
+
+		it('keeps an entry for a log nobody has created until its first use', () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				const second = open(dbPath, { transactionLogOptions: { later: { retention: '90d' } } });
+				try {
+					expect(db.listLogs()).toEqual([]);
+					// The same entry again is fine; a different one for the still-absent log is not.
+					open(dbPath, { transactionLogOptions: { later: { retention: '90d' } } }).close();
+					expect(() =>
+						open(dbPath, { transactionLogOptions: { later: { retention: '1h' } } })
+					).toThrow(/differs from the entry an earlier open/);
+
+					// Created through the handle that never named it.
+					await logOnly(db, 'later');
+					expect(config(db, 'later')).toMatchObject({
+						retentionMs: 90 * DAY,
+						policyRecorded: true,
+					});
+				} finally {
+					second.close();
+				}
+			}));
+	});
+
+	describe("an opener with transactionLogRetention: '0ms'", () => {
+		async function recordedHourLog(dbPath: string): Promise<void> {
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '1h', maxSize: 400 } } },
+				(db) => logOnly(db, 'tier', 4)
+			);
+			age(dbPath, 'tier', 2 * HOUR);
+		}
+
+		it('deletes nothing by age, at open or in purgeLogs(), and still honors an explicit cutoff', async () => {
+			const dbPath = tempPath();
+			await recordedHourLog(dbPath);
+
+			await withOpen(dbPath, { transactionLogRetention: '0ms' }, async (db) => {
+				expect(segments(dbPath, 'tier')).toEqual([1, 2]);
+				expect(config(db, 'tier')).toMatchObject({
+					retentionMs: HOUR,
+					maxFileSize: 400,
+					policyRecorded: true,
+					retentionHold: true,
+				});
+				expect(db.purgeLogs()).toEqual([]);
+
+				// The recorded size still cuts its segments.
+				await logOnly(db, 'tier', 2);
+				expect(segments(dbPath, 'tier')).toEqual([1, 2, 3]);
+
+				expect(db.purgeLogs({ name: 'tier', before: Date.now() - HOUR })).toHaveLength(2);
+			});
+		});
+
+		it('suppresses its own purgeLogs() when another handle loaded the logs', async () => {
+			const dbPath = tempPath();
+			await recordedHourLog(dbPath);
+			// Reopened with a long database retention so this open purges nothing by itself.
+			const first = open(dbPath, { transactionLogOptions: { tier: { retention: '30d' } } });
+			const off = open(dbPath, { transactionLogRetention: '0ms' });
+			try {
+				age(dbPath, 'tier', 31 * DAY);
+				expect(off.purgeLogs()).toEqual([]);
+				expect(segments(dbPath, 'tier')).toEqual([1, 2]);
+				expect(first.purgeLogs()).toHaveLength(2);
+			} finally {
+				off.close();
+				first.close();
+			}
+		});
+
+		it('holds the logs it loaded for a later handle too', async () => {
+			const dbPath = tempPath();
+			await recordedHourLog(dbPath);
+			const off = open(dbPath, { transactionLogRetention: '0ms' });
+			const second = open(dbPath);
+			try {
+				expect(second.purgeLogs()).toEqual([]);
+				expect(off.purgeLogs()).toEqual([]);
+				expect(segments(dbPath, 'tier')).toEqual([1, 2]);
+			} finally {
+				second.close();
+				off.close();
+			}
+			// A cold open with retention on applies the record again.
+			await withOpen(dbPath, undefined, () => {
+				expect(segments(dbPath, 'tier')).toEqual([]);
+			});
+		});
+	});
+
+	describe('a recorded policy that cannot be read', () => {
+		async function damagedRecord(dbPath: string): Promise<string> {
+			const record = join(storePath(dbPath, 'tier'), 'txn.policy');
+			await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } }, (db) =>
+				logOnly(db, 'tier')
+			);
+			writeFileSync(record, 'damaged');
+			age(dbPath, 'tier', 30 * DAY);
+			return record;
+		}
+
+		it('holds retention and warns, rather than fall back to the database retention', async () => {
+			const dbPath = tempPath();
+			await damagedRecord(dbPath);
+			const warnings: string[] = [];
+			const onWarning = (message: string) => {
+				if (message.includes('txn.policy')) warnings.push(message);
+			};
+			RocksDatabase.on('log.warn', onWarning);
+			try {
+				await withOpen(dbPath, undefined, (db) => {
+					expect(segments(dbPath, 'tier')).toEqual([1]);
+					expect(config(db, 'tier')).toMatchObject({ policyRecorded: false, retentionHold: true });
+					expect(db.purgeLogs()).toEqual([]);
+				});
+				await vi.waitFor(() => expect(warnings).toHaveLength(1));
+			} finally {
+				RocksDatabase.off('log.warn', onWarning);
+			}
+			expect(warnings[0]).toMatch(/automatic retention for log "tier" is on hold/);
+		});
+
+		it('is replaced only by an entry that names every setting, or cleared by null', async () => {
+			const dbPath = tempPath();
+			const record = await damagedRecord(dbPath);
+
+			expect(() =>
+				open(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } })
+			).toThrow(/cannot be read/);
+			expect(segments(dbPath, 'tier')).toEqual([1]);
+
+			await withOpen(
+				dbPath,
+				{
+					transactionLogOptions: {
+						tier: { retention: '365d', maxSize: 4096, maxAgeThreshold: 0.5 },
+					},
+				},
+				(db) => {
+					expect(segments(dbPath, 'tier')).toEqual([1]);
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						maxFileSize: 4096,
+						maxAgeThreshold: 0.5,
+						policyRecorded: true,
+						retentionHold: false,
+					});
+				}
+			);
+
+			writeFileSync(record, 'damaged again');
+			await withOpen(dbPath, { transactionLogOptions: { tier: null } }, () => {
+				expect(existsSync(record)).toBe(false);
+				// Cleared, so the database's three days apply to the thirty-day-old segment.
+				expect(segments(dbPath, 'tier')).toEqual([]);
+			});
+		});
+	});
+
+	describe('backups', () => {
+		async function sourceWithPolicies(dbPath: string): Promise<RocksDatabase> {
+			const db = open(dbPath, {
+				transactionLogOptions: {
+					year: { retention: '365d', maxSize: 4096 },
+					empty: { retention: '90d' },
+				},
+			});
+			await logOnly(db, 'year', 2);
+			// A log with a policy and no segment left still carries its policy.
+			await logOnly(db, 'empty');
+			await db.flush();
+			db.purgeLogs({ name: 'empty', before: Date.now() + HOUR });
+			expect(segments(dbPath, 'empty')).toEqual([]);
+			return db;
+		}
+
+		function expectRestoredPolicies(restored: RocksDatabase): void {
+			expect(config(restored, 'year')).toMatchObject({
+				retentionMs: 365 * DAY,
+				maxFileSize: 4096,
+				policyRecorded: true,
+			});
+			expect(config(restored, 'empty')).toMatchObject({
+				retentionMs: 90 * DAY,
+				policyRecorded: true,
+			});
+		}
+
+		it('carry each log policy through a directory backup and restore', async () => {
+			const dbPath = tempPath();
+			const db = await sourceWithPolicies(dbPath);
+			const backupDir = tempPath();
+			const restoreDir = tempPath();
+			try {
+				await db.backup(backupDir, { transactionLogs: true });
+			} finally {
+				db.close();
+			}
+			await backups.restore(backupDir, restoreDir);
+			await withOpen(restoreDir, { transactionLogRetention: '1h' }, expectRestoredPolicies);
+		});
+
+		it('carry each log policy through a stream backup', async () => {
+			const dbPath = tempPath();
+			const db = await sourceWithPolicies(dbPath);
+			const chunks: Buffer[] = [];
+			try {
+				await db.backup(
+					new WritableStream<Uint8Array>({
+						write(chunk) {
+							chunks.push(Buffer.from(chunk));
+						},
+					}),
+					{ transactionLogs: true }
+				);
+			} finally {
+				db.close();
+			}
+			const restoreDir = tempPath();
+			const tarPath = `${restoreDir}.tar`;
+			writeFileSync(tarPath, Buffer.concat(chunks));
+			mkdirSync(restoreDir, { recursive: true });
+			tar.extractSync({ file: tarPath, cwd: restoreDir });
+			await withOpen(restoreDir, { transactionLogRetention: '1h' }, expectRestoredPolicies);
+		});
+	});
+
+	describe('purgeLogs({ destroy: true })', () => {
+		it('removes the recorded policy with the log', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d' } } },
+				async (db) => {
+					await logOnly(db, 'tier');
+					db.purgeLogs({ name: 'tier', destroy: true });
+					expect(existsSync(storePath(dbPath, 'tier'))).toBe(false);
+				}
+			);
+			await withOpen(dbPath, undefined, async (db) => {
+				await logOnly(db, 'tier');
+				expect(config(db, 'tier')).toMatchObject({
+					retentionMs: DEFAULT_RETENTION,
+					policyRecorded: false,
+				});
+			});
+		});
+
+		it('gives a log recreated under the same open its entry again', () =>
+			dbRunner(
+				{ dbOptions: [{ transactionLogOptions: { tier: { retention: '365d' } } }] },
+				async ({ db, dbPath }) => {
+					await logOnly(db, 'tier');
+					db.purgeLogs({ name: 'tier', destroy: true });
+					expect(existsSync(storePath(dbPath, 'tier'))).toBe(false);
+
+					await logOnly(db, 'tier');
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						policyRecorded: true,
+					});
+				}
+			));
+
+		it('keeps the policy of a log a transaction is still bound to', () =>
+			dbRunner(
+				{ dbOptions: [{ transactionLogOptions: { tier: { retention: '365d' } } }] },
+				async ({ db, dbPath }) => {
+					const log = db.useLog('tier');
+					await logOnly(db, 'tier');
+					let destroyed = false;
+					await db.transaction((txn) => {
+						log.addEntry(Buffer.alloc(150, 1), txn.id);
+						db.purgeLogs({ name: 'tier', destroy: true });
+						destroyed = true;
+					});
+					expect(destroyed).toBe(true);
+					expect(existsSync(join(storePath(dbPath, 'tier'), 'txn.policy'))).toBe(true);
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						policyRecorded: true,
+					});
+
+					db.close();
+					db.open();
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						policyRecorded: true,
+					});
+				}
+			));
+	});
+});

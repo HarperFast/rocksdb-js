@@ -2,6 +2,7 @@
 #define __TRANSACTION_LOG_STORE_REGISTRY_H__
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -44,7 +45,19 @@ struct TransactionLogStoreConfig final {
 	 * The retention period of transaction logs in milliseconds.
 	 */
 	std::chrono::milliseconds transactionLogRetentionMs;
+
+	/** These settings as the policy a log without a record runs with. */
+	TransactionLogPolicy databasePolicy() const {
+		return {
+			static_cast<uint64_t>(this->transactionLogRetentionMs.count()),
+			this->transactionLogMaxSize,
+			this->transactionLogMaxAgeThreshold,
+		};
+	}
 };
+
+/** `transactionLogOptions`: one entry per named log. */
+using TransactionLogPolicyRequests = std::map<std::string, TransactionLogPolicyRequest>;
 
 /**
  * Entry in the transaction log store registry containing the stores map,
@@ -80,6 +93,12 @@ struct TransactionLogStoreRegistryEntry final {
 	 * descriptor for the path closes — so a fresh open seeds again.
 	 */
 	std::string seededFloorLog;
+
+	/**
+	 * Entries writable opens gave for logs, kept so a log created later (or created again after a
+	 * destroy) gets its entry. Guarded by `storesMutex`. See DESIGN.md, "Per-log policy".
+	 */
+	TransactionLogPolicyRequests requestedPolicies;
 
 	/**
 	 * The `timestampFloorLog` that was absent when its first seed resolved.
@@ -174,6 +193,14 @@ public:
 	static void EnsureWritableRegistrationSafe(const std::string& dbPath, bool readOnly);
 
 	/**
+	 * Admits a writable open's `transactionLogOptions`. An entry for a log already loaded in this
+	 * process must equal the values in force (and then records them if nothing is recorded yet); an
+	 * entry for any other log is kept for DiscoverStores() or the log's creation, and must equal an
+	 * entry already kept for it. Throws DBException, having changed nothing, when an entry conflicts.
+	 */
+	static void AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests);
+
+	/**
 	 * Unregisters a DBDescriptor for the given database path. Decrements the
 	 * reference count. If the reference count reaches zero, closes and removes
 	 * all transaction log stores for that path.
@@ -250,6 +277,8 @@ public:
 		bool destroy = false;
 		bool includeEntryCounts = false;
 		std::string name;
+		/** The calling handle opened with retention off: only `before` and `destroy` choose files. */
+		bool suppressAge = false;
 	};
 
 	struct PurgedLogFile final {

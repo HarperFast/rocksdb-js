@@ -998,6 +998,13 @@ public:
 	 */
 	void recordFlushedLogPosition(rocksdb::SequenceNumber sequence);
 
+	/**
+	 * `flush()` for a caller's `flush()`/`flushSync()`: also records the flushed log position, which
+	 * a flush with nothing to write reports through no listener. A no-op on a read-only database.
+	 * Never throws. See transaction_log/DESIGN.md, "An explicit flush reports its position".
+	 */
+	rocksdb::Status flushAndRecord(bool allowWriteStall = false);
+
 	/** `DB::SyncWAL` on the calling thread: WAL-backed writes only, no memtable flush. */
 	rocksdb::Status syncWal();
 
