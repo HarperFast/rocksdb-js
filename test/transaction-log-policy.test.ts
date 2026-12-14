@@ -330,6 +330,30 @@ describe('transactionLogOptions', () => {
 		}
 	);
 
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'does not count a log root it did not create, in a directory it may not open, as a failed sync',
+		async () => {
+			const dbPath = tempPath();
+			const parent = tempPath();
+			const transactionLogsPath = join(parent, 'logs');
+			mkdirSync(transactionLogsPath, { recursive: true });
+			chmodSync(parent, 0o300);
+			try {
+				// A log created under the root, then the same log loaded by a second open.
+				for (let pass = 0; pass < 2; pass++) {
+					await withOpen(dbPath, { transactionLogsPath }, async (db) => {
+						await logOnly(db, 'tier');
+						db.flushSync();
+						const stats = db.useLog('tier').getStats();
+						expect(stats.lastFlushedPosition).toEqual(stats.nextLogPosition);
+					});
+				}
+			} finally {
+				chmodSync(parent, 0o755);
+			}
+		}
+	);
+
 	describe('retention values', () => {
 		it('honors a retention above 49.7 days at both scopes', async () => {
 			const dbPath = tempPath();

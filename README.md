@@ -2609,6 +2609,12 @@ to report does no file I/O for the logs; one that follows new log entries pays o
 file written since the last one. The first `flush()` after a writable open is the exception: it also
 syncs the log files the open found past the flushed position, and their directories.
 
+What a flush makes durable is the entries and the directory entries that lead to them: each log
+file's name, the log's directory, and the log root (`transaction_logs`, or `transactionLogsPath`) in
+the directory that holds it. Two limits: if the process may not open the directory that holds a log
+root it did not create, that last entry is not synced and is not counted as a failure; and Windows
+has no directory sync, where NTFS journals those entries itself.
+
 If syncing a log file fails, a `log.warn` event reports it, `flush()` still resolves (the database
 flush itself succeeded), and that log's flushed position stops advancing until the database is
 closed and reopened. Later flushes keep syncing what is appended, but entries written before the

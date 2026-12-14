@@ -647,9 +647,13 @@ obligation on the new store instead would lose it with the process, and until th
 the same root, which found the root already there, would publish positions the root's own name does
 not back. A loaded store's first directory sync also syncs its parent once
 (`parentDirectorySynced`), for a directory created by a release that did not. Both that sync and the
-creation of a log under an existing root also sync the root's own name into its parent, best effort,
-for a root whose creation an earlier process was killed in: nothing on disk says which case this is,
-and a root this process did not create may sit in a directory it cannot open.
+creation of a log under an existing root also sync the root's own name into its parent, for a root
+whose creation an earlier process was killed in: nothing on disk says which case this is. A sync
+that fails there is a failure like any other (the creation throws, the walk freezes the position). A
+parent the process may not open (`EACCES`/`EPERM`, reported by `syncDirectory()`'s `denied`) is not:
+a root this process did not create can sit in a directory it has no read access to, and freezing
+retention for every log there would turn a layout that works on `main` into one that never purges.
+The README states that limit, and that Windows has no directory sync.
 
 A writable load of a store that has segments starts with the flag set, and marks every segment at or
 after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the

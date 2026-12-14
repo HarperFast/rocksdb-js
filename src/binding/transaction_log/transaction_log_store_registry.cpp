@@ -1013,11 +1013,14 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 		}
 		if (created.size() == 1) {
 			// The log root was already there, and a process killed while creating it left its
-			// name unsynced with nothing to say so. Best effort: a root this process did not
-			// create may sit in a directory it cannot open.
+			// name unsynced with nothing to say so. A root this process did not create may sit
+			// in a directory it cannot open, which is not a failed sync.
 			auto root = logDirectory.parent_path();
-			if (!root.parent_path().empty() && root.parent_path() != root) {
-				rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true);
+			bool denied = false;
+			if (!root.parent_path().empty() && root.parent_path() != root &&
+				!rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &denied) && !denied) {
+				throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() + " could not be created durably: " +
+					root.parent_path().string() + " could not be synced");
 			}
 		}
 		applyPolicyAction(logDirectory, policy);

@@ -346,10 +346,16 @@ bool syncFile(const std::filesystem::path& path) {
 #endif
 }
 
-bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported) {
+bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied) {
+	if (denied) {
+		*denied = false;
+	}
 #ifndef _WIN32
 	int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
+		if (denied) {
+			*denied = errno == EACCES || errno == EPERM;
+		}
 		return false;
 	}
 	int rc = syncDescriptor(fd, /*dataOnly=*/false);
