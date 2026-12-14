@@ -2240,32 +2240,37 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		return;
 	}
 
-	std::vector<std::shared_ptr<TransactionLogFile>> logFilesToFlush;
-
-	try {
-#ifdef ROCKSDB_JS_NATIVE_TESTS
-		if (this->beforeSyncWalkSnapshotForTests) {
-			this->beforeSyncWalkSnapshotForTests();
-		}
-#endif
-		{
-			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-			// Copy the sequence files to a vector so we can release the lock
-			logFilesToFlush.reserve(this->sequenceFiles.size());
-			for (const auto& [sequenceNumber, logFile] : this->sequenceFiles) {
-				logFilesToFlush.push_back(logFile);
+	// A walk that throws anywhere below has not synced everything it took the flag for, so the
+	// next one must not find the flag clear.
+	struct RestoreOnThrow final {
+		std::atomic<bool>& unsyncedAppends;
+		int exceptions = std::uncaught_exceptions();
+		~RestoreOnThrow() {
+			if (std::uncaught_exceptions() > this->exceptions) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
 			}
 		}
+	} restoreOnThrow{ this->unsyncedAppends };
+
+	std::vector<std::shared_ptr<TransactionLogFile>> logFilesToFlush;
 #ifdef ROCKSDB_JS_NATIVE_TESTS
-		if (this->afterSyncWalkSnapshotForTests) {
-			this->afterSyncWalkSnapshotForTests();
-		}
-#endif
-	} catch (...) {
-		// Nothing was synced, so the next walk must not find the flag clear.
-		this->unsyncedAppends.store(true, std::memory_order_release);
-		throw;
+	if (this->beforeSyncWalkSnapshotForTests) {
+		this->beforeSyncWalkSnapshotForTests();
 	}
+#endif
+	{
+		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+		// Copy the sequence files to a vector so we can release the lock
+		logFilesToFlush.reserve(this->sequenceFiles.size());
+		for (const auto& [sequenceNumber, logFile] : this->sequenceFiles) {
+			logFilesToFlush.push_back(logFile);
+		}
+	}
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	if (this->afterSyncWalkSnapshotForTests) {
+		this->afterSyncWalkSnapshotForTests();
+	}
+#endif
 
 	auto syncFailed = [this](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
 		{
