@@ -44,7 +44,6 @@ struct TransactionLogPolicyRequest final {
 			(!this->maxAgeThreshold || !other.maxAgeThreshold || *this->maxAgeThreshold == *other.maxAgeThreshold);
 	}
 
-	/** Adds the settings `other` names and this one leaves out. */
 	void adopt(const TransactionLogPolicyRequest& other) {
 		if (!this->retentionMs) {
 			this->retentionMs = other.retentionMs;

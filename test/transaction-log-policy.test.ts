@@ -904,6 +904,26 @@ describe('transactionLogOptions', () => {
 			});
 		});
 
+		it('lets an entry that records an open log replace an earlier request to clear it', async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, undefined, (db) => logOnly(db, 'tier'));
+			await withOpen(dbPath, { transactionLogOptions: { tier: null } }, async (db) => {
+				const second = open(dbPath, { transactionLogOptions: { tier: { retention: '3d' } } });
+				try {
+					expect(config(db, 'tier').policyRecorded).toBe(true);
+					db.purgeLogs({ name: 'tier', destroy: true });
+					await logOnly(db, 'tier');
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: DEFAULT_RETENTION,
+						policyRecorded: true,
+					});
+					open(dbPath, { transactionLogOptions: { tier: { retention: '3d' } } }).close();
+				} finally {
+					second.close();
+				}
+			});
+		});
+
 		it('keeps no entry from an open refused by a record it could not write', () =>
 			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
 				db.open();

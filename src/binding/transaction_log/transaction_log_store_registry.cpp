@@ -16,6 +16,7 @@
 #include <filesystem>
 #include <iomanip>
 #include <sstream>
+#include <system_error>
 #include <vector>
 #ifndef _WIN32
 #include <cerrno>
@@ -165,7 +166,7 @@ std::string directoryIdentity(const std::filesystem::path& directory) {
 		return std::to_string(static_cast<unsigned long long>(status.st_dev)) + ":" +
 			std::to_string(static_cast<unsigned long long>(status.st_ino));
 	}
-	std::string reason = ::strerror(errno);
+	std::string reason = std::error_code(errno, std::generic_category()).message();
 #endif
 	throw rocksdb_js::DBException("Transaction log directory " + directory.string() +
 		" could not be identified to apply transactionLogOptions: " + reason);
@@ -313,7 +314,13 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				entry->requestedPolicies.emplace(named->first, named->second);
 			} else {
 				added.emplace_back(named->first, kept->second);
-				kept->second.adopt(named->second);
+				if (kept->second.clear != named->second.clear) {
+					// Only for a resident log, whose record this entry now equals: the earlier
+					// request to clear it is spent.
+					kept->second = named->second;
+				} else {
+					kept->second.adopt(named->second);
+				}
 			}
 		}
 	} catch (...) {
@@ -917,6 +924,17 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 		}
 	}
 	rocksdb_js::tryCreateDirectory(logDirectory);
+	if (createdDirectory) {
+		// Synced now, since this store may never append and no other store knows of them. What
+		// cannot be synced here is left for this store's first sync walk.
+		bool synced = rocksdb_js::syncDirectory(logDirectory.parent_path(), /*allowUnsupported=*/true);
+		for (const auto& ancestor : createdAncestors) {
+			synced = synced && rocksdb_js::syncDirectory(ancestor, /*allowUnsupported=*/true);
+		}
+		if (synced) {
+			createdAncestors.clear();
+		}
+	}
 	try {
 		applyPolicyAction(logDirectory, policy);
 	} catch (...) {

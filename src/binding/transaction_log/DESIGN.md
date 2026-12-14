@@ -621,14 +621,22 @@ something was appended between begin and completion: never on an idle database, 
 memtable flush, on RocksDB's flush thread, under sustained writes.
 
 A walk also syncs the store directory when its snapshot holds a segment, with its file created,
-newer than the last one it synced the directory for (`directorySyncedThrough`, 0 at load, so once
-per store per process as well). The first time it also syncs the directory's parent and every
-directory above that which was created along with the store directory (`createdAncestors`). Syncing
-a segment makes its bytes durable and not its name, so without this a flush could report a position
-in a segment a power loss removes whole. A segment is registered before its first write creates the
-file, so the mark advances only to a segment whose file exists. A directory a destroy removed
-meanwhile is not a failure; any other failure, one whose status cannot be read included, freezes the
-position like a failed segment sync.
+newer than the last one it synced the directory for (`directorySyncedThrough`, 0 at load). Syncing a
+segment makes its bytes durable and not its name, so without this a flush could report a position in
+a segment a power loss removes whole. A segment is registered before its first write creates the
+file, so the mark advances only to a segment whose file exists; a file whose status cannot be read
+counts as a failed sync, as does a directory that cannot be synced unless a destroy removed it
+meanwhile. Either freezes the position like a failed segment sync.
+
+The directories above a store are synced where they are created: `ResolveStore()` syncs the parent
+of a store directory it creates and every directory that had to be created above it, at once, since
+that store may never append and no other store knows of them. What it cannot sync is left on the
+store (`createdAncestors`) for its first walk, which syncs the parent in any case.
+
+A writable load of a store that has segments starts with the flag set. An earlier process may have
+been killed after appending and before any sync, so the first walk in this process syncs the active
+segment it inherited and the directory, instead of finding nothing to do. Rotated segments this
+process never opens are not synced by any walk, here or on `main`; that is a known limitation.
 
 An explicit flush is frequent in callers that flush on a timer. With the selected position already
 written and nothing appended, `explicitFlushCompleted()` does no `fsync` and does not read

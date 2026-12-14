@@ -2280,17 +2280,22 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	// A segment is registered before its first write creates the file, and a directory synced in
 	// between does not hold the name yet.
 	uint32_t named = 0;
+	bool probed = true;
 	for (auto logFile = logFilesToFlush.rbegin(); logFile != logFilesToFlush.rend(); ++logFile) {
-		std::error_code existsError;
-		if (std::filesystem::exists((*logFile)->path, existsError)) {
-			named = (*logFile)->sequenceNumber;
-			break;
+		std::error_code probeError;
+		auto type = std::filesystem::status((*logFile)->path, probeError).type();
+		if (type == std::filesystem::file_type::not_found) {
+			continue;
 		}
+		named = (*logFile)->sequenceNumber;
+		// A file that cannot be told present from absent may be one whose name is not durable.
+		probed = type != std::filesystem::file_type::none && type != std::filesystem::file_type::unknown;
+		break;
 	}
 	if (named <= this->directorySyncedThrough) {
 		return;
 	}
-	bool synced = rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true);
+	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true);
 	if (synced && !this->ancestorsSynced) {
 		// Once per store: the store directory's own name, and those of the directories created
 		// above it for this store.
@@ -2649,6 +2654,11 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// writer in another process whose append-owned `size` would keep appending
 	// past the new EOF (invariant 5), and this store will never append. Readers
 	// handle the unrecovered tail through the CorruptFrameError/resync protocol.
+	if (!readOnly && !store->sequenceFiles.empty()) {
+		// What an earlier process appended and never synced, and the names of its segments, are
+		// this process's to make durable: its first sync walk must not find nothing to do.
+		store->unsyncedAppends.store(true, std::memory_order_release);
+	}
 	uint32_t storeCurrentSeq = store->currentSequenceNumber.load(std::memory_order_relaxed);
 	if (storeCurrentSeq > 0) {
 		auto currentIt = store->sequenceFiles.find(storeCurrentSeq);

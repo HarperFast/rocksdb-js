@@ -2592,7 +2592,9 @@ static bool readTransactionLogPolicies(
 	}
 	bool has = false;
 	napi_value list;
-	if (::napi_has_named_property(env, options, "transactionLogPolicies", &has) != napi_ok) {
+	napi_value listKey;
+	if (::napi_create_string_utf8(env, "transactionLogPolicies", NAPI_AUTO_LENGTH, &listKey) != napi_ok ||
+		::napi_has_own_property(env, options, listKey, &has) != napi_ok) {
 		return fail("transactionLogOptions could not be read");
 	}
 	if (!has) {
