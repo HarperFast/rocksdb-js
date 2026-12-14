@@ -55,9 +55,42 @@ The integration tests start Harper from the `harper` dev dependency on a loopbac
 run `npx harper-integration-test-setup-loopback` once (it needs `sudo`) if no address but 127.0.0.1
 is configured.
 
-To run the site by hand, set the settings below in the environment and run `npx harper dev .`. With
-`BENCH_GITHUB_API_URL` and `BENCH_NPM_REGISTRY_URL` pointed at local stand-ins (see
-`test/mocks.ts`), the whole flow works offline.
+### Running the site by hand
+
+Before the GitHub App exists and the CLI is published, `npm run dev:stubs` stands in for both:
+GitHub is the test mock with one HarperFast member, and npm serves the packed CLI as
+`@harperfast/rocksdb-js-bench` while forwarding every other request to registry.npmjs.org, so real
+releases verify against their real integrity. The CLI's device flow talks to github.com, so locally
+a submit token is exchanged with `curl` and handed to `setup` on stdin.
+
+```sh
+# From the repository root: build and pack the CLI the stand-in will serve.
+pnpm build:bench-cli
+pnpm --filter @harperfast/rocksdb-js-bench pack --pack-destination /tmp/bench-pack
+
+# Terminal 1, in benchmark/app: the stand-ins. They write .dev/env.sh and keep running.
+npm run dev:stubs -- --tarball /tmp/bench-pack/harperfast-rocksdb-js-bench-0.1.0.tgz
+
+# Terminal 2, in benchmark/app: the site, on a throwaway root and home.
+source .dev/env.sh
+HOME=/tmp/bench-harper/home npx harper dev . --ROOTPATH=/tmp/bench-harper/root \
+  --HDB_ADMIN_USERNAME=admin --HDB_ADMIN_PASSWORD='Abc1234!' \
+  --AUTHENTICATION_AUTHORIZELOCAL=false --HTTP_MAXREQUESTBODYSIZE=4194304
+
+# Terminal 3, at the repository root: a token, then the CLI.
+source benchmark/app/.dev/env.sh
+export ROCKSDB_JS_BENCH_URL=http://localhost:9926
+# Each line of github-tokens works once; use the next line for the next setup.
+curl -s -X POST "$ROCKSDB_JS_BENCH_URL/api/v1/tokens" -H 'content-type: application/json' \
+  -d "{\"githubToken\":\"$(sed -n 1p benchmark/app/.dev/github-tokens)\",\"name\":\"local\"}" \
+  | node -pe 'JSON.parse(require("fs").readFileSync(0, "utf8")).token' \
+  | node benchmark/cli/dist/src/cli.mjs setup
+node benchmark/cli/dist/src/cli.mjs run --version 2.16.1 --submit
+node benchmark/cli/dist/src/cli.mjs status
+```
+
+`AUTHENTICATION_AUTHORIZELOCAL=false` matters: Harper's default runs every loopback request as a
+super user, which would hide the API's own authorization.
 
 ## Settings and secrets
 
