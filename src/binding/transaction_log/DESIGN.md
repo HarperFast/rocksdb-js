@@ -661,6 +661,11 @@ the same helper decides whether a record's rename counts as durable. (`ENOSYS` i
 turns a FUSE server's missing `fsyncdir` into success in the kernel, so it does not reach here.) The
 README states both limits, and that Windows has no directory sync.
 
+The obligation stops at the log root's entry in its parent. A process that creates the root's
+missing parents syncs each one it made, but a later open cannot tell which directories above that an
+earlier, killed process created, so it does not sync them, and `main` syncs none of them for any
+log. That is a stated limit, not a failure, and it gets no sync or latch code here (#1265).
+
 A writable load of a store that has segments starts with the flag set, and marks every segment at or
 after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the
 reopen-for-sync path an abort marker on a closed segment already uses). An earlier process may have

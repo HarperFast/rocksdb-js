@@ -2616,7 +2616,10 @@ does not support syncing a directory (it answers `EINVAL`, `ENOTSUP` or `EOPNOTS
 network and FUSE mounts do) leaves those entries to its own ordering; if the process may not open
 the directory that holds a log root it did not create, that last entry is not synced; and Windows
 has no directory sync, where NTFS journals those entries itself. A directory sync that fails with a
-real I/O error is treated like a failed file sync, below.
+real I/O error is treated like a failed file sync, below. Nothing above the directory that holds the
+log root is synced by a flush: the database directory's own name, and the parents of a custom
+`transactionLogsPath`, are as durable as whatever created them left them. Create and sync those
+yourself if a power loss right after the first open must not lose them.
 
 If syncing a log file fails, a `log.warn` event reports it, `flush()` still resolves (the database
 flush itself succeeded), and that log's flushed position stops advancing until the database is
