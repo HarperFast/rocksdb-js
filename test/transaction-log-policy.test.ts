@@ -433,9 +433,11 @@ describe('transactionLogOptions', () => {
 				],
 				[{ events: { retention: 'soon' } }, /retention is not a duration: "soon"/],
 				[{ events: { retention: true } }, /duration string or a number/],
-				[{ events: { maxSize: 0 } }, /positive integer number of bytes/],
-				[{ events: { maxSize: 1.5 } }, /positive integer number of bytes/],
-				[{ events: { maxSize: '4096' } }, /positive integer number of bytes/],
+				[{ events: { maxSize: 0 } }, /maxSize must be an integer from/],
+				[{ events: { maxSize: 1 } }, /maxSize must be an integer from/],
+				[{ events: { maxSize: 2 ** 32 } }, /maxSize must be an integer from/],
+				[{ events: { maxSize: 1.5 } }, /maxSize must be an integer from/],
+				[{ events: { maxSize: '4096' } }, /maxSize must be an integer from/],
 				[{ events: { maxAgeThreshold: 1.1 } }, /between 0\.0 and 1\.0/],
 				[{ events: { maxAgeThreshold: -0.1 } }, /between 0\.0 and 1\.0/],
 				[{ events: { maxAgeThreshold: Number.NaN } }, /between 0\.0 and 1\.0/],
@@ -445,6 +447,9 @@ describe('transactionLogOptions', () => {
 					() => normalizeTransactionLogOptions(option as never),
 					JSON.stringify(option)
 				).toThrow(message);
+			}
+			for (const maxSize of [1, 2 ** 32]) {
+				expect(() => normalizeTransactionLogOptions({ events: { maxSize } })).toThrow(RangeError);
 			}
 			// A field the entry only inherits is not one it names: it would replace the recorded value.
 			const inherited = Object.create(

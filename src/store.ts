@@ -316,8 +316,15 @@ export function normalizeTransactionLogOptions(
 			policy.retentionMs = retentionMs;
 		}
 		if (maxSize !== undefined) {
-			if (typeof maxSize !== 'number' || !Number.isInteger(maxSize) || maxSize < 1) {
-				throw new RangeError(`${label}.maxSize must be a positive integer number of bytes`);
+			if (
+				typeof maxSize !== 'number' ||
+				!Number.isInteger(maxSize) ||
+				maxSize < constants.TRANSACTION_LOG_ENTRY_HEADER_SIZE ||
+				maxSize > 0xffff_ffff
+			) {
+				throw new RangeError(
+					`${label}.maxSize must be an integer from ${constants.TRANSACTION_LOG_ENTRY_HEADER_SIZE} to 4294967295 bytes`
+				);
 			}
 			policy.maxSize = maxSize;
 		}

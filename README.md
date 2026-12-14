@@ -2522,7 +2522,7 @@ const db = RocksDatabase.open('/path/to/database', {
 
 - `retention: string | number` How long this log's files are kept: a duration string or a positive
   whole number of milliseconds.
-- `maxSize: number` The target size of this log's files in bytes.
+- `maxSize: number` The target size of this log's files in bytes, an integer from 13 to 4294967295.
 - `maxAgeThreshold: number` As `transactionLogMaxAgeThreshold`, for this log. With a threshold above
   `0`, `retention * (1 - maxAgeThreshold)` must be at least 1 ms.
 
