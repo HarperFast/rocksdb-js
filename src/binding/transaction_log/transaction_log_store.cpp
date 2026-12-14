@@ -2382,9 +2382,6 @@ void TransactionLogStore::databaseFlushed(rocksdb::SequenceNumber rocksSequenceN
 
 void TransactionLogStore::explicitFlushCompleted(rocksdb::SequenceNumber rocksSequenceNumber) {
 	try {
-		if (this->cancellationUnresolved.load(std::memory_order_acquire)) {
-			this->retryFailedCancellations();
-		}
 		this->recordFlushedPosition(rocksSequenceNumber, /*quietWhenCurrent=*/true);
 	} catch (const std::exception& e) {
 		this->warnFlushedStateFailure("could not be updated", e.what());
@@ -2556,12 +2553,14 @@ void TransactionLogStore::applyPolicyResolution(const TransactionLogPolicyResolu
 	this->retentionMs = std::chrono::milliseconds(resolution.policy.retentionMs);
 	this->maxAgeThreshold = resolution.policy.maxAgeThreshold;
 	this->policyRecorded.store(resolution.recorded, std::memory_order_relaxed);
+	this->policyRecordSynced.store(resolution.action != TransactionLogPolicyResolution::Action::None, std::memory_order_relaxed);
 	this->policyUnreadable = resolution.unreadable;
 	this->retentionHold = resolution.hold;
 }
 
 bool TransactionLogStore::isDiscoverableName(const std::string& name) {
-	return !name.empty() && name[0] != '.' && std::filesystem::path(name).filename() == name;
+	return !name.empty() && name[0] != '.' && name.find('\0') == std::string::npos &&
+		std::filesystem::path(name).filename() == name;
 }
 
 std::shared_ptr<TransactionLogStore> TransactionLogStore::load(

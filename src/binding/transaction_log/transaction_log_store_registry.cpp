@@ -233,8 +233,8 @@ private:
 };
 
 /**
- * Publishes a resident store's staged record. The store's flag follows the file, which a publish
- * that fails syncing the directory has already replaced.
+ * Publishes the staged record of a resident store that has none. The store's flag follows the
+ * file, which a publish that fails syncing the directory has already put in place.
  */
 void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesystem::path& staged) {
 	bool published = false;
@@ -242,11 +242,16 @@ void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesyst
 		publishStagedTransactionLogPolicyRecord(store.path, staged, &published);
 	} catch (...) {
 		store.policyRecorded.store(published, std::memory_order_relaxed);
-		store.policyRecordUnsynced.store(published, std::memory_order_relaxed);
 		throw;
 	}
 	store.policyRecorded.store(true, std::memory_order_relaxed);
-	store.policyRecordUnsynced.store(false, std::memory_order_relaxed);
+	store.policyRecordSynced.store(true, std::memory_order_relaxed);
+}
+
+/** Syncs the directory of a resident store whose record, or lack of one, an entry asks for. */
+void confirmResidentPolicyRecord(TransactionLogStore& store) {
+	confirmTransactionLogPolicyRecord(store.path);
+	store.policyRecordSynced.store(true, std::memory_order_relaxed);
 }
 
 void restoreKeptPolicies(TransactionLogStoreRegistryEntry& entry, const TransactionLogPolicyUndo& undo) noexcept {
@@ -293,6 +298,7 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 	// from the defaults an entry admitted meanwhile was meant to replace.
 	std::lock_guard<std::mutex> storeLock(entry->storesMutex);
 	std::vector<std::shared_ptr<TransactionLogStore>> toRecord;
+	std::vector<std::shared_ptr<TransactionLogStore>> toConfirm;
 	std::vector<const TransactionLogPolicyRequests::value_type*> toKeep;
 	std::optional<std::set<std::string>> directoryNames;
 	for (const auto& named : requests) {
@@ -306,6 +312,7 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				continue;
 			}
 			const bool recorded = store->policyRecorded.load(std::memory_order_relaxed);
+			const bool synced = store->policyRecordSynced.load(std::memory_order_relaxed);
 			const TransactionLogPolicy inForce = store->policy();
 			if (store->policyUnreadable) {
 				throw rocksdb_js::DBException("Transaction log \"" + name + "\" is already open in this process and "
@@ -318,6 +325,9 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 																				"with a recorded policy (" +
 						describePolicy(inForce) + "); transactionLogOptions cannot clear it now." + REOPEN_TO_CHANGE_POLICY);
 				}
+				if (!synced) {
+					toConfirm.push_back(store);
+				}
 				continue;
 			}
 			if ((request.retentionMs && *request.retentionMs != inForce.retentionMs) ||
@@ -326,13 +336,14 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				throw rocksdb_js::DBException("Transaction log \"" + name + "\" is already open in this process with " +
 					describePolicy(inForce) + "; transactionLogOptions cannot change it now." + REOPEN_TO_CHANGE_POLICY);
 			}
-			if (!recorded || store->policyRecordUnsynced.load(std::memory_order_relaxed)) {
+			if (!recorded) {
 				// Equal to what the log runs with, which nothing recorded yet: record it, so the entry
-				// protects the log from a later open that leaves it out. The same for a record whose
-				// directory an earlier open could not sync: publishing it again settles it.
+				// protects the log from a later open that leaves it out.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
 				refuseSharedDirectory(config.transactionLogsPath, name, store->path, directoryNames);
 				toRecord.push_back(store);
+			} else if (!synced) {
+				toConfirm.push_back(store);
 			}
 			toKeep.push_back(&named);
 			continue;
@@ -380,6 +391,9 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		StagedPolicyRecords staged(toRecord.size());
 		for (size_t i = 0; i < toRecord.size(); i++) {
 			staged.stage(i, toRecord[i]->path, toRecord[i]->policy());
+		}
+		for (const auto& store : toConfirm) {
+			confirmResidentPolicyRecord(*store);
 		}
 		for (size_t i = 0; i < toRecord.size(); i++) {
 			publishResidentPolicyRecord(*toRecord[i], staged.take(i));
@@ -568,17 +582,22 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 	// A resident log runs with the values its kept entry names, checked at admission, and may have
 	// no record of them yet.
 	std::vector<std::shared_ptr<TransactionLogStore>> residents;
+	std::vector<std::shared_ptr<TransactionLogStore>> unconfirmed;
 	if (!callerReadOnly) {
 		for (const auto& [name, request] : entry->requestedPolicies) {
 			auto resident = entry->stores.find(name);
-			if (request.clear || resident == entry->stores.end()) {
+			if (resident == entry->stores.end()) {
 				continue;
 			}
 			const auto& store = resident->second;
-			if (!store->readOnly && !store->policyUnreadable && !store->isClosing.load(std::memory_order_relaxed) &&
-				(!store->policyRecorded.load(std::memory_order_relaxed) ||
-					store->policyRecordUnsynced.load(std::memory_order_relaxed))) {
+			if (store->readOnly || store->policyUnreadable || store->isClosing.load(std::memory_order_relaxed)) {
+				continue;
+			}
+			const bool recorded = store->policyRecorded.load(std::memory_order_relaxed);
+			if (!recorded && !request.clear) {
 				residents.push_back(store);
+			} else if (recorded != request.clear && !store->policyRecordSynced.load(std::memory_order_relaxed)) {
+				unconfirmed.push_back(store);
 			}
 		}
 	}
@@ -591,6 +610,9 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 	}
 	for (size_t i = 0; i < residents.size(); i++) {
 		stagedResidents.stage(i, residents[i]->path, residents[i]->policy());
+	}
+	for (const auto& store : unconfirmed) {
+		confirmResidentPolicyRecord(*store);
 	}
 	for (size_t i = 0; i < residents.size(); i++) {
 		publishResidentPolicyRecord(*residents[i], stagedResidents.take(i));

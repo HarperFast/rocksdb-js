@@ -341,8 +341,7 @@ describe('transactionLogOptions', () => {
 			mkdirSync(transactionLogsPath, { recursive: true });
 			chmodSync(parent, 0o300);
 			try {
-				// A log created under the root, then the same log loaded by a second open.
-				for (let pass = 0; pass < 2; pass++) {
+				for (const _pass of ['created', 'loaded']) {
 					await withOpen(dbPath, { transactionLogsPath }, async (db) => {
 						await logOnly(db, 'tier');
 						db.flushSync();
@@ -471,6 +470,14 @@ describe('transactionLogOptions', () => {
 				{ name: 'a', clear: true },
 				{ name: 'b', retentionMs: 2 * DAY, maxAgeThreshold: 0 },
 			]);
+		});
+
+		it('rejects a log name with an embedded NUL, which no directory can carry', () => {
+			const dbPath = tempPath();
+			expect(() =>
+				open(dbPath, { transactionLogOptions: { 'tier\u0000suffix': { retention: '1h' } } })
+			).toThrow(/is not a transaction log name: it contains a NUL character/);
+			expect(existsSync(dbPath)).toBe(false);
 		});
 
 		it('rejects an entry the native layer cannot apply, and opens nothing', () => {
@@ -791,6 +798,59 @@ describe('transactionLogOptions', () => {
 			}
 		);
 
+		it.skipIf(process.platform === 'win32')(
+			'syncs the directory for a handle that names a log an open without the entry loaded',
+			() =>
+				dbRunner(
+					{
+						skipOpen: true,
+						dbOptions: [{}, { transactionLogOptions: { tier: { retention: '30d' }, gone: null } }],
+					},
+					async ({ db, dbPath }, { db: second }) => {
+						await withOpen(
+							dbPath,
+							{
+								transactionLogOptions: { tier: { retention: '365d' }, gone: { retention: '365d' } },
+							},
+							async (first) => {
+								await logOnly(first, 'tier');
+								await logOnly(first, 'gone');
+							}
+						);
+						forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+						try {
+							expect(() =>
+								open(dbPath, { transactionLogOptions: { tier: { retention: '30d' } } })
+							).toThrow(/its directory could not be synced/);
+							expect(() => open(dbPath, { transactionLogOptions: { gone: null } })).toThrow(
+								/was removed but its directory could not be synced/
+							);
+							forceDirectorySyncErrorForTesting(0);
+							db.open();
+							forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+							expect(config(db, 'tier')).toMatchObject({
+								retentionMs: 30 * DAY,
+								policyRecorded: true,
+							});
+							expect(config(db, 'gone').policyRecorded).toBe(false);
+							expect(() => second.open()).toThrow(/could not be confirmed/);
+						} finally {
+							forceDirectorySyncErrorForTesting(0);
+						}
+						second.open();
+						// Settled: a third handle with the same entries needs no sync.
+						forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+						try {
+							open(dbPath, {
+								transactionLogOptions: { tier: { retention: '30d' }, gone: null },
+							}).close();
+						} finally {
+							forceDirectorySyncErrorForTesting(0);
+						}
+					}
+				)
+		);
+
 		it('keeps no entry from a cold open that discovery refused', async () => {
 			const dbPath = tempPath();
 			await withOpen(dbPath, undefined, (db) => logOnly(db, 'bad'));
@@ -1013,7 +1073,6 @@ describe('transactionLogOptions', () => {
 					}
 					expect(config(db, 'tier')).toMatchObject({ retentionMs: 30 * DAY, maxFileSize: 4096 });
 					expect(config(db, 'plain').policyRecorded).toBe(false);
-					// Clearing what has no record is a no-op, even while the log is open.
 					open(dbPath, { transactionLogOptions: { plain: null } }).close();
 				}
 			));

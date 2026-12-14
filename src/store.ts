@@ -275,6 +275,9 @@ export function normalizeTransactionLogOptions(
 		if (entry === undefined) {
 			continue;
 		}
+		if (name.includes('\0')) {
+			throw new TypeError(`${label} is not a transaction log name: it contains a NUL character`);
+		}
 		if (entry === null) {
 			policies.push({ name, clear: true });
 			continue;

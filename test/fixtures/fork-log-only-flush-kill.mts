@@ -1,6 +1,4 @@
-// A log whose transactions write nothing to the database: six commits are reported by flush(), one
-// more follows, then SIGKILL before any close. The positions the parent must find are written to a
-// file outside the database before the kill.
+// Killed rather than closed: a close would report the commit made after the flush.
 import { RocksDatabase } from '../../src/index.ts';
 import { writeFileSync, writeSync } from 'node:fs';
 

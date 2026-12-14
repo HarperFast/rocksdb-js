@@ -2576,6 +2576,12 @@ Other things that follow from the record:
   some, all or none of the logs it named. Reopen with the same entries to settle it. The reopen does
   not take a record that is already in place as settled: it syncs that log's directory again, and
   fails again while the sync does.
+- A record change is made durable by syncing the log's directory. Where that cannot be done (a
+  filesystem that answers `EINVAL`, `ENOTSUP` or `EOPNOTSUPP` to a directory sync, and Windows,
+  which has none) the open still succeeds, and a power loss shortly afterwards can bring back the
+  record as it was before, or none. An open that names the log puts the record back before any file
+  is deleted; one that leaves it out then runs with the older record or the database-level
+  retention. To rule that out, give the entry on every open.
 - A log name is its directory name. An entry is refused when it reaches an existing directory under
   another spelling (a case-insensitive volume), or when that directory is also listed under a second
   name (a link).
