@@ -131,7 +131,7 @@ bool syncFile(const std::filesystem::path& path);
 /**
  * Persists a directory's entries (creations, renames, unlinks). A no-op on
  * Windows, where NTFS journals them. On POSIX, a filesystem that rejects fsync
- * on a directory (EINVAL/ENOTSUP/EOPNOTSUPP/ENOSYS) counts as success only when
+ * on a directory (EINVAL/ENOTSUP/EOPNOTSUPP) counts as success only when
  * `allowUnsupported` is set. `denied` tells a directory this process may not
  * open (EACCES/EPERM), whose entries it can therefore not prove durable, from
  * a sync that failed.

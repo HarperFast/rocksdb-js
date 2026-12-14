@@ -371,9 +371,7 @@ bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, boo
 		syncErrno = forced;
 	}
 #endif
-	// What a filesystem with no directory fsync answers: 9p and older CIFS give EINVAL, and a
-	// FUSE server with no fsyncdir handler can surface ENOSYS.
-	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP || syncErrno == ENOSYS))) {
+	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP))) {
 		return false;
 	}
 #endif

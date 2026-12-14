@@ -695,7 +695,7 @@ struct ForcedDirectorySyncErrno {
 };
 
 TEST(TransactionLogFlushedState, AFilesystemWithNoDirectorySyncStillReportsThePosition) {
-	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS }) {
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP }) {
 		FlushReportingStore log;
 		log.commit(10);
 		ForcedDirectorySyncErrno forced(unsupported);
@@ -709,7 +709,7 @@ TEST(TransactionLogFlushedState, AFilesystemWithNoDirectorySyncStillReportsThePo
 TEST(TransactionLogFlushedState, OnlyAnUnsupportedDirectorySyncIsToleratedWhereAllowed) {
 	auto directory = uniqueFlushedStatePath();
 	std::filesystem::create_directories(directory);
-	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS }) {
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP }) {
 		ForcedDirectorySyncErrno forced(unsupported);
 		EXPECT_TRUE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true)) << unsupported;
 		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/false)) << unsupported;
