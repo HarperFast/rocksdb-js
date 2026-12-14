@@ -226,10 +226,10 @@ Creates a new database instance.
   - `transactionLogRetention: string | number` How long to retain transaction logs before purging: a
     duration string (`'3d'`, `'12h'`, `'90m'`) or a number of milliseconds. Defaults to `'3d'` (3
     days). `'0ms'` turns automatic retention off for the logs this open loads. Values are honored up
-    to `Number.MAX_SAFE_INTEGER` milliseconds; a negative number, `Infinity` or a larger number is
-    rejected. Releases before this one read the value as a 32-bit integer, so a retention above 49.7
-    days wrapped to a shorter one (`'365d'` behaved as 17 days) and a negative number became a long
-    one.
+    to `Number.MAX_SAFE_INTEGER` milliseconds; a negative number, `NaN`, `Infinity` or a larger
+    number is rejected. Releases before this one read the value as a 32-bit integer, so a retention
+    above 49.7 days wrapped to a shorter one (`'365d'` behaved as 17 days) and a negative number
+    became a long one.
   - `transactionLogsPath: string` The path to store transaction logs. Defaults to
     `"${db.path}/transaction_logs"`.
   - `timestampFloorLog: string` The name of the transaction log whose batch keys this process

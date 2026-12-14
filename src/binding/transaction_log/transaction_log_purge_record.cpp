@@ -247,7 +247,10 @@ void removeTransactionLogStoreDirectory(const std::filesystem::path& storePath, 
 	if (keepRecord) {
 		return;
 	}
-	std::filesystem::remove(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME);
+	auto policyPath = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
+	if (!link || std::filesystem::symlink_status(policyPath).type() == std::filesystem::file_type::regular) {
+		std::filesystem::remove(policyPath);
+	}
 	std::filesystem::remove(storePath / TRANSACTION_LOG_PURGE_RECORD_NAME);
 	std::error_code rmdirError;
 	std::filesystem::remove(storePath, rmdirError);

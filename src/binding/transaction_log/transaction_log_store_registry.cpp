@@ -128,6 +128,21 @@ void warnUnreadablePolicy(const TransactionLogStore& store) {
 																																																								"transactionLogOptions entry for it that sets retention, maxSize and maxAgeThreshold, or null to clear it." }));
 }
 
+/**
+ * Whether the logs directory lists `name` under exactly that spelling. On a case-insensitive volume
+ * another spelling opens the same directory, while discovery and the store map go by the listed one.
+ */
+bool directoryListsName(const std::string& transactionLogsPath, const std::string& name, std::optional<std::set<std::string>>& names) {
+	if (!names) {
+		names.emplace();
+		std::error_code listError;
+		for (std::filesystem::directory_iterator it(transactionLogsPath, listError), end; !listError && it != end; it.increment(listError)) {
+			names->insert(it->path().filename().string());
+		}
+	}
+	return names->contains(name);
+}
+
 const char* const REOPEN_TO_CHANGE_POLICY =
 	" Close every handle for this database in this process, then reopen it with the new transactionLogOptions.";
 
@@ -158,7 +173,7 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 	std::lock_guard<std::mutex> storeLock(entry->storesMutex);
 	std::vector<std::pair<std::shared_ptr<TransactionLogStore>, const TransactionLogPolicyRequests::value_type*>> toRecord;
 	std::vector<const TransactionLogPolicyRequests::value_type*> toKeep;
-	// Read lazily: only an entry for a log that is not loaded needs the directory's own spellings.
+	std::vector<const TransactionLogPolicyRequests::value_type*> toKeepLoaded;
 	std::optional<std::set<std::string>> directoryNames;
 	for (const auto& named : requests) {
 		const std::string& name = named.first;
@@ -196,6 +211,8 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 				// protects the log from a later open that leaves it out.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
 				toRecord.emplace_back(store, &named);
+			} else {
+				toKeepLoaded.push_back(&named);
 			}
 			continue;
 		}
@@ -216,17 +233,9 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 		const auto logDirectory = std::filesystem::path(config.transactionLogsPath) / name;
 		std::error_code existsError;
 		if (std::filesystem::exists(logDirectory, existsError)) {
-			// On a case-insensitive volume another spelling opens the same directory. Discovery and
-			// the store map go by the directory's own name, so the entry would be accepted here and
-			// then never applied before that log's retention runs.
-			if (!directoryNames) {
-				directoryNames.emplace();
-				std::error_code listError;
-				for (std::filesystem::directory_iterator it(config.transactionLogsPath, listError), end; !listError && it != end; it.increment(listError)) {
-					directoryNames->insert(it->path().filename().string());
-				}
-			}
-			if (!directoryNames->contains(name)) {
+			// An entry under another spelling would be accepted here and then never applied before
+			// that log's retention runs.
+			if (!directoryListsName(config.transactionLogsPath, name, directoryNames)) {
 				throw rocksdb_js::DBException("transactionLogOptions names \"" + name + "\", which opens an existing "
 																						"transaction log directory under a different spelling; use the log's own name");
 			}
@@ -240,17 +249,21 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 		return;
 	}
 
-	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
-	// the entry again, including a destroy that races the write below.
+	// Records first: a write that fails refuses the open, and a refused open leaves no entry behind.
 	for (const auto& [store, named] : toRecord) {
+		writeTransactionLogPolicyRecord(store->path, store->policy());
+		store->policyRecorded.store(true, std::memory_order_relaxed);
+	}
+	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
+	// the entry again.
+	for (const auto& [store, named] : toRecord) {
+		entry->requestedPolicies.insert_or_assign(named->first, named->second);
+	}
+	for (const auto* named : toKeepLoaded) {
 		entry->requestedPolicies.insert_or_assign(named->first, named->second);
 	}
 	for (const auto* named : toKeep) {
 		entry->requestedPolicies.emplace(named->first, named->second);
-	}
-	for (const auto& [store, named] : toRecord) {
-		writeTransactionLogPolicyRecord(store->path, store->policy());
-		store->policyRecorded.store(true, std::memory_order_relaxed);
 	}
 }
 
@@ -367,7 +380,7 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 					config.databasePolicy()
 				),
 			});
-			if (!callerReadOnly && callerRetentionOff && discovered.back().policy.recorded) {
+			if (!callerReadOnly && callerRetentionOff && discovered.back().policy.policy.retentionMs != 0) {
 				discovered.back().policy.hold = true;
 			}
 		}
@@ -751,6 +764,15 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 		? TransactionLogPolicyRecordState::Absent
 		: readTransactionLogPolicyRecord(logDirectory, recordedPolicy);
 	auto requestedPolicy = entry->requestedPolicies.find(name);
+	if (requestedPolicy != entry->requestedPolicies.end() && !createdDirectory) {
+		// The directory can have appeared under another spelling since the entry was admitted, and
+		// recording the entry here would replace that log's record.
+		std::optional<std::set<std::string>> directoryNames;
+		if (!directoryListsName(config.transactionLogsPath, name, directoryNames)) {
+			throw rocksdb_js::DBException("Transaction log \"" + name + "\" opens an existing transaction log directory under a "
+																		"different spelling, so its transactionLogOptions entry cannot be applied; use the log's own name");
+		}
+	}
 	TransactionLogPolicyResolution policy = resolveTransactionLogPolicy(
 		name,
 		policyState,

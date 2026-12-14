@@ -245,6 +245,13 @@ export interface TransactionLogOptions {
 
 const TRANSACTION_LOG_OPTION_FIELDS = new Set(['retention', 'maxSize', 'maxAgeThreshold']);
 
+function rejectNaNRetention(retention: number | string | undefined): undefined {
+	if (typeof retention === 'number' && Number.isNaN(retention)) {
+		throw new RangeError('transactionLogRetention is not a duration: NaN');
+	}
+	return undefined;
+}
+
 /**
  * Normalizes the public `transactionLogOptions` option into the array the native layer reads.
  * Throws a `TypeError` for a malformed option and a `RangeError` for a value out of range. A log
@@ -277,9 +284,10 @@ export function normalizeTransactionLogOptions(
 				`${label} must be an object with retention, maxSize or maxAgeThreshold, or null`
 			);
 		}
-		// A copy of the entry's own enumerable fields: a field left out keeps the recorded value, so
-		// one inherited from a prototype must not be read as named.
-		const fields: Record<string, unknown> = { ...entry };
+		// The entry's own enumerable fields, on no prototype: a field left out keeps the recorded
+		// value, so one inherited from the entry's prototype or Object.prototype must not be read as
+		// named.
+		const fields: Record<string, unknown> = Object.assign(Object.create(null), entry);
 		for (const field of Object.keys(fields)) {
 			if (!TRANSACTION_LOG_OPTION_FIELDS.has(field)) {
 				throw new TypeError(
@@ -1642,7 +1650,7 @@ export class Store {
 			transactionLogMaxSize: this.transactionLogMaxSize,
 			transactionLogRetentionMs: this.transactionLogRetention
 				? parseDuration(this.transactionLogRetention)
-				: undefined,
+				: rejectNaNRetention(this.transactionLogRetention),
 			transactionLogPolicies: normalizeTransactionLogOptions(this.transactionLogOptions),
 			transactionLogsPath: this.transactionLogsPath,
 			timestampFloorLog: this.timestampFloorLog,

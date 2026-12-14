@@ -325,10 +325,15 @@ describe('transactionLogOptions', () => {
 		});
 
 		it('rejects a database-level retention that is not a usable number of milliseconds', () => {
-			for (const retention of [-1, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER * 4]) {
+			for (const retention of [
+				-1,
+				Number.NaN,
+				Number.POSITIVE_INFINITY,
+				Number.MAX_SAFE_INTEGER * 4,
+			]) {
 				const dbPath = tempPath();
 				expect(() => open(dbPath, { transactionLogRetention: retention })).toThrow(
-					/transactionLogRetention must be a non-negative number|Invalid duration/
+					/transactionLogRetention must be a non-negative number|Invalid duration|not a duration/
 				);
 				// Nothing was opened, so nothing is left registered for the path.
 				open(dbPath).close();
@@ -337,6 +342,27 @@ describe('transactionLogOptions', () => {
 	});
 
 	describe('validation', () => {
+		it('reads only the settings an entry itself names', () => {
+			const inherited = Object.create({ retention: '1h' });
+			inherited.maxSize = 1024;
+			expect(normalizeTransactionLogOptions({ tier: inherited })).toEqual([
+				{ name: 'tier', maxSize: 1024 },
+			]);
+
+			Object.defineProperty(Object.prototype, 'retention', {
+				configurable: true,
+				enumerable: false,
+				value: '1h',
+			});
+			try {
+				expect(normalizeTransactionLogOptions({ tier: { maxSize: 1024 } })).toEqual([
+					{ name: 'tier', maxSize: 1024 },
+				]);
+			} finally {
+				delete (Object.prototype as { retention?: unknown }).retention;
+			}
+		});
+
 		it('rejects malformed entries before anything opens', () => {
 			const bad: [unknown, RegExp][] = [
 				[[], /keyed by transaction log name/],
@@ -534,6 +560,56 @@ describe('transactionLogOptions', () => {
 			expect(segments(dbPath, 'tier')).toEqual([1]);
 		});
 
+		it('refuses the first use of a second entry that differs from another only by case', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d' }, TIER: { retention: '1h' } } },
+				async (db) => {
+					await logOnly(db, 'tier');
+					if (!existsSync(storePath(dbPath, 'TIER'))) {
+						// A case-sensitive volume: the two spellings are two logs.
+						return;
+					}
+					expect(() => db.useLog('TIER').getStats()).toThrow(/under a different spelling/);
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						policyRecorded: true,
+					});
+				}
+			);
+		});
+
+		it('holds a log whose record a writer with retention off clears, after a reader registered first', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d', maxSize: 400 } } },
+				(db) => logOnly(db, 'tier', 4)
+			);
+			age(dbPath, 'tier', 10 * DAY);
+			const parked = `${dbPath}-parked`;
+			tempPaths.push(parked);
+			renameSync(join(dbPath, 'transaction_logs'), parked);
+			const reader = open(dbPath, { readOnly: true });
+			try {
+				renameSync(parked, join(dbPath, 'transaction_logs'));
+				await withOpen(
+					dbPath,
+					{ transactionLogRetention: '0ms', transactionLogOptions: { tier: null } },
+					(db) => {
+						expect(segments(dbPath, 'tier')).toEqual([1, 2]);
+						expect(config(db, 'tier')).toMatchObject({
+							policyRecorded: false,
+							retentionHold: true,
+						});
+					}
+				);
+			} finally {
+				reader.close();
+			}
+		});
+
 		it('holds a recorded log for a writer whose retention is off after a reader registered first', async () => {
 			const dbPath = tempPath();
 			await withOpen(
@@ -664,6 +740,47 @@ describe('transactionLogOptions', () => {
 						retentionMs: DEFAULT_RETENTION,
 						policyRecorded: true,
 					});
+				} finally {
+					second.close();
+				}
+			}));
+
+		it("keeps an entry equal to an open log's record, for a log recreated under the same open", async () => {
+			const dbPath = tempPath();
+			await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '30d' } } }, (db) =>
+				logOnly(db, 'tier')
+			);
+			await withOpen(dbPath, undefined, async (db) => {
+				expect(config(db, 'tier')).toMatchObject({ retentionMs: 30 * DAY, policyRecorded: true });
+				const second = open(dbPath, { transactionLogOptions: { tier: { retention: '30d' } } });
+				try {
+					db.purgeLogs({ name: 'tier', destroy: true });
+					expect(existsSync(storePath(dbPath, 'tier'))).toBe(false);
+					await logOnly(db, 'tier');
+					expect(config(db, 'tier')).toMatchObject({ retentionMs: 30 * DAY, policyRecorded: true });
+				} finally {
+					second.close();
+				}
+			});
+		});
+
+		it('keeps no entry from an open refused by a record it could not write', () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				await logOnly(db, 'plain');
+				// A directory where the record goes makes the write fail after the entries were checked.
+				mkdirSync(join(storePath(dbPath, 'plain'), 'txn.policy'));
+				expect(() =>
+					open(dbPath, {
+						transactionLogOptions: { plain: { retention: '3d' }, later: { retention: '90d' } },
+					})
+				).toThrow();
+				rmSync(join(storePath(dbPath, 'plain'), 'txn.policy'), { recursive: true });
+
+				const second = open(dbPath, { transactionLogOptions: { later: { retention: '1h' } } });
+				try {
+					await logOnly(db, 'later');
+					expect(config(db, 'later')).toMatchObject({ retentionMs: HOUR, policyRecorded: true });
 				} finally {
 					second.close();
 				}

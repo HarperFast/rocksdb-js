@@ -999,7 +999,9 @@ private:
 
 	/**
 	 * Set after an append's bytes land, and taken by the next sync walk before it syncs, so an append
-	 * that lands during a walk is left for the next one.
+	 * that lands during a walk is left for the next one. An append that finds it set leaves it: the
+	 * walk that takes it afterwards reads the segment's size under the file mutex the append held,
+	 * and a walk that read the size first took the flag before the append could read it.
 	 */
 	std::atomic<bool> unsyncedAppends = false;
 

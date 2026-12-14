@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -610,6 +611,36 @@ TEST(TransactionLogFlushedState, ASyncWalkThatFailsBeforeSyncingLeavesTheAppends
 	log.store->explicitFlushCompleted(10);
 	EXPECT_EQ(log.syncs, 1);
 	EXPECT_GT(log.flushedOffset(), 0u);
+}
+
+TEST(TransactionLogFlushedState, AnIdleFlushWaitsForASyncWalkInProgress) {
+	FlushReportingStore log;
+	log.commit(10);
+	std::promise<void> entered;
+	std::promise<void> release;
+	log.duringSync = [&]() {
+		entered.set_value();
+		release.get_future().wait();
+	};
+	// The walk has taken the dirty flag and is inside the sync that covers the commit.
+	std::thread walker([&]() { log.store->databaseFlushBegin(10); });
+	entered.get_future().wait();
+
+	// Nothing to report at this sequence, so this flush is idle: it must still not return while
+	// the commit before it is not yet synced.
+	std::atomic<bool> returned = false;
+	std::thread idle([&]() {
+		log.store->explicitFlushCompleted(5);
+		returned.store(true);
+	});
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	EXPECT_FALSE(returned.load());
+
+	release.set_value();
+	walker.join();
+	idle.join();
+	EXPECT_TRUE(returned.load());
+	EXPECT_EQ(log.syncs, 1);
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

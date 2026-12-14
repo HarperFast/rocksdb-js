@@ -2613,7 +2613,7 @@ static bool readTransactionLogPolicies(
 		return fail("transactionLogOptions must be an object keyed by transaction log name");
 	}
 	// An own property only: a field left out keeps the log's recorded value, so an inherited one
-	// must not count as named. Absent, undefined and null all leave the field out.
+	// must not count as named.
 	auto readNumber = [env](napi_value entry, const char* field, std::optional<double>& result) {
 		bool hasField = false;
 		napi_value key;

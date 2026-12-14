@@ -1912,7 +1912,9 @@ void TransactionLogStore::writeBatch(
 			}
 			logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
 			// After the bytes land, never before: see unsyncedAppends.
-			this->unsyncedAppends.store(true, std::memory_order_release);
+			if (!this->unsyncedAppends.load(std::memory_order_acquire)) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
+			}
 
 			DEBUG_LOG("%p TransactionLogStore::writeBatch Wrote to log file for store \"%s\" (seq=%u, new size=%u)\n",
 				this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed));
@@ -2347,14 +2349,13 @@ void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSeq
 	if (quietWhenCurrent) {
 		std::lock_guard<std::mutex> flushedLock(this->flushedStateMutex);
 		current = !(this->lastWrittenFlushedPosition < latestSequencePosition);
-		if (current && !this->unsyncedAppends.load(std::memory_order_acquire)) {
-			return;
-		}
 	}
 
 	// The position was chosen first, so every byte before it was appended before this sync. An entry
 	// appended after an earlier sync can share the flush's sequence (a commit with no store write
 	// takes none of its own) and would otherwise be recorded as flushed while a crash could lose it.
+	// With nothing appended this only waits for a walk another thread has in progress, so a flush
+	// never returns ahead of the sync that covers an entry committed before it.
 	this->syncSegments(/*onlyIfAppended=*/true);
 	if (current || this->logSyncFailed.load(std::memory_order_acquire)) {
 		return;

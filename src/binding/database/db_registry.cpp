@@ -1017,8 +1017,9 @@ void DBRegistry::OpenDB(
 				}
 			}
 
-			// Checked before a column family can be created below, so a refused entry leaves none
-			// behind; admitted after the last check that can refuse this open.
+			// Checked before a column family can be created below, so an entry that conflicts with a
+			// log already loaded or an entry already kept leaves none behind. Admission itself runs
+			// after the last check that can refuse this open, and can still fail on a record write.
 			if (!options.readOnly) {
 				TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies, /*checkOnly=*/true);
 			}

@@ -524,18 +524,25 @@ two processes cannot interleave record writes:
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 
-`requestedPolicies` also keeps an equal entry admitted for a resident log, so a destroy and recreate
-under the same open, including a destroy that races the record write, gives the new log the entry
-again. An entry that opens an existing directory under another spelling (a case-insensitive volume)
-is refused: discovery and the store map go by the directory's own name, so it would be accepted and
-then missed before that log's retention ran. On a descriptor that is already open, `OpenDB` runs the
-admission once with `checkOnly` before it can create a column family and again after its last check,
-so a refused entry leaves no column family behind and a refused open leaves no entry.
+`requestedPolicies` also keeps an equal entry admitted for a resident log, recorded or not, so a
+destroy and recreate under the same open gives the new log the entry again. Entries are published
+only after every record write of that admission succeeded, so an open refused by a failed write
+leaves none. An entry that opens an existing directory under another spelling (a case-insensitive
+volume) is refused: discovery and the store map go by the directory's own name, so it would be
+accepted and then missed before that log's retention ran. `ResolveStore()` repeats the check at
+first use for a name with a kept entry, because two entries that differ only by case can both be
+admitted while neither directory exists, and the second one's first use would otherwise replace the
+first log's record. On a descriptor that is already open, `OpenDB` runs the admission once with
+`checkOnly` before it can create a column family and again after its last check, so an entry that
+conflicts with a resident log or a kept entry leaves no column family behind. That second run can
+still refuse the open after the family exists, when a record write fails or another thread's first
+use created the log with different values in between; the family it leaves is empty and the same
+open creates it on a retry.
 
 The registry entry's config is the first registrant's, which can be a read-only handle that loaded
 nothing. `DiscoverStores()` therefore also takes the opening handle's own retention-off flag and
-holds every recorded log when it is set; values for a log without a record still come from the
-entry's config, as they did before this option.
+holds every log whose resolved retention is not zero when it is set, including one whose record that
+open clears.
 
 A read-only or secondary load uses the record and never an entry: it writes nothing into what may be
 another process's log tree (invariant 19).
@@ -554,7 +561,9 @@ is unreadable (never the file's bytes, which may sit behind a link or a FIFO), s
 loses a retention nor gains one.
 
 A release without this record ignores it and purges by its own database retention. That is why the
-README tells callers to upgrade every writer first and to clear records before a downgrade.
+README tells callers to upgrade every writer first, and to give an older release a database
+retention at least as long as the record's before it opens the database (clearing a record first
+would apply the database retention on that same open).
 
 # An explicit flush reports its position
 
