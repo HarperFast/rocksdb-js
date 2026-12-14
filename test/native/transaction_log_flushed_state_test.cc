@@ -631,7 +631,7 @@ TEST(TransactionLogFlushedState, AnIdleFlushWaitsForASyncWalkInProgress) {
 	// The walk has taken the dirty flag and is inside the sync that covers the commit.
 	std::thread walker([&]() { log.store->databaseFlushBegin(10); });
 	if (entered.get_future().wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
-		// The walk returned without syncing, so nothing holds the thread.
+		release.set_value();
 		walker.join();
 		FAIL() << "the walk never reached its sync";
 	}
@@ -724,32 +724,65 @@ TEST(TransactionLogFlushedState, ASegmentPurgedDuringTheWalkIsNotAFailedSync) {
 	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
 		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
 	);
-	rocksdb_js::LogPosition position = log.commit(10);
-	while (position.logSequenceNumber < 3) {
-		position = log.commit(10);
-	}
+	log.commit(1);
+	log.commit(2);
+	log.store->explicitFlushCompleted(2);
+	ASSERT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 1u);
+	// A batch too large for what is left of segment 1 starts segment 2, which leaves the reported
+	// position at segment 1's end: the segment is wholly flushed, and a load still marks it.
+	std::string payload(280, 'x');
+	rocksdb_js::TransactionLogEntryBatch batch(1002.0);
+	batch.addEntry(std::make_unique<rocksdb_js::TransactionLogEntry>(
+		nullptr, payload.data(), static_cast<uint32_t>(payload.size())
+	));
+	rocksdb_js::LogPosition unflushed;
+	log.store->writeBatch(batch, unflushed);
+	log.store->commitFinished(unflushed, []() { return rocksdb::SequenceNumber(3); });
+	ASSERT_GT(std::filesystem::file_size(log.storePath / "2.txnlog"), payload.size());
 	log.store->close();
 
-	// No position was reported, so the load marks every segment, and each is closed: the walk
-	// reopens one to sync it.
 	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
 	ASSERT_TRUE(log.store);
-	rocksdb_js::TransactionLogStoreTestPeer::logFile(*log.store, 1)->beforeSyncForTests = [&log]() {
-		log.store->purge(nullptr, /*all=*/true, /*before=*/0);
+	bool purged = false;
+	log.store->afterSyncWalkSnapshotForTests = [&]() {
+		uint64_t cutoff = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+							  std::chrono::system_clock::now().time_since_epoch()
+						  )
+								  .count()) +
+			60000;
+		log.store->purge(nullptr, false, cutoff);
+		purged = !std::filesystem::exists(log.storePath / "1.txnlog");
 	};
 
-	log.store->explicitFlushCompleted(10);
+	// The walk's snapshot holds segment 1, closed and marked; reopening it to sync finds it gone.
+	log.store->explicitFlushCompleted(3);
+	EXPECT_TRUE(purged);
 	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+
+	log.store->afterSyncWalkSnapshotForTests = nullptr;
+	log.commit(4);
+	log.store->explicitFlushCompleted(4);
+	EXPECT_GT(log.store->getLastFlushedPosition().logSequenceNumber, 1u);
 }
 
-TEST(TransactionLogFlushedState, AppendsWithRetentionOffAndAnAgeThresholdDoNotRotateForever) {
-	FlushReportingStore log;
-	log.store->close();
-	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
-		"foo", log.storePath, 0, std::chrono::milliseconds(0), 0.75f
-	);
-	EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
-	EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+TEST(TransactionLogFlushedState, AZeroRotationIntervalDoesNotRotateForever) {
+	struct Settings {
+		std::chrono::milliseconds retention;
+		float maxAgeThreshold;
+	};
+	// Retention off, a threshold that leaves no part of the retention, and a retention whose
+	// quarter is under a millisecond.
+	for (const auto& settings : { Settings{ std::chrono::milliseconds(0), 0.75f },
+			 Settings{ std::chrono::hours(72), 1.0f },
+			 Settings{ std::chrono::milliseconds(1), 0.75f } }) {
+		FlushReportingStore log;
+		log.store->close();
+		log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+			"foo", log.storePath, 0, settings.retention, settings.maxAgeThreshold
+		);
+		EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+		EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+	}
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

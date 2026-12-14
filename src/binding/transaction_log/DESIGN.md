@@ -499,9 +499,11 @@ a store runs with, from the record's state, the opener's entry and the opener's 
 The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
 a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic
 `writeBatch()` rotates by, after the threshold has been narrowed to the `float` the store keeps, so
-a value that passes cannot rotate on every append. A store with retention off (an unrecorded or
-cleared log under a `'0ms'` opener) does not rotate by age at all: its interval is zero, which every
-fresh segment already meets, so `writeBatch()` would rotate forever without writing (#1079).
+a value that passes cannot rotate on every append. The database-level options are not validated that
+way, so `writeBatch()` itself skips age rotation when the interval is zero: with retention off (an
+unrecorded or cleared log under a `'0ms'` opener, #1079), with a threshold of 1, or with a retention
+of a few milliseconds. A fresh segment already meets a zero interval, so rotating by it would never
+write.
 
 **Hold.** A store whose `retentionHold` is set deletes nothing by age, at load or in `doPurge()`,
 and still cuts segments by its policy. Two cases set it: the record is unreadable, where falling

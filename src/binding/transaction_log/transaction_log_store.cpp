@@ -1860,17 +1860,17 @@ void TransactionLogStore::writeBatch(
 				this->positionInsert(logPosition);
 			}
 
-			// if the file is older than the retention threshold, rotate to the next file. With
-			// retention off there is no window to cut segments for, and a zero interval would
-			// rotate every fresh segment without ever writing.
-			if (this->maxAgeThreshold > 0 && this->retentionMs.count() > 0) {
+			// if the file is older than the retention threshold, rotate to the next file
+			if (this->maxAgeThreshold > 0) {
 				auto thresholdDuration = transactionLogRotationInterval(this->retentionMs, this->maxAgeThreshold);
 				auto now = std::chrono::system_clock::now();
 				auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - logFile->fileLastWriteTime.load(std::memory_order_relaxed));
 				DEBUG_LOG("%p TransactionLogStore::writeBatch Max age threshold:  %f\n", this, this->maxAgeThreshold);
 				DEBUG_LOG("%p TransactionLogStore::writeBatch File age:           %lld ms (threshold %lld ms)\n",
 					this, fileAgeMs.count(), thresholdDuration.count());
-				if (fileAgeMs >= thresholdDuration) {
+				// An interval of zero (retention off, a threshold of 1, a retention of a few
+				// milliseconds) is one a fresh segment already meets: rotating by it never writes.
+				if (thresholdDuration.count() > 0 && fileAgeMs >= thresholdDuration) {
 					DEBUG_LOG("%p TransactionLogStore::writeBatch Log file is older than threshold (%lld ms >= %lld ms), advancing from %u to %u for store \"%s\"\n",
 						this, fileAgeMs.count(), thresholdDuration.count(), this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
 					this->rotateToNextSequence(logFile);
@@ -2259,6 +2259,11 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		this->unsyncedAppends.store(true, std::memory_order_release);
 		throw;
 	}
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	if (this->afterSyncWalkSnapshotForTests) {
+		this->afterSyncWalkSnapshotForTests();
+	}
+#endif
 
 	auto syncFailed = [this](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
 		{

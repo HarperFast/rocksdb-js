@@ -930,6 +930,7 @@ struct TransactionLogStore final {
 	std::function<bool(uint32_t)> failUnlinkForTests;
 	/** Runs in a sync walk after it takes the dirty flag and before it lists the segments. */
 	std::function<void()> beforeSyncWalkSnapshotForTests;
+	std::function<void()> afterSyncWalkSnapshotForTests;
 	/** Overrides the per-purge-run scan budget when non-negative. */
 	static std::atomic<int64_t> purgeScanBudgetMsForTests;
 #endif
