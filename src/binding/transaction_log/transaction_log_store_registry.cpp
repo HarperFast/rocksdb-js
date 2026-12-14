@@ -233,22 +233,24 @@ private:
 };
 
 /**
- * Publishes the staged record of a resident store that has none. The store's flag follows the
- * file, which a publish that fails syncing the directory has already put in place.
+ * For a resident store with no record. A publish that fails syncing the directory has already put
+ * the file in place, and a sync seen earlier covered the directory without it.
  */
 void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesystem::path& staged) {
 	bool published = false;
 	try {
 		publishStagedTransactionLogPolicyRecord(store.path, staged, &published);
 	} catch (...) {
-		store.policyRecorded.store(published, std::memory_order_relaxed);
+		if (published) {
+			store.policyRecorded.store(true, std::memory_order_relaxed);
+			store.policyRecordSynced.store(false, std::memory_order_relaxed);
+		}
 		throw;
 	}
 	store.policyRecorded.store(true, std::memory_order_relaxed);
 	store.policyRecordSynced.store(true, std::memory_order_relaxed);
 }
 
-/** Syncs the directory of a resident store whose record, or lack of one, an entry asks for. */
 void confirmResidentPolicyRecord(TransactionLogStore& store) {
 	confirmTransactionLogPolicyRecord(store.path);
 	store.policyRecordSynced.store(true, std::memory_order_relaxed);
@@ -387,15 +389,18 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 	}
 
 	// Records first: a write that fails refuses the open, and a refused open leaves no entry behind.
-	if (admission == TransactionLogPolicyAdmission::Record) {
-		StagedPolicyRecords staged(toRecord.size());
-		for (size_t i = 0; i < toRecord.size(); i++) {
+	// A confirmation changes nothing on disk, so it runs here on a cold open too; a null for a
+	// resident log is not kept, and discovery would never see it.
+	const bool record = admission == TransactionLogPolicyAdmission::Record;
+	{
+		StagedPolicyRecords staged(record ? toRecord.size() : 0);
+		for (size_t i = 0; record && i < toRecord.size(); i++) {
 			staged.stage(i, toRecord[i]->path, toRecord[i]->policy());
 		}
 		for (const auto& store : toConfirm) {
 			confirmResidentPolicyRecord(*store);
 		}
-		for (size_t i = 0; i < toRecord.size(); i++) {
+		for (size_t i = 0; record && i < toRecord.size(); i++) {
 			publishResidentPolicyRecord(*toRecord[i], staged.take(i));
 		}
 	}
@@ -582,22 +587,16 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 	// A resident log runs with the values its kept entry names, checked at admission, and may have
 	// no record of them yet.
 	std::vector<std::shared_ptr<TransactionLogStore>> residents;
-	std::vector<std::shared_ptr<TransactionLogStore>> unconfirmed;
 	if (!callerReadOnly) {
 		for (const auto& [name, request] : entry->requestedPolicies) {
 			auto resident = entry->stores.find(name);
-			if (resident == entry->stores.end()) {
+			if (request.clear || resident == entry->stores.end()) {
 				continue;
 			}
 			const auto& store = resident->second;
-			if (store->readOnly || store->policyUnreadable || store->isClosing.load(std::memory_order_relaxed)) {
-				continue;
-			}
-			const bool recorded = store->policyRecorded.load(std::memory_order_relaxed);
-			if (!recorded && !request.clear) {
+			if (!store->readOnly && !store->policyUnreadable && !store->isClosing.load(std::memory_order_relaxed) &&
+				!store->policyRecorded.load(std::memory_order_relaxed)) {
 				residents.push_back(store);
-			} else if (recorded != request.clear && !store->policyRecordSynced.load(std::memory_order_relaxed)) {
-				unconfirmed.push_back(store);
 			}
 		}
 	}
@@ -610,9 +609,6 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 	}
 	for (size_t i = 0; i < residents.size(); i++) {
 		stagedResidents.stage(i, residents[i]->path, residents[i]->policy());
-	}
-	for (const auto& store : unconfirmed) {
-		confirmResidentPolicyRecord(*store);
 	}
 	for (size_t i = 0; i < residents.size(); i++) {
 		publishResidentPolicyRecord(*residents[i], stagedResidents.take(i));

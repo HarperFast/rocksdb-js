@@ -65,7 +65,7 @@ enum class TransactionLogPolicyAdmission {
 	Record,
 };
 
-/** What each kept entry an admission touched held before it, absent when it held none. */
+/** An absent value marks an entry the admission added. */
 using TransactionLogPolicyUndo = std::vector<std::pair<std::string, std::optional<TransactionLogPolicyRequest>>>;
 
 /**

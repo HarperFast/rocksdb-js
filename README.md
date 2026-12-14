@@ -2581,7 +2581,7 @@ Other things that follow from the record:
   which has none) the open still succeeds, and a power loss shortly afterwards can bring back the
   record as it was before, or none. An open that names the log puts the record back before any file
   is deleted; one that leaves it out then runs with the older record or the database-level
-  retention. To rule that out, give the entry on every open.
+  retention. To rule that out, give the entry, with every setting it must keep, on every open.
 - A log name is its directory name. An entry is refused when it reaches an existing directory under
   another spelling (a case-insensitive volume), or when that directory is also listed under a second
   name (a link).

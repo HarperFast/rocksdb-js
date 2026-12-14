@@ -1047,6 +1047,56 @@ describe('transactionLogOptions', () => {
 				)
 		);
 
+		it.skipIf(process.platform === 'win32')(
+			'does not count a confirmed absence for a record whose publish then fails',
+			() =>
+				dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+					db.open();
+					await logOnly(db, 'tier');
+					open(dbPath, { transactionLogOptions: { tier: null } }).close();
+					const recorded = { transactionLogOptions: { tier: { retention: '3d' } } };
+					forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+					try {
+						expect(() => open(dbPath, recorded)).toThrow(/its directory could not be synced/);
+						expect(config(db, 'tier').policyRecorded).toBe(true);
+						expect(() => open(dbPath, recorded)).toThrow(/could not be confirmed/);
+					} finally {
+						forceDirectorySyncErrorForTesting(0);
+					}
+					open(dbPath, recorded).close();
+				})
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'confirms a null for a log a reader kept loaded, on the cold open that gives it',
+			async () => {
+				const dbPath = tempPath();
+				await withOpen(dbPath, { transactionLogOptions: { gone: { retention: '365d' } } }, (db) =>
+					logOnly(db, 'gone')
+				);
+				const cleared = { transactionLogOptions: { gone: null } };
+				let reader: RocksDatabase | undefined;
+				try {
+					forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+					expect(() => open(dbPath, cleared)).toThrow(/was removed but its directory/);
+					forceDirectorySyncErrorForTesting(0);
+					const writer = open(dbPath);
+					try {
+						reader = open(dbPath, { readOnly: true });
+					} finally {
+						writer.close();
+					}
+					forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+					expect(() => open(dbPath, cleared)).toThrow(/could not be confirmed/);
+					forceDirectorySyncErrorForTesting(0);
+					open(dbPath, cleared).close();
+				} finally {
+					forceDirectorySyncErrorForTesting(0);
+					reader?.close();
+				}
+			}
+		);
+
 		it('refuses to change or clear the policy of a log that is already open', () =>
 			dbRunner(
 				{

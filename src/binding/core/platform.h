@@ -138,7 +138,7 @@ bool syncFile(const std::filesystem::path& path);
  */
 bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied = nullptr);
 
-/** Test seam: when non-zero, every directory sync reports this errno as its fsync result. */
+/** Test seam; zero is inert. */
 extern std::atomic<int> directorySyncErrnoForTesting;
 
 void tryCreateDirectory(

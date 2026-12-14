@@ -538,13 +538,15 @@ two processes cannot interleave record writes:
   later handle published or confirmed its record, and clear for a store loaded by an open that left
   the log out, whose record may be one an earlier open failed to sync. A handle that names such a
   log, with settings equal to its record or `null` for a log with none, syncs the directory once
-  before it is admitted.
+  before it is admitted; `AdmitPolicies()` does that on a cold open as well, since a `null` for a
+  resident log is not kept for discovery. A sync covers the state it saw, so a publish that put a
+  record in place and then failed clears the flag an earlier confirmation of "no record" had set.
 - The sync uses `syncDirectory(…, allowUnsupported=true)`, as the purge watermark does: a filesystem
   that cannot sync a directory, and Windows, acknowledge a record change that a power loss can still
   undo, after which an open that leaves the log out runs with the older record or the database
-  retention. The README states this and tells a caller who needs the guarantee to give the entry on
-  every open. Refusing the open there instead would make the option unusable on those filesystems,
-  and would still leave Windows uncovered.
+  retention. The README states this and tells a caller who needs the guarantee to give the entry,
+  with every setting it must keep, on every open. Refusing the open there instead would make the
+  option unusable on those filesystems, and would still leave Windows uncovered.
 - `DiscoverStores()` resolves every directory, applies every record write and removal, and only then
   loads the stores. `load()` runs retention, so a record write that failed after it would leave an
   open that both failed and deleted files. The writes are staged first: every new record, for

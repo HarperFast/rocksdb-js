@@ -110,7 +110,7 @@ void discardStagedTransactionLogPolicyRecord(const std::filesystem::path& staged
 
 /** Throws DBException when the removal cannot be made durable. */
 void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath);
-/** Syncs the directory entry of a record left as it is. Throws DBException when it cannot. */
+/** For a record left as it is; throws DBException when its directory cannot be synced. */
 void confirmTransactionLogPolicyRecord(const std::filesystem::path& storePath);
 
 bool isTransactionLogPolicyFile(const std::string& filename);
