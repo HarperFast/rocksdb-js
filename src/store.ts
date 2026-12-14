@@ -478,7 +478,7 @@ export interface StoreOptions extends Omit<
 	 * Each entry is recorded with its log and applies on every later open, including one that does
 	 * not pass this option. A field left out of an entry keeps its recorded value, or takes the
 	 * database-level option when nothing is recorded yet. `null` removes a log's recorded settings.
-	 * Read-only and secondary opens validate this option and otherwise ignore it.
+	 * Read-only and secondary opens check each entry's own values and otherwise ignore this option.
 	 *
 	 * @example
 	 * ```typescript

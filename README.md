@@ -2551,8 +2551,8 @@ recorded log, throws. Close every handle and reopen to change a policy. An entry
 not exist yet is kept until the log is first used, by any handle, and a different entry for the same
 log from a later open throws.
 
-Read-only and secondary opens validate the option and otherwise ignore it: they use each log's
-record and never write one.
+Read-only and secondary opens check each entry's own values and otherwise ignore the option: they
+use each log's record and never write one.
 
 Other things that follow from the record:
 
@@ -2569,8 +2569,9 @@ Other things that follow from the record:
   stays open gets the entry its open gave again.
 - [`log.getStats()`](#loggetstats-transactionlogstats) reports the settings a log runs with in
   `config`, with `policyRecorded` and `retentionHold`.
-- An open that fails while changing a record (for example, the directory could not be synced) may or
-  may not have applied the change. Reopen with the same entry to settle it.
+- An open that fails while changing records (for example, a directory could not be synced) may have
+  applied the change to some, all or none of the logs it named. Reopen with the same entries to
+  settle it.
 - **Upgrade every writer before recording a policy.** A release without this option ignores
   `txn.policy`: when it opens the database it applies its own database-level retention to every log,
   and since it reads that option as a 32-bit number it cannot keep more than 49.7 days. There is
