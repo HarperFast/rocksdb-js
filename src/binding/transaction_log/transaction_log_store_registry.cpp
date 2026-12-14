@@ -298,9 +298,26 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 	}
 
 	// Records first: a write that fails refuses the open, and a refused open leaves no entry behind.
-	for (const auto& [store, named] : toRecord) {
-		writeTransactionLogPolicyRecord(store->path, store->policy());
-		store->policyRecorded.store(true, std::memory_order_relaxed);
+	// All staged before one is published, like discovery's.
+	std::vector<std::filesystem::path> staged;
+	staged.reserve(toRecord.size());
+	try {
+		for (const auto& [store, named] : toRecord) {
+			staged.push_back(stageTransactionLogPolicyRecord(store->path, store->policy()));
+		}
+		for (size_t i = 0; i < toRecord.size(); i++) {
+			auto publishing = std::move(staged[i]);
+			staged[i].clear();
+			publishStagedTransactionLogPolicyRecord(toRecord[i].first->path, publishing);
+			toRecord[i].first->policyRecorded.store(true, std::memory_order_relaxed);
+		}
+	} catch (...) {
+		for (const auto& leftover : staged) {
+			if (!leftover.empty()) {
+				discardStagedTransactionLogPolicyRecord(leftover);
+			}
+		}
+		throw;
 	}
 	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
 	// the entry again. An entry joins what earlier opens gave the log: each need only equal the
