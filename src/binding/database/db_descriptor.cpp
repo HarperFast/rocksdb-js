@@ -2151,7 +2151,9 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	// writer's policies, and before discovery, which loads each store and runs its retention.
 	TransactionLogPolicyUndo keptPolicies;
 	if (!options.readOnly) {
-		keptPolicies = TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
+		keptPolicies = TransactionLogStoreRegistry::AdmitPolicies(
+			descriptor->identityPath, options.transactionLogPolicies, TransactionLogPolicyAdmission::KeepForDiscovery
+		);
 	}
 	try {
 		TransactionLogStoreRegistry::DiscoverStores(

@@ -2296,14 +2296,10 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		return;
 	}
 	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true);
-	if (synced && !this->ancestorsSynced) {
-		// Once per store: the store directory's own name, and those of the directories created
-		// above it for this store.
+	if (synced && !this->parentDirectorySynced) {
+		// A directory created by a release that did not sync its name.
 		synced = rocksdb_js::syncDirectory(this->path.parent_path(), /*allowUnsupported=*/true);
-		for (const auto& ancestor : this->createdAncestors) {
-			synced = synced && rocksdb_js::syncDirectory(ancestor, /*allowUnsupported=*/true);
-		}
-		this->ancestorsSynced = synced;
+		this->parentDirectorySynced = synced;
 	}
 	if (synced) {
 		this->directorySyncedThrough = named;

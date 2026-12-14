@@ -515,21 +515,29 @@ two processes cannot interleave record writes:
 - `AdmitPolicies()` runs between `Register()` and `DiscoverStores()` on a cold open, and from
   `DBRegistry::OpenDB` when a later handle joins an open descriptor. Under `storesMutex` it checks
   every entry before it changes anything. For a resident store an entry must equal the values in
-  force (and is then recorded if nothing was); a store's settings never change while it is open,
-  because `writeBatch()` and `doPurge()` read them without a lock. For a log not resident, the entry
-  is validated against the on-disk record and kept in the entry's `requestedPolicies`.
+  force; a store's settings never change while it is open, because `writeBatch()` and `doPurge()`
+  read them without a lock. For a log not resident, the entry is validated against the on-disk
+  record and kept in the entry's `requestedPolicies`.
+- A resident store whose entry equals values nothing recorded yet gets a record, so the entry
+  protects the log from a later open that leaves it out. On a cold open
+  (`TransactionLogPolicyAdmission::KeepForDiscovery`) the `DiscoverStores()` call that follows
+  writes it with its own records; a handle joining an open descriptor (`Record`) has no discovery,
+  so admission stages and publishes its records itself. The store's `policyRecorded` follows the
+  file: a publish that renamed the record and then failed to sync the directory still sets it.
 - `DiscoverStores()` resolves every directory, applies every record write and removal, and only then
   loads the stores. `load()` runs retention, so a record write that failed after it would leave an
-  open that both failed and deleted files. The writes are staged first: every new record is written
-  and synced to its temporary file before any record is replaced, so a write that runs out of space
-  or permission leaves every log's record as it was. Publishing is a rename per log and is not
-  atomic across logs; a failure or a crash between two renames leaves the earlier ones applied, each
-  a change that open asked for, and the README tells the caller to repeat the open. Making the set
-  atomic would take a journal that every later open has to recover.
+  open that both failed and deleted files. The writes are staged first: every new record, for
+  discovered and resident logs alike, is written and synced to its temporary file before any record
+  is replaced, so a write that runs out of space or permission leaves every log's record as it was.
+  Publishing is a rename per log and is not atomic across logs; a failure or a crash between two
+  renames leaves the earlier ones applied, each a change that open asked for, and the README tells
+  the caller to repeat the open. Making the set atomic would take a journal that every later open
+  has to recover.
 - Two listed names that are one directory (a link) are each resolved on their own, so an entry for
   one would replace the record the other was resolved from and then purges by. A writable open with
   entries identifies each listed directory by device and inode (its canonical path on Windows) and
   refuses when a name with an entry shares its directory, or when a directory cannot be identified.
+  A handle joining an open descriptor makes the same check before it records a resident log.
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 
@@ -629,9 +637,12 @@ counts as a failed sync, as does a directory that cannot be synced unless a dest
 meanwhile. Either freezes the position like a failed segment sync.
 
 The directories above a store are synced where they are created: `ResolveStore()` syncs the parent
-of a store directory it creates and every directory that had to be created above it, at once, since
-that store may never append and no other store knows of them. What it cannot sync is left on the
-store (`createdAncestors`) for its first walk, which syncs the parent in any case.
+of a store directory it creates and of every directory that had to be created above it, before the
+store exists. A sync that fails removes what was created and fails the log's creation. Leaving the
+obligation on the new store instead would lose it with the process, and until then another log under
+the same root, which found the root already there, would publish positions the root's own name does
+not back. A loaded store's first directory sync also syncs its parent once
+(`parentDirectorySynced`), for a directory created by a release that did not.
 
 A writable load of a store that has segments starts with the flag set, and marks every segment at or
 after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the

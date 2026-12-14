@@ -57,6 +57,14 @@ struct TransactionLogStoreConfig final {
 
 using TransactionLogPolicyRequests = std::map<std::string, TransactionLogPolicyRequest>;
 
+enum class TransactionLogPolicyAdmission {
+	CheckOnly,
+	/** Keep the entries; the DiscoverStores() call that follows writes the records. */
+	KeepForDiscovery,
+	/** Keep the entries and write the records: no discovery follows. */
+	Record,
+};
+
 /** What each kept entry an admission touched held before it, absent when it held none. */
 using TransactionLogPolicyUndo = std::vector<std::pair<std::string, std::optional<TransactionLogPolicyRequest>>>;
 
@@ -195,14 +203,20 @@ public:
 
 	/**
 	 * Admits a writable open's `transactionLogOptions`. An entry for a log already loaded in this
-	 * process must equal the values in force (and then records them if nothing is recorded yet); an
-	 * entry for any other log must agree with one already kept for it on every setting both name.
-	 * Every entry is checked before anything is written or kept, so a conflicting entry throws
-	 * DBException having changed nothing; `checkOnly` stops there. Kept entries are the union of
-	 * what the opens of this registry entry gave each log, for DiscoverStores() or the log's
-	 * creation. Returns what RetractPolicies() needs to take this call's part back out.
+	 * process must equal the values in force; an entry for any other log must agree with one
+	 * already kept for it on every setting both name. Every entry is checked before anything is
+	 * written or kept, so a conflicting entry throws DBException having changed nothing, and
+	 * `CheckOnly` stops there. Kept entries are the union of what the opens of this registry entry
+	 * gave each log, for DiscoverStores() or the log's creation. A loaded log with no record gets
+	 * one: written here under `Record`, and by the DiscoverStores() call that must follow under
+	 * `KeepForDiscovery`, staged with that call's other records. Returns what RetractPolicies()
+	 * needs to take this call's part back out.
 	 */
-	static TransactionLogPolicyUndo AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
+	static TransactionLogPolicyUndo AdmitPolicies(
+		const std::string& dbPath,
+		const TransactionLogPolicyRequests& requests,
+		TransactionLogPolicyAdmission admission
+	);
 
 	/** Restores the kept entries of an open whose later step failed. */
 	static void RetractPolicies(const std::string& dbPath, const TransactionLogPolicyUndo& undo) noexcept;

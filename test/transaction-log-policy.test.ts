@@ -307,6 +307,29 @@ describe('transactionLogOptions', () => {
 			}
 		));
 
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'creates no log directory whose name it cannot sync into the directory above',
+		async () => {
+			const dbPath = tempPath();
+			const parent = tempPath();
+			mkdirSync(parent);
+			const transactionLogsPath = join(parent, 'logs');
+			await withOpen(dbPath, { transactionLogsPath }, async (db) => {
+				// Entries can be created in the directory, and it cannot be opened to sync them.
+				chmodSync(parent, 0o300);
+				try {
+					expect(() => db.useLog('tier').getStats()).toThrow(/could not be created durably/);
+				} finally {
+					chmodSync(parent, 0o755);
+				}
+				expect(existsSync(transactionLogsPath)).toBe(false);
+
+				await logOnly(db, 'tier');
+				expect(readdirSync(join(transactionLogsPath, 'tier'))).toContain('1.txnlog');
+			});
+		}
+	);
+
 	describe('retention values', () => {
 		it('honors a retention above 49.7 days at both scopes', async () => {
 			const dbPath = tempPath();
@@ -447,6 +470,19 @@ describe('transactionLogOptions', () => {
 				expect(existsSync(storePath(dbPath, 'events'))).toBe(false);
 			}
 		});
+
+		it('rejects a native entry list with a hole, which would read through its prototype', () =>
+			dbRunner({ skipOpen: true }, ({ db, dbPath }) => {
+				const sparse: unknown[] = Array.from({ length: 1 });
+				delete sparse[0];
+				Object.setPrototypeOf(
+					sparse,
+					Object.assign(Object.create(Array.prototype), { 0: { name: 'tier', clear: true } })
+				);
+				expect(() => (db as any).store.db.open(dbPath, { transactionLogPolicies: sparse })).toThrow(
+					/transactionLogOptions could not be read/
+				);
+			}));
 	});
 
 	describe('across restarts', () => {
@@ -610,6 +646,49 @@ describe('transactionLogOptions', () => {
 						expect(config(db, 'a').retentionMs).toBe(365 * DAY);
 						expect(config(db, 'b').retentionMs).toBe(365 * DAY);
 					});
+				}
+			}
+		);
+
+		it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+			'records nothing for an open log when a discovered log cannot be staged',
+			async () => {
+				const dbPath = tempPath();
+				const writer = open(dbPath);
+				let reader: RocksDatabase | undefined;
+				try {
+					await logOnly(writer, 'resident');
+					// The reader keeps the writer's stores loaded after the writer closes.
+					reader = open(dbPath, { readOnly: true });
+				} finally {
+					writer.close();
+				}
+				mkdirSync(storePath(dbPath, 'blocked'), { mode: 0o555 });
+				try {
+					expect(() =>
+						open(dbPath, {
+							transactionLogOptions: {
+								resident: { retention: '3d' },
+								blocked: { retention: '90d' },
+							},
+						})
+					).toThrow(/could not be written/);
+					expect(existsSync(join(storePath(dbPath, 'resident'), 'txn.policy'))).toBe(false);
+
+					chmodSync(storePath(dbPath, 'blocked'), 0o755);
+					await withOpen(
+						dbPath,
+						{ transactionLogOptions: { resident: { retention: '3d' } } },
+						(db) => {
+							expect(config(db, 'resident')).toMatchObject({
+								retentionMs: DEFAULT_RETENTION,
+								policyRecorded: true,
+							});
+						}
+					);
+				} finally {
+					chmodSync(storePath(dbPath, 'blocked'), 0o755);
+					reader.close();
 				}
 			}
 		);
@@ -784,6 +863,29 @@ describe('transactionLogOptions', () => {
 					expect(existsSync(join(storePath(dbPath, 'plain'), 'txn.policy'))).toBe(true);
 				}
 			));
+
+		it.skipIf(process.platform === 'win32')(
+			'records nothing for an open log whose directory is listed under a second name',
+			() =>
+				dbRunner(
+					{
+						skipOpen: true,
+						dbOptions: [{}, { transactionLogOptions: { tier: { retention: '3d' } } }],
+					},
+					async ({ db, dbPath }, { db: second }) => {
+						db.open();
+						await logOnly(db, 'tier');
+						symlinkSync(storePath(dbPath, 'tier'), storePath(dbPath, 'alias'), 'dir');
+						try {
+							expect(() => second.open()).toThrow(/shares its directory/);
+							expect(config(db, 'tier').policyRecorded).toBe(false);
+							expect(existsSync(join(storePath(dbPath, 'tier'), 'txn.policy'))).toBe(false);
+						} finally {
+							rmSync(storePath(dbPath, 'alias'));
+						}
+					}
+				)
+		);
 
 		it('refuses to change or clear the policy of a log that is already open', () =>
 			dbRunner(

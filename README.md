@@ -2605,12 +2605,15 @@ sync whatever was appended since the last sync before they record the position. 
 therefore durable against power loss once the next `flush()` or `flushSync()` returns, or the
 database closes. A process crash alone loses nothing that was written. A `flush()` with nothing new
 to report does no file I/O for the logs; one that follows new log entries pays one `fsync` per log
-file written since the last one.
+file written since the last one. The first `flush()` after a writable open is the exception: it also
+syncs the log files the open found past the flushed position, and their directories.
 
 If syncing a log file fails, a `log.warn` event reports it, `flush()` still resolves (the database
 flush itself succeeded), and that log's flushed position stops advancing until the database is
 closed and reopened. Later flushes keep syncing what is appended, but entries written before the
-failed sync are not known to be durable.
+failed sync are not known to be durable. A new log's directory is synced into the directory above it
+when the log is first used; if that fails, the directory is removed again and the call that used the
+log throws.
 
 **Replay before committing.** After an unclean shutdown, a log can hold entries past its flushed
 position whose database writes were lost (writes made with `disableWAL`, for example). Replay them

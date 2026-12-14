@@ -1021,7 +1021,9 @@ void DBRegistry::OpenDB(
 			// log already loaded or an entry already kept leaves none behind. Admission itself runs
 			// after the last check that can refuse this open, and can still fail on a record write.
 			if (!options.readOnly) {
-				TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies, /*checkOnly=*/true);
+				TransactionLogStoreRegistry::AdmitPolicies(
+					identityPath, options.transactionLogPolicies, TransactionLogPolicyAdmission::CheckOnly
+				);
 			}
 
 			DEBUG_LOG("%p DBRegistry::OpenDB Database already open \"%s\"\n", instance, path.c_str());
@@ -1218,7 +1220,9 @@ void DBRegistry::OpenDB(
 	throwIfVerificationTableConflict(columnDescriptor, options);
 	// A descriptor opened above admitted its own entries before it loaded its log stores.
 	if (descriptorWasOpen && !options.readOnly) {
-		TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies);
+		TransactionLogStoreRegistry::AdmitPolicies(
+			identityPath, options.transactionLogPolicies, TransactionLogPolicyAdmission::Record
+		);
 	}
 	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
 	if (options.verificationTable && !columnDescriptor->verificationTable &&

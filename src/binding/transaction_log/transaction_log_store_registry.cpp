@@ -172,6 +172,48 @@ std::string directoryIdentity(const std::filesystem::path& directory) {
 		" could not be identified to apply transactionLogOptions: " + reason);
 }
 
+/**
+ * Throws when the listing holds another log name for `logDirectory` (a link): each name resolves
+ * on its own, so a record written through one replaces what the other purges by.
+ */
+void refuseSharedDirectory(
+	const std::string& transactionLogsPath,
+	const std::string& name,
+	const std::filesystem::path& logDirectory,
+	std::optional<std::set<std::string>>& names
+) {
+	directoryListsName(transactionLogsPath, name, names);
+	const std::string identity = directoryIdentity(logDirectory);
+	for (const auto& listed : *names) {
+		if (listed == name || !TransactionLogStore::isDiscoverableName(listed)) {
+			continue;
+		}
+		auto other = std::filesystem::path(transactionLogsPath) / listed;
+		std::error_code typeError;
+		if (std::filesystem::is_directory(other, typeError) && directoryIdentity(other) == identity) {
+			throw rocksdb_js::DBException("Transaction log \"" + name + "\" shares its directory with \"" + listed +
+				"\", so its transactionLogOptions entry cannot be applied; a policy can be given only to a log with a directory of its own");
+		}
+	}
+}
+
+/**
+ * Publishes a resident store's staged record. The store's flag follows the file, which a publish
+ * that fails syncing the directory has already replaced.
+ */
+void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesystem::path& staged) {
+	try {
+		publishStagedTransactionLogPolicyRecord(store.path, staged);
+	} catch (...) {
+		TransactionLogPolicy onDisk;
+		if (readTransactionLogPolicyRecord(store.path, onDisk) == TransactionLogPolicyRecordState::Valid) {
+			store.policyRecorded.store(true, std::memory_order_relaxed);
+		}
+		throw;
+	}
+	store.policyRecorded.store(true, std::memory_order_relaxed);
+}
+
 /** Newest change first: an entry inserted and then found missing its map node is simply absent. */
 void restoreKeptPolicies(TransactionLogStoreRegistryEntry& entry, const TransactionLogPolicyUndo& undo) noexcept {
 	for (auto change = undo.rbegin(); change != undo.rend(); ++change) {
@@ -192,7 +234,7 @@ const char* const REOPEN_TO_CHANGE_POLICY =
 
 } // namespace
 
-TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly) {
+TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, TransactionLogPolicyAdmission admission) {
 	TransactionLogPolicyUndo added;
 	if (!instance || requests.empty()) {
 		return added;
@@ -216,7 +258,7 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 	// Under the lock a log's creation takes, so a store is built from an entry or refuses it, never
 	// from the defaults an entry admitted meanwhile was meant to replace.
 	std::lock_guard<std::mutex> storeLock(entry->storesMutex);
-	std::vector<std::pair<std::shared_ptr<TransactionLogStore>, const TransactionLogPolicyRequests::value_type*>> toRecord;
+	std::vector<std::shared_ptr<TransactionLogStore>> toRecord;
 	std::vector<const TransactionLogPolicyRequests::value_type*> toKeep;
 	std::optional<std::set<std::string>> directoryNames;
 	for (const auto& named : requests) {
@@ -254,7 +296,8 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				// Equal to what the log runs with, which nothing recorded yet: record it, so the entry
 				// protects the log from a later open that leaves it out.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
-				toRecord.emplace_back(store, &named);
+				refuseSharedDirectory(config.transactionLogsPath, name, store->path, directoryNames);
+				toRecord.push_back(store);
 			}
 			toKeep.push_back(&named);
 			continue;
@@ -293,31 +336,31 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		resolveTransactionLogPolicy(name, state, recorded, &merged, config.databasePolicy());
 		toKeep.push_back(&named);
 	}
-	if (checkOnly) {
+	if (admission == TransactionLogPolicyAdmission::CheckOnly) {
 		return added;
 	}
 
 	// Records first: a write that fails refuses the open, and a refused open leaves no entry behind.
-	// All staged before one is published, like discovery's.
-	std::vector<std::filesystem::path> staged;
-	staged.reserve(toRecord.size());
-	try {
-		for (const auto& [store, named] : toRecord) {
-			staged.push_back(stageTransactionLogPolicyRecord(store->path, store->policy()));
-		}
-		for (size_t i = 0; i < toRecord.size(); i++) {
-			auto publishing = std::move(staged[i]);
-			staged[i].clear();
-			publishStagedTransactionLogPolicyRecord(toRecord[i].first->path, publishing);
-			toRecord[i].first->policyRecorded.store(true, std::memory_order_relaxed);
-		}
-	} catch (...) {
-		for (const auto& leftover : staged) {
-			if (!leftover.empty()) {
-				discardStagedTransactionLogPolicyRecord(leftover);
+	if (admission == TransactionLogPolicyAdmission::Record) {
+		std::vector<std::filesystem::path> staged;
+		staged.reserve(toRecord.size());
+		try {
+			for (const auto& store : toRecord) {
+				staged.push_back(stageTransactionLogPolicyRecord(store->path, store->policy()));
 			}
+			for (size_t i = 0; i < toRecord.size(); i++) {
+				auto publishing = std::move(staged[i]);
+				staged[i].clear();
+				publishResidentPolicyRecord(*toRecord[i], publishing);
+			}
+		} catch (...) {
+			for (const auto& leftover : staged) {
+				if (!leftover.empty()) {
+					discardStagedTransactionLogPolicyRecord(leftover);
+				}
+			}
+			throw;
 		}
-		throw;
 	}
 	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
 	// the entry again. An entry joins what earlier opens gave the log: each need only equal the
@@ -499,12 +542,37 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 	// and a write that failed after it would leave an open that both failed and deleted history.
 	// Staged first for the same reason: every write that can run out of space or permission happens
 	// before one record is replaced, so such a failure leaves every log's record as it was.
+	// A resident log runs with the values its kept entry names, checked at admission, and may have
+	// no record of them yet.
+	std::vector<std::shared_ptr<TransactionLogStore>> residents;
+	if (!callerReadOnly) {
+		for (const auto& [name, request] : entry->requestedPolicies) {
+			auto resident = entry->stores.find(name);
+			if (request.clear || resident == entry->stores.end()) {
+				continue;
+			}
+			const auto& store = resident->second;
+			if (!store->readOnly && !store->policyUnreadable && !store->isClosing.load(std::memory_order_relaxed) &&
+				!store->policyRecorded.load(std::memory_order_relaxed)) {
+				residents.push_back(store);
+			}
+		}
+	}
 	std::vector<std::filesystem::path> staged(discovered.size());
+	std::vector<std::filesystem::path> stagedResidents(residents.size());
 	try {
 		for (size_t i = 0; i < discovered.size(); i++) {
 			if (discovered[i].policy.action == TransactionLogPolicyResolution::Action::Write) {
 				staged[i] = stageTransactionLogPolicyRecord(discovered[i].path, discovered[i].policy.policy);
 			}
+		}
+		for (size_t i = 0; i < residents.size(); i++) {
+			stagedResidents[i] = stageTransactionLogPolicyRecord(residents[i]->path, residents[i]->policy());
+		}
+		for (size_t i = 0; i < residents.size(); i++) {
+			auto publishing = std::move(stagedResidents[i]);
+			stagedResidents[i].clear();
+			publishResidentPolicyRecord(*residents[i], publishing);
 		}
 		for (size_t i = 0; i < discovered.size(); i++) {
 			if (!staged[i].empty()) {
@@ -516,9 +584,11 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 			}
 		}
 	} catch (...) {
-		for (const auto& leftover : staged) {
-			if (!leftover.empty()) {
-				discardStagedTransactionLogPolicyRecord(leftover);
+		for (const auto* leftovers : { &staged, &stagedResidents }) {
+			for (const auto& leftover : *leftovers) {
+				if (!leftover.empty()) {
+					discardStagedTransactionLogPolicyRecord(leftover);
+				}
 			}
 		}
 		throw;
@@ -904,19 +974,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 			throw rocksdb_js::DBException("Transaction log \"" + name + "\" opens an existing transaction log directory under a "
 																		"different spelling, so its transactionLogOptions entry cannot be applied; use the log's own name");
 		}
-		// Or as a link to another log's directory, which the listing holds under both names.
-		const std::string identity = directoryIdentity(logDirectory);
-		for (const auto& listed : *directoryNames) {
-			if (listed == name || !TransactionLogStore::isDiscoverableName(listed)) {
-				continue;
-			}
-			auto other = std::filesystem::path(config.transactionLogsPath) / listed;
-			std::error_code typeError;
-			if (std::filesystem::is_directory(other, typeError) && directoryIdentity(other) == identity) {
-				throw rocksdb_js::DBException("Transaction log \"" + name + "\" shares its directory with \"" + listed +
-					"\", so its transactionLogOptions entry cannot be applied; a policy can be given only to a log with a directory of its own");
-			}
-		}
+		refuseSharedDirectory(config.transactionLogsPath, name, logDirectory, directoryNames);
 	}
 	TransactionLogPolicyResolution policy = resolveTransactionLogPolicy(
 		name,
@@ -926,39 +984,39 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 		config.databasePolicy()
 	);
 
-	std::vector<std::filesystem::path> createdAncestors;
+	// Deepest first: the log directory, then each directory missing above it, which is created
+	// with it.
+	std::vector<std::filesystem::path> created;
 	if (createdDirectory) {
-		// Every directory that is missing above this one is created with it, and each of them is a
-		// new entry in the directory above it.
+		created.push_back(logDirectory);
 		std::error_code ancestorError;
-		for (auto ancestor = logDirectory.parent_path(); !std::filesystem::exists(ancestor, ancestorError);) {
-			auto above = ancestor.parent_path();
-			if (above.empty() || above == ancestor) {
-				break;
-			}
-			createdAncestors.push_back(above);
-			ancestor = std::move(above);
+		for (auto ancestor = logDirectory.parent_path();
+			!ancestor.empty() && ancestor != ancestor.parent_path() && !std::filesystem::exists(ancestor, ancestorError);
+			ancestor = ancestor.parent_path()) {
+			created.push_back(ancestor);
 		}
 	}
-	rocksdb_js::tryCreateDirectory(logDirectory);
-	if (createdDirectory) {
-		// Synced now, since this store may never append and no other store knows of them. What
-		// cannot be synced here is left for this store's first sync walk.
-		bool synced = rocksdb_js::syncDirectory(logDirectory.parent_path(), /*allowUnsupported=*/true);
-		for (const auto& ancestor : createdAncestors) {
-			synced = synced && rocksdb_js::syncDirectory(ancestor, /*allowUnsupported=*/true);
+	auto removeCreated = [&created]() noexcept {
+		for (const auto& directory : created) {
+			std::error_code ignored;
+			std::filesystem::remove(directory, ignored);
 		}
-		if (synced) {
-			createdAncestors.clear();
+	};
+	rocksdb_js::tryCreateDirectory(logDirectory);
+	// Each new directory is an entry in the one above it. One that cannot be synced fails the
+	// creation: an obligation left on the new store would be lost with the process, and another
+	// log under the same root would publish positions without it.
+	for (const auto& directory : created) {
+		if (!rocksdb_js::syncDirectory(directory.parent_path(), /*allowUnsupported=*/true)) {
+			removeCreated();
+			throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() + " could not be created durably: " +
+				directory.parent_path().string() + " could not be synced");
 		}
 	}
 	try {
 		applyPolicyAction(logDirectory, policy);
 	} catch (...) {
-		if (createdDirectory) {
-			std::error_code ignored;
-			std::filesystem::remove(logDirectory, ignored);
-		}
+		removeCreated();
 		throw;
 	}
 
@@ -971,7 +1029,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 	);
 	txnLogStore->applyPolicyResolution(policy);
 	txnLogStore->displayPath = std::filesystem::path(config.transactionLogsDisplayPath) / name;
-	txnLogStore->createdAncestors = std::move(createdAncestors);
+	txnLogStore->parentDirectorySynced = createdDirectory;
 	if (createdDirectory) {
 		txnLogStore->initializeNewPurgeRecord();
 	}

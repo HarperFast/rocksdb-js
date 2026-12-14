@@ -2642,9 +2642,14 @@ static bool readTransactionLogPolicies(
 		return true;
 	};
 	for (uint32_t i = 0; i < length; i++) {
+		napi_value index;
 		napi_value entry;
 		napi_valuetype entryType;
-		if (::napi_get_element(env, list, i, &entry) != napi_ok || ::napi_typeof(env, entry, &entryType) != napi_ok ||
+		bool ownElement = false;
+		// A hole would read through the array's prototype.
+		if (::napi_create_string_utf8(env, std::to_string(i).c_str(), NAPI_AUTO_LENGTH, &index) != napi_ok ||
+			::napi_has_own_property(env, list, index, &ownElement) != napi_ok || !ownElement ||
+			::napi_get_element(env, list, i, &entry) != napi_ok || ::napi_typeof(env, entry, &entryType) != napi_ok ||
 			entryType != napi_object) {
 			return fail("transactionLogOptions could not be read");
 		}
