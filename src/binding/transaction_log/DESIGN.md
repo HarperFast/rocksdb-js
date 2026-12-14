@@ -652,8 +652,11 @@ whose creation an earlier process was killed in: nothing on disk says which case
 that fails there is a failure like any other (the creation throws, the walk freezes the position). A
 parent the process may not open (`EACCES`/`EPERM`, reported by `syncDirectory()`'s `denied`) is not:
 a root this process did not create can sit in a directory it has no read access to, and freezing
-retention for every log there would turn a layout that works on `main` into one that never purges.
-The README states that limit, and that Windows has no directory sync.
+retention for every log there would turn a layout that works on `main` into one that never purges. A
+filesystem with no directory `fsync` (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, `ENOSYS`, as some network
+and FUSE mounts answer) is not a failure either, at any of these syncs: every one passes
+`allowUnsupported`, so a log on such a mount creates, reports and purges as it does on `main`. The
+README states both limits, and that Windows has no directory sync.
 
 A writable load of a store that has segments starts with the flag set, and marks every segment at or
 after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the

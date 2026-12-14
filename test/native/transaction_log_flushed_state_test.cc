@@ -1,5 +1,6 @@
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -15,6 +16,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include "core/platform.h"
 #include "transaction_log/transaction_log_entry.h"
 #include "transaction_log/transaction_log_store.h"
 
@@ -681,6 +683,55 @@ TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectoryS
 	log.store->explicitFlushCompleted(10);
 	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 2u);
 }
+
+#ifndef _WIN32
+struct ForcedDirectorySyncErrno {
+	explicit ForcedDirectorySyncErrno(int error) {
+		rocksdb_js::directorySyncErrnoForTests.store(error);
+	}
+	~ForcedDirectorySyncErrno() {
+		rocksdb_js::directorySyncErrnoForTests.store(0);
+	}
+};
+
+TEST(TransactionLogFlushedState, AFilesystemWithNoDirectorySyncStillReportsThePosition) {
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS }) {
+		FlushReportingStore log;
+		log.commit(10);
+		ForcedDirectorySyncErrno forced(unsupported);
+		log.store->explicitFlushCompleted(10);
+		EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store)) << unsupported;
+		EXPECT_GT(log.flushedOffset(), 0u) << unsupported;
+	}
+}
+
+// Log creation and record publication reach the same helper with allowUnsupported set.
+TEST(TransactionLogFlushedState, OnlyAnUnsupportedDirectorySyncIsToleratedWhereAllowed) {
+	auto directory = uniqueFlushedStatePath();
+	std::filesystem::create_directories(directory);
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP, ENOSYS }) {
+		ForcedDirectorySyncErrno forced(unsupported);
+		EXPECT_TRUE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true)) << unsupported;
+		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/false)) << unsupported;
+	}
+	for (int failure : { EIO, ENOSPC }) {
+		ForcedDirectorySyncErrno forced(failure);
+		bool denied = true;
+		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true, &denied)) << failure;
+		EXPECT_FALSE(denied) << failure;
+	}
+	std::filesystem::remove_all(directory);
+}
+
+TEST(TransactionLogFlushedState, ADirectorySyncThatFailsFreezesThePosition) {
+	FlushReportingStore log;
+	log.commit(10);
+	ForcedDirectorySyncErrno forced(EIO);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_TRUE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.flushedOffset(), 0u);
+}
+#endif
 
 TEST(TransactionLogFlushedState, TheFirstWalkAfterALoadSyncsInheritedSegmentsPastTheFlushedPosition) {
 	FlushReportingStore log;

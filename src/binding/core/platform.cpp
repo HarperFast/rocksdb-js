@@ -346,6 +346,10 @@ bool syncFile(const std::filesystem::path& path) {
 #endif
 }
 
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+std::atomic<int> directorySyncErrnoForTests{ 0 };
+#endif
+
 bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied) {
 	if (denied) {
 		*denied = false;
@@ -361,7 +365,15 @@ bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, boo
 	int rc = syncDescriptor(fd, /*dataOnly=*/false);
 	int syncErrno = errno;
 	::close(fd);
-	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP))) {
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	if (int forced = directorySyncErrnoForTests.load(std::memory_order_relaxed)) {
+		rc = -1;
+		syncErrno = forced;
+	}
+#endif
+	// What a filesystem with no directory fsync answers: 9p and older CIFS give EINVAL, and a
+	// FUSE server with no fsyncdir handler can surface ENOSYS.
+	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP || syncErrno == ENOSYS))) {
 		return false;
 	}
 #endif

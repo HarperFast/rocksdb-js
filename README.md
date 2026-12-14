@@ -2611,9 +2611,12 @@ syncs the log files the open found past the flushed position, and their director
 
 What a flush makes durable is the entries and the directory entries that lead to them: each log
 file's name, the log's directory, and the log root (`transaction_logs`, or `transactionLogsPath`) in
-the directory that holds it. Two limits: if the process may not open the directory that holds a log
-root it did not create, that last entry is not synced and is not counted as a failure; and Windows
-has no directory sync, where NTFS journals those entries itself.
+the directory that holds it. Three limits, none of which is counted as a failure: a filesystem that
+does not support syncing a directory (it answers `EINVAL`, `ENOTSUP` or `ENOSYS`, as some network
+and FUSE mounts do) leaves those entries to its own ordering; if the process may not open the
+directory that holds a log root it did not create, that last entry is not synced; and Windows has no
+directory sync, where NTFS journals those entries itself. A directory sync that fails with a real
+I/O error is treated like a failed file sync, below.
 
 If syncing a log file fails, a `log.warn` event reports it, `flush()` still resolves (the database
 flush itself succeeded), and that log's flushed position stops advancing until the database is
