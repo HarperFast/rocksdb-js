@@ -980,6 +980,12 @@ struct TransactionLogStore final {
 		const TransactionLogPolicyResolution* policy = nullptr
 	);
 
+	/**
+	 * Directories above the store directory's parent whose listing gained an entry when this store's
+	 * directory was created. Set before the store is published; the first sync walk syncs them.
+	 */
+	std::vector<std::filesystem::path> createdAncestors;
+
 	/** Only before the store is published: afterwards its settings are read without a lock. */
 	void applyPolicyResolution(const TransactionLogPolicyResolution& resolution);
 
@@ -1013,6 +1019,7 @@ private:
 	 * Syncing a segment makes its bytes durable and not its directory entry.
 	 */
 	uint32_t directorySyncedThrough = 0;
+	bool ancestorsSynced = false;
 #ifdef ROCKSDB_JS_NATIVE_TESTS
 	uint32_t directorySyncsForTests = 0;
 #endif

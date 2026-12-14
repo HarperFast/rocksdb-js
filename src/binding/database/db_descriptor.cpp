@@ -2149,7 +2149,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	TransactionLogStoreRegistry::Register(descriptor->identityPath, logConfig);
 	// After RocksDB holds the database lock, so an open that loses it has not touched a live
 	// writer's policies, and before discovery, which loads each store and runs its retention.
-	std::vector<std::string> keptPolicies;
+	TransactionLogPolicyUndo keptPolicies;
 	if (!options.readOnly) {
 		keptPolicies = TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
 	}

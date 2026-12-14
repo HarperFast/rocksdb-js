@@ -528,27 +528,29 @@ two processes cannot interleave record writes:
   atomic would take a journal that every later open has to recover.
 - Two listed names that are one directory (a link) are each resolved on their own, so an entry for
   one would replace the record the other was resolved from and then purges by. A writable open with
-  entries compares the canonical paths it lists and refuses when a name with an entry shares its
-  directory.
+  entries identifies each listed directory by device and inode (its canonical path on Windows) and
+  refuses when a name with an entry shares its directory, or when a directory cannot be identified.
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 
-`requestedPolicies` also keeps an equal entry admitted for a resident log, recorded or not, so a
-destroy and recreate under the same open gives the new log the entry again. Entries are published
-only after every record write of that admission succeeded, so an open refused by a failed write
-leaves none, and a cold open whose discovery or timestamp-floor seed then throws retracts the ones
-it added (`RetractPolicies()`), since another handle can keep the registry entry alive. An entry
-already kept for a log is not replaced by a later equal one, which may name fewer fields. An entry
-that opens an existing directory under another spelling (a case-insensitive volume) is refused:
-discovery and the store map go by the directory's own name, so it would be accepted and then missed
-before that log's retention ran. `ResolveStore()` repeats the check at first use for a name with a
-kept entry, because two entries that differ only by case can both be admitted while neither
-directory exists, and the second one's first use would otherwise replace the first log's record. On
-a descriptor that is already open, `OpenDB` runs the admission once with `checkOnly` before it can
-create a column family and again after its last check, so an entry that conflicts with a resident
-log or a kept entry leaves no column family behind. That second run can still refuse the open after
-the family exists, when a record write fails or another thread's first use created the log with
-different values in between; the family it leaves is empty and the same open creates it on a retry.
+`requestedPolicies` holds, per log, the union of the entries the opens of this registry entry gave
+it. An entry for a resident log, recorded or not, is kept too, so a destroy and recreate under the
+same open gives the new log its entries again. Two entries for one log must agree on every setting
+both name, and each adds the settings the other leaves out; replacing one by the other would drop
+those. Entries are published only after every record write of that admission succeeded, so an open
+refused by a failed write leaves none, and a cold open whose discovery or timestamp-floor seed then
+throws restores what was kept before it (`RetractPolicies()`), since another handle can keep the
+registry entry alive. An entry that opens an existing directory under another spelling (a
+case-insensitive volume) is refused: discovery and the store map go by the directory's own name, so
+it would be accepted and then missed before that log's retention ran. `ResolveStore()` repeats the
+check at first use for a name with a kept entry, because two entries that differ only by case can
+both be admitted while neither directory exists, and the second one's first use would otherwise
+replace the first log's record. On a descriptor that is already open, `OpenDB` runs the admission
+once with `checkOnly` before it can create a column family and again after its last check, so an
+entry that conflicts with a resident log or a kept entry leaves no column family behind. That second
+run can still refuse the open after the family exists, when a record write fails or another thread's
+first use created the log with different values in between; the family it leaves is empty and the
+same open creates it on a retry.
 
 The registry entry's config is the first registrant's, which can be a read-only handle that loaded
 nothing. `DiscoverStores()` therefore also takes the opening handle's own retention-off flag and
@@ -614,15 +616,19 @@ could read the flag, which it then finds clear. A segment the append rotated to 
 `dataSetsMutex`, which the walk takes for its snapshot after it took the flag, so the same holds for
 a segment the snapshot missed. A walk that fails, or that throws before it synced anything, sets the
 flag again. Once a sync has failed the position is frozen, but each report still runs the walk, so
-entries appended afterwards are synced. On the callback path nothing is usually appended between
-begin and completion, so the completion adds no `fsync`.
+entries appended afterwards are synced. On the callback path the completion syncs again only when
+something was appended between begin and completion: never on an idle database, and once per
+memtable flush, on RocksDB's flush thread, under sustained writes.
 
-A walk also syncs the store directory when its snapshot holds a segment newer than the last one it
-synced the directory for (`directorySyncedThrough`, seeded at load with the newest segment an
-earlier process left), and the directory's parent the first time, for a store this process created.
-Syncing a segment makes its bytes durable and not its name, so without this a flush could report a
-position in a segment a power loss removes whole. A directory a destroy removed meanwhile is not a
-failure; any other failure freezes the position like a failed segment sync.
+A walk also syncs the store directory when its snapshot holds a segment, with its file created,
+newer than the last one it synced the directory for (`directorySyncedThrough`, 0 at load, so once
+per store per process as well). The first time it also syncs the directory's parent and every
+directory above that which was created along with the store directory (`createdAncestors`). Syncing
+a segment makes its bytes durable and not its name, so without this a flush could report a position
+in a segment a power loss removes whole. A segment is registered before its first write creates the
+file, so the mark advances only to a segment whose file exists. A directory a destroy removed
+meanwhile is not a failure; any other failure, one whose status cannot be read included, freezes the
+position like a failed segment sync.
 
 An explicit flush is frequent in callers that flush on a timer. With the selected position already
 written and nothing appended, `explicitFlushCompleted()` does no `fsync` and does not read

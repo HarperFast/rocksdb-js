@@ -57,6 +57,9 @@ struct TransactionLogStoreConfig final {
 
 using TransactionLogPolicyRequests = std::map<std::string, TransactionLogPolicyRequest>;
 
+/** What each kept entry an admission touched held before it, absent when it held none. */
+using TransactionLogPolicyUndo = std::vector<std::pair<std::string, std::optional<TransactionLogPolicyRequest>>>;
+
 /**
  * Entry in the transaction log store registry containing the stores map,
  * configuration, and reference count.
@@ -193,15 +196,16 @@ public:
 	/**
 	 * Admits a writable open's `transactionLogOptions`. An entry for a log already loaded in this
 	 * process must equal the values in force (and then records them if nothing is recorded yet); an
-	 * entry for any other log is kept for DiscoverStores() or the log's creation, and must equal an
-	 * entry already kept for it. Every entry is checked before anything is written or kept, so a
-	 * conflicting entry throws DBException having changed nothing; `checkOnly` stops there. Returns
-	 * the names whose kept entry this call added, for RetractPolicies().
+	 * entry for any other log must agree with one already kept for it on every setting both name.
+	 * Every entry is checked before anything is written or kept, so a conflicting entry throws
+	 * DBException having changed nothing; `checkOnly` stops there. Kept entries are the union of
+	 * what the opens of this registry entry gave each log, for DiscoverStores() or the log's
+	 * creation. Returns what RetractPolicies() needs to take this call's part back out.
 	 */
-	static std::vector<std::string> AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
+	static TransactionLogPolicyUndo AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
 
-	/** Drops kept entries an open added before a later step of that open failed. */
-	static void RetractPolicies(const std::string& dbPath, const std::vector<std::string>& names) noexcept;
+	/** Restores the kept entries of an open whose later step failed. */
+	static void RetractPolicies(const std::string& dbPath, const TransactionLogPolicyUndo& undo) noexcept;
 
 	/**
 	 * Unregisters a DBDescriptor for the given database path. Decrements the

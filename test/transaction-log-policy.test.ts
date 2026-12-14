@@ -868,6 +868,34 @@ describe('transactionLogOptions', () => {
 				}
 			));
 
+		it('joins the settings two opens give one log, for a log recreated under them', async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d', maxSize: 4096 } } },
+				(db) => logOnly(db, 'tier')
+			);
+			await withOpen(dbPath, { transactionLogOptions: { tier: { maxSize: 4096 } } }, async (db) => {
+				const second = open(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } });
+				try {
+					db.purgeLogs({ name: 'tier', destroy: true });
+					// Either entry again is still fine for the log while it does not exist.
+					open(dbPath, { transactionLogOptions: { tier: { maxSize: 4096 } } }).close();
+					expect(() =>
+						open(dbPath, { transactionLogOptions: { tier: { retention: '1h' } } })
+					).toThrow(/differs from the entry an earlier open/);
+					await logOnly(db, 'tier');
+					expect(config(db, 'tier')).toMatchObject({
+						retentionMs: 365 * DAY,
+						maxFileSize: 4096,
+						policyRecorded: true,
+					});
+				} finally {
+					second.close();
+				}
+			});
+		});
+
 		it('keeps no entry from an open refused by a record it could not write', () =>
 			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
 				db.open();

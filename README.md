@@ -2569,10 +2569,11 @@ Other things that follow from the record:
   stays open gets the entry its open gave again.
 - [`log.getStats()`](#loggetstats-transactionlogstats) reports the settings a log runs with in
   `config`, with `policyRecorded` and `retentionHold`.
-- An open that changes several records writes all of them before it replaces any, so one that cannot
-  be written (no space, no permission) leaves every record as it was. An open that fails later than
-  that (a record could not be renamed into place, a directory could not be synced) may have applied
-  the change to some, all or none of the logs it named. Reopen with the same entries to settle it.
+- The first writable open in a process, which is the one that can change records, writes all the new
+  records before it replaces any, so one that cannot be written (no space, no permission) leaves
+  every record as it was. An open that fails later than that (a record could not be renamed into
+  place, a directory could not be synced) may have applied the change to some, all or none of the
+  logs it named. Reopen with the same entries to settle it.
 - A log name is its directory name. An entry is refused when it reaches an existing directory under
   another spelling (a case-insensitive volume), or when that directory is also listed under a second
   name (a link).

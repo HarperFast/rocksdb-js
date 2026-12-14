@@ -35,6 +35,27 @@ struct TransactionLogPolicyRequest final {
 	bool namesEveryField() const {
 		return this->retentionMs && this->maxFileSize && this->maxAgeThreshold;
 	}
+
+	/** Whether the two agree on every setting both name, so one log can be given both. */
+	bool agreesWith(const TransactionLogPolicyRequest& other) const {
+		return this->clear == other.clear &&
+			(!this->retentionMs || !other.retentionMs || *this->retentionMs == *other.retentionMs) &&
+			(!this->maxFileSize || !other.maxFileSize || *this->maxFileSize == *other.maxFileSize) &&
+			(!this->maxAgeThreshold || !other.maxAgeThreshold || *this->maxAgeThreshold == *other.maxAgeThreshold);
+	}
+
+	/** Adds the settings `other` names and this one leaves out. */
+	void adopt(const TransactionLogPolicyRequest& other) {
+		if (!this->retentionMs) {
+			this->retentionMs = other.retentionMs;
+		}
+		if (!this->maxFileSize) {
+			this->maxFileSize = other.maxFileSize;
+		}
+		if (!this->maxAgeThreshold) {
+			this->maxAgeThreshold = other.maxAgeThreshold;
+		}
+	}
 };
 
 enum class TransactionLogPolicyRecordState {
