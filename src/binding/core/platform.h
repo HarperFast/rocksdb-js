@@ -138,10 +138,8 @@ bool syncFile(const std::filesystem::path& path);
  */
 bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied = nullptr);
 
-#ifdef ROCKSDB_JS_NATIVE_TESTS
-/** When non-zero, every directory sync reports this errno as its fsync result. */
-extern std::atomic<int> directorySyncErrnoForTests;
-#endif
+/** Test seam: when non-zero, every directory sync reports this errno as its fsync result. */
+extern std::atomic<int> directorySyncErrnoForTesting;
 
 void tryCreateDirectory(
 	const std::filesystem::path& path,

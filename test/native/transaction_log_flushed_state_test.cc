@@ -687,10 +687,10 @@ TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectoryS
 #ifndef _WIN32
 struct ForcedDirectorySyncErrno {
 	explicit ForcedDirectorySyncErrno(int error) {
-		rocksdb_js::directorySyncErrnoForTests.store(error);
+		rocksdb_js::directorySyncErrnoForTesting.store(error);
 	}
 	~ForcedDirectorySyncErrno() {
-		rocksdb_js::directorySyncErrnoForTests.store(0);
+		rocksdb_js::directorySyncErrnoForTesting.store(0);
 	}
 };
 

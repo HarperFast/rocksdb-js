@@ -125,6 +125,8 @@ void applyPolicyAction(const std::filesystem::path& storePath, const Transaction
 		writeTransactionLogPolicyRecord(storePath, resolution.policy);
 	} else if (resolution.action == TransactionLogPolicyResolution::Action::Remove) {
 		removeTransactionLogPolicyRecord(storePath);
+	} else if (resolution.action == TransactionLogPolicyResolution::Action::Confirm) {
+		confirmTransactionLogPolicyRecord(storePath);
 	}
 }
 
@@ -240,9 +242,11 @@ void publishResidentPolicyRecord(TransactionLogStore& store, const std::filesyst
 		publishStagedTransactionLogPolicyRecord(store.path, staged, &published);
 	} catch (...) {
 		store.policyRecorded.store(published, std::memory_order_relaxed);
+		store.policyRecordUnsynced.store(published, std::memory_order_relaxed);
 		throw;
 	}
 	store.policyRecorded.store(true, std::memory_order_relaxed);
+	store.policyRecordUnsynced.store(false, std::memory_order_relaxed);
 }
 
 void restoreKeptPolicies(TransactionLogStoreRegistryEntry& entry, const TransactionLogPolicyUndo& undo) noexcept {
@@ -322,9 +326,10 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				throw rocksdb_js::DBException("Transaction log \"" + name + "\" is already open in this process with " +
 					describePolicy(inForce) + "; transactionLogOptions cannot change it now." + REOPEN_TO_CHANGE_POLICY);
 			}
-			if (!recorded) {
+			if (!recorded || store->policyRecordUnsynced.load(std::memory_order_relaxed)) {
 				// Equal to what the log runs with, which nothing recorded yet: record it, so the entry
-				// protects the log from a later open that leaves it out.
+				// protects the log from a later open that leaves it out. The same for a record whose
+				// directory an earlier open could not sync: publishing it again settles it.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
 				refuseSharedDirectory(config.transactionLogsPath, name, store->path, directoryNames);
 				toRecord.push_back(store);
@@ -571,7 +576,8 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 			}
 			const auto& store = resident->second;
 			if (!store->readOnly && !store->policyUnreadable && !store->isClosing.load(std::memory_order_relaxed) &&
-				!store->policyRecorded.load(std::memory_order_relaxed)) {
+				(!store->policyRecorded.load(std::memory_order_relaxed) ||
+					store->policyRecordUnsynced.load(std::memory_order_relaxed))) {
 				residents.push_back(store);
 			}
 		}

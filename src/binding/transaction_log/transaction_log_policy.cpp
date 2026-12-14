@@ -182,6 +182,12 @@ void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath) {
 	}
 }
 
+void confirmTransactionLogPolicyRecord(const std::filesystem::path& storePath) {
+	if (!syncDirectory(storePath, /*allowUnsupported=*/true)) {
+		throwRecordError(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME, "could not be confirmed: its directory could not be synced");
+	}
+}
+
 bool isTransactionLogPolicyFile(const std::string& filename) {
 	return filename == TRANSACTION_LOG_POLICY_RECORD_NAME || filename.rfind(POLICY_RECORD_TEMP_PREFIX, 0) == 0;
 }
@@ -209,9 +215,9 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 	}
 	if (request->clear) {
 		resolution.policy = databasePolicy;
-		if (state != TransactionLogPolicyRecordState::Absent) {
-			resolution.action = TransactionLogPolicyResolution::Action::Remove;
-		}
+		resolution.action = state == TransactionLogPolicyRecordState::Absent
+			? TransactionLogPolicyResolution::Action::Confirm
+			: TransactionLogPolicyResolution::Action::Remove;
 		return resolution;
 	}
 	if (state == TransactionLogPolicyRecordState::Unreadable && !request->namesEveryField()) {
@@ -242,9 +248,9 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 	resolution.policy = merged;
 	resolution.recorded = true;
 	resolution.hold = retentionOff;
-	if (state != TransactionLogPolicyRecordState::Valid || merged != recorded) {
-		resolution.action = TransactionLogPolicyResolution::Action::Write;
-	}
+	resolution.action = state != TransactionLogPolicyRecordState::Valid || merged != recorded
+		? TransactionLogPolicyResolution::Action::Write
+		: TransactionLogPolicyResolution::Action::Confirm;
 	return resolution;
 }
 

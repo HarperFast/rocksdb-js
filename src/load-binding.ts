@@ -1346,6 +1346,13 @@ export const setPrelogConflictCheckRetriesOnlyForTesting: (retriesOnly: boolean)
 export const forceDropFailureForTesting: (mode: 0 | 1 | 2) => void =
 	binding.forceDropFailureForTesting;
 
+/**
+ * Test-only seam: makes every directory sync report this errno (`0` = inert). Process-global.
+ * Directory sync is a no-op on Windows, so it has no effect there.
+ */
+export const forceDirectorySyncErrorForTesting: (errno: number) => void =
+	binding.forceDirectorySyncErrorForTesting;
+
 /** Replaces enabled transaction read/write test delays with an untimed latch; false releases it. */
 export const setTransactionDelayLatchForTesting: (enabled: boolean) => void =
 	binding.setTransactionDelayLatchForTesting;

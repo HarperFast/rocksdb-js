@@ -7,7 +7,9 @@
 #include <memory>
 #include <string>
 #include <vector>
+#include <cerrno>
 #include "core/exception.h"
+#include "core/platform.h"
 #include "transaction_log/transaction_log_entry.h"
 #include "transaction_log/transaction_log_policy.h"
 #include "transaction_log/transaction_log_store.h"
@@ -162,6 +164,40 @@ TEST(TransactionLogPolicy, RecordIsWrittenReplacedAndRemovedOnDisk) {
 }
 
 #ifndef _WIN32
+TEST(TransactionLogPolicy, AChangeWhoseDirectorySyncFailedIsConfirmedByTheRetry) {
+	auto storePath = uniquePolicyPath();
+	const TransactionLogPolicy year = { YEAR_MS, 4 * MB, 0.9f };
+	TransactionLogPolicy policy;
+	auto confirmError = [&]() -> std::string {
+		try {
+			rocksdb_js::confirmTransactionLogPolicyRecord(storePath);
+		} catch (const rocksdb_js::DBException& e) {
+			return e.what();
+		}
+		return {};
+	};
+
+	rocksdb_js::directorySyncErrnoForTesting.store(EIO);
+	EXPECT_THROW(rocksdb_js::writeTransactionLogPolicyRecord(storePath, year), rocksdb_js::DBException);
+	// The record is in place, so the retry's entry asks for what is already there.
+	ASSERT_EQ(rocksdb_js::readTransactionLogPolicyRecord(storePath, policy), TransactionLogPolicyRecordState::Valid);
+	EXPECT_EQ(policy, year);
+	EXPECT_NE(confirmError().find("could not be confirmed"), std::string::npos);
+
+	// The same for a removal: the retry finds no record.
+	EXPECT_THROW(rocksdb_js::removeTransactionLogPolicyRecord(storePath), rocksdb_js::DBException);
+	EXPECT_EQ(rocksdb_js::readTransactionLogPolicyRecord(storePath, policy), TransactionLogPolicyRecordState::Absent);
+	EXPECT_NE(confirmError().find("could not be confirmed"), std::string::npos);
+
+	// A filesystem with no directory sync is a limit, as it is for the write itself.
+	rocksdb_js::directorySyncErrnoForTesting.store(EINVAL);
+	EXPECT_EQ(confirmError(), "");
+	rocksdb_js::directorySyncErrnoForTesting.store(0);
+	EXPECT_EQ(confirmError(), "");
+
+	std::filesystem::remove_all(storePath.parent_path());
+}
+
 TEST(TransactionLogPolicy, LinksAreNeverWrittenThrough) {
 	auto storePath = uniquePolicyPath();
 	auto victim = storePath.parent_path() / "victim";
@@ -232,12 +268,12 @@ TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutOnlyWhenNothingIsRecorded)
 	EXPECT_EQ(merged.policy, (TransactionLogPolicy{ YEAR_MS, 4 * MB, 0.75f }));
 	EXPECT_EQ(merged.action, TransactionLogPolicyResolution::Action::Write);
 
-	// An entry that changes nothing writes nothing.
+	// An entry that changes nothing writes nothing, and still has the record's directory synced.
 	auto unchanged = rocksdb_js::resolveTransactionLogPolicy(
 		"tier", TransactionLogPolicyRecordState::Valid, merged.policy, &sizeOnly, databasePolicy
 	);
 	EXPECT_EQ(unchanged.policy, merged.policy);
-	EXPECT_EQ(unchanged.action, TransactionLogPolicyResolution::Action::None);
+	EXPECT_EQ(unchanged.action, TransactionLogPolicyResolution::Action::Confirm);
 }
 
 TEST(TransactionLogPolicy, ClearRemovesTheRecord) {
@@ -260,7 +296,7 @@ TEST(TransactionLogPolicy, ClearRemovesTheRecord) {
 	resolution = rocksdb_js::resolveTransactionLogPolicy(
 		"tier", TransactionLogPolicyRecordState::Absent, {}, &clear, databasePolicy
 	);
-	EXPECT_EQ(resolution.action, TransactionLogPolicyResolution::Action::None);
+	EXPECT_EQ(resolution.action, TransactionLogPolicyResolution::Action::Confirm);
 }
 
 TEST(TransactionLogPolicy, AnUnreadableRecordHoldsRetentionUntilAWholeEntryReplacesIt) {

@@ -527,7 +527,15 @@ two processes cannot interleave record writes:
   (`TransactionLogPolicyAdmission::KeepForDiscovery`) the `DiscoverStores()` call that follows
   writes it with its own records; a handle joining an open descriptor (`Record`) has no discovery,
   so admission stages and publishes its records itself. The store's `policyRecorded` follows the
-  file: a publish that renamed the record and then failed to sync the directory still sets it.
+  file: a publish that renamed the record and then failed to sync the directory still sets it, and
+  sets `policyRecordUnsynced` with it, so the next handle that names the log publishes the record
+  again instead of taking the file as proof.
+- An entry that asks for what is already on disk (a matching record, or `null` with no record)
+  resolves to `Action::Confirm`, which syncs the log's directory and fails the open when that fails.
+  The record's rename or removal is visible before its directory sync, so an open that failed at the
+  sync leaves exactly that state, and a retry that took it as settled would report success for a
+  change a crash can still undo. The cost is one directory sync per named log on a cold writable
+  open; a log no entry names is not synced.
 - `DiscoverStores()` resolves every directory, applies every record write and removal, and only then
   loads the stores. `load()` runs retention, so a record write that failed after it would leave an
   open that both failed and deleted files. The writes are staged first: every new record, for

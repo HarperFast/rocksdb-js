@@ -346,9 +346,7 @@ bool syncFile(const std::filesystem::path& path) {
 #endif
 }
 
-#ifdef ROCKSDB_JS_NATIVE_TESTS
-std::atomic<int> directorySyncErrnoForTests{ 0 };
-#endif
+std::atomic<int> directorySyncErrnoForTesting{ 0 };
 
 bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied) {
 	if (denied) {
@@ -365,12 +363,10 @@ bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, boo
 	int rc = syncDescriptor(fd, /*dataOnly=*/false);
 	int syncErrno = errno;
 	::close(fd);
-#ifdef ROCKSDB_JS_NATIVE_TESTS
-	if (int forced = directorySyncErrnoForTests.load(std::memory_order_relaxed)) {
+	if (int forced = directorySyncErrnoForTesting.load(std::memory_order_relaxed)) {
 		rc = -1;
 		syncErrno = forced;
 	}
-#endif
 	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP))) {
 		return false;
 	}

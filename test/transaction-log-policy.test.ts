@@ -1,4 +1,5 @@
 import { backups, RocksDatabase, type RocksDatabaseOptions } from '../src/index.ts';
+import { forceDirectorySyncErrorForTesting } from '../src/load-binding.ts';
 import { normalizeTransactionLogOptions } from '../src/store.ts';
 import { dbRunner, generateDBPath, runFixture } from './lib/util.ts';
 import {
@@ -13,6 +14,7 @@ import {
 	utimesSync,
 	writeFileSync,
 } from 'node:fs';
+import { constants as osConstants } from 'node:os';
 import { join } from 'node:path';
 import * as tar from 'tar';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -748,6 +750,47 @@ describe('transactionLogOptions', () => {
 			}
 		);
 
+		it.skipIf(process.platform === 'win32')(
+			'syncs the directory of a record a failed open left in place before the retry succeeds',
+			async () => {
+				const dbPath = tempPath();
+				await withOpen(dbPath, { transactionLogOptions: { tier: { retention: '365d' } } }, (db) =>
+					logOnly(db, 'tier')
+				);
+				await withOpen(dbPath, { transactionLogOptions: { gone: { retention: '365d' } } }, (db) =>
+					logOnly(db, 'gone')
+				);
+				const changed = { transactionLogOptions: { tier: { retention: '30d' } } };
+				const cleared = { transactionLogOptions: { gone: null } };
+				forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+				try {
+					expect(() => open(dbPath, changed)).toThrow(/its directory could not be synced/);
+					expect(() => open(dbPath, changed)).toThrow(/could not be confirmed/);
+					expect(() => open(dbPath, cleared)).toThrow(
+						/was removed but its directory could not be synced/
+					);
+					expect(existsSync(join(storePath(dbPath, 'gone'), 'txn.policy'))).toBe(false);
+					expect(() => open(dbPath, cleared)).toThrow(/could not be confirmed/);
+				} finally {
+					forceDirectorySyncErrorForTesting(0);
+				}
+				await withOpen(
+					dbPath,
+					{ transactionLogOptions: { ...changed.transactionLogOptions, gone: null } },
+					(db) => {
+						expect(config(db, 'tier')).toMatchObject({
+							retentionMs: 30 * DAY,
+							policyRecorded: true,
+						});
+						expect(config(db, 'gone')).toMatchObject({
+							retentionMs: DEFAULT_RETENTION,
+							policyRecorded: false,
+						});
+					}
+				);
+			}
+		);
+
 		it('keeps no entry from a cold open that discovery refused', async () => {
 			const dbPath = tempPath();
 			await withOpen(dbPath, undefined, (db) => logOnly(db, 'bad'));
@@ -912,6 +955,34 @@ describe('transactionLogOptions', () => {
 						} finally {
 							rmSync(storePath(dbPath, 'alias'));
 						}
+					}
+				)
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'records an open log again when an earlier open could not sync its record',
+			() =>
+				dbRunner(
+					{
+						skipOpen: true,
+						dbOptions: [{}, { transactionLogOptions: { tier: { retention: '3d' } } }],
+					},
+					async ({ db, dbPath }, { db: second }) => {
+						db.open();
+						await logOnly(db, 'tier');
+						forceDirectorySyncErrorForTesting(osConstants.errno.EIO);
+						try {
+							expect(() => second.open()).toThrow(/its directory could not be synced/);
+							expect(existsSync(join(storePath(dbPath, 'tier'), 'txn.policy'))).toBe(true);
+							expect(() => second.open()).toThrow(/its directory could not be synced/);
+						} finally {
+							forceDirectorySyncErrorForTesting(0);
+						}
+						second.open();
+						expect(config(second, 'tier')).toMatchObject({
+							retentionMs: DEFAULT_RETENTION,
+							policyRecorded: true,
+						});
 					}
 				)
 		);

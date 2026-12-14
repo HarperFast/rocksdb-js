@@ -2573,7 +2573,9 @@ Other things that follow from the record:
 - An open writes all its new records before it replaces any, so one that cannot be written (no
   space, no permission) leaves every record as it was. An open that fails later than that (a record
   could not be renamed into place, a directory could not be synced) may have applied the change to
-  some, all or none of the logs it named. Reopen with the same entries to settle it.
+  some, all or none of the logs it named. Reopen with the same entries to settle it. The reopen does
+  not take a record that is already in place as settled: it syncs that log's directory again, and
+  fails again while the sync does.
 - A log name is its directory name. An entry is refused when it reaches an existing directory under
   another spelling (a case-insensitive volume), or when that directory is also listed under a second
   name (a link).

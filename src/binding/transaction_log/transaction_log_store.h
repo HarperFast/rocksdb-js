@@ -362,6 +362,12 @@ struct TransactionLogStore final {
 	 */
 	std::atomic<bool> policyRecorded = false;
 
+	/**
+	 * The record was renamed into place and its directory could not be synced. The handle that
+	 * wrote it failed; the next one naming this log publishes the record again.
+	 */
+	std::atomic<bool> policyRecordUnsynced = false;
+
 	/** The record is on disk and cannot be read. Written before the store is published. */
 	bool policyUnreadable = false;
 
