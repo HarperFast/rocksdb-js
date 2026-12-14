@@ -2577,8 +2577,9 @@ Other things that follow from the record:
   and since it reads that option as a 32-bit number it cannot keep more than 49.7 days. There is
   nothing to clear before a downgrade: clearing a record with `null` applies the database-level
   retention on that same open. To keep a recorded log's files across a downgrade, give the older
-  release a `transactionLogRetention` at least as long as the record's, or `'0ms'` together with
-  `transactionLogMaxAgeThreshold: 0`, on every open that can write.
+  release, on every open that can write, a `transactionLogRetention` at least as long as the
+  record's when that is no more than 49.7 days, and `'0ms'` together with
+  `transactionLogMaxAgeThreshold: 0` for a longer one, which would wrap there.
 
 #### Logs whose transactions write nothing to the database
 

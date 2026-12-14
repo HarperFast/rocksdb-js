@@ -562,8 +562,9 @@ loses a retention nor gains one.
 
 A release without this record ignores it and purges by its own database retention. That is why the
 README tells callers to upgrade every writer first, and to give an older release a database
-retention at least as long as the record's before it opens the database (clearing a record first
-would apply the database retention on that same open).
+retention that covers the record's (or none, for a record above the 49.7 days that release can hold)
+before it opens the database. Clearing a record first would apply the database retention on that
+same open.
 
 # An explicit flush reports its position
 
