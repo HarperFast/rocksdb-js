@@ -2612,12 +2612,15 @@ static bool readTransactionLogPolicies(
 		::napi_get_array_length(env, list, &length) != napi_ok) {
 		return fail("transactionLogOptions must be an object keyed by transaction log name");
 	}
-	// Absent, undefined and null all leave the field out.
+	// An own property only: a field left out keeps the log's recorded value, so an inherited one
+	// must not count as named. Absent, undefined and null all leave the field out.
 	auto readNumber = [env](napi_value entry, const char* field, std::optional<double>& result) {
 		bool hasField = false;
+		napi_value key;
 		napi_value value;
 		napi_valuetype type;
-		if (::napi_has_named_property(env, entry, field, &hasField) != napi_ok) {
+		if (::napi_create_string_utf8(env, field, NAPI_AUTO_LENGTH, &key) != napi_ok ||
+			::napi_has_own_property(env, entry, key, &hasField) != napi_ok) {
 			return false;
 		}
 		if (!hasField) {

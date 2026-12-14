@@ -427,7 +427,7 @@ TEST(TransactionLogPolicy, ThePolicyOutlivesADestroyThatLeavesTheDirectory) {
 	writeFile(storePath / "1.txnlog", "segment");
 
 	rocksdb_js::removeTransactionLogStoreDirectory(storePath, /*keepRecord=*/true);
-	EXPECT_TRUE(std::filesystem::exists(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME));
+	EXPECT_EQ(readFile(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME).size(), rocksdb_js::TRANSACTION_LOG_POLICY_RECORD_SIZE);
 	EXPECT_FALSE(std::filesystem::exists(storePath / "1.txnlog"));
 	EXPECT_FALSE(std::filesystem::exists(storePath / "txn.state"));
 
@@ -460,6 +460,27 @@ TEST(TransactionLogPolicy, ABackupCarriesTheRecordedPolicy) {
 	));
 	EXPECT_EQ(decoded, recorded);
 	store->close();
+
+	// An unreadable record is carried as an unreadable one, never as the bytes behind its name.
+	writeFile(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME, rocksdb_js::encodeTransactionLogPolicyRecord(recorded));
+	auto unreadable = rocksdb_js::resolveTransactionLogPolicy(
+		"store", TransactionLogPolicyRecordState::Unreadable, {}, nullptr, databasePolicy
+	);
+	auto held = rocksdb_js::TransactionLogStore::load(
+		storePath, 0, std::chrono::milliseconds(databasePolicy.retentionMs), 0, false, &unreadable
+	);
+	ASSERT_TRUE(held);
+	entries = held->snapshotForBackup();
+	policyEntry = std::find_if(entries.begin(), entries.end(), [](const auto& entry) {
+		return entry.relativeName == TRANSACTION_LOG_POLICY_RECORD_NAME;
+	});
+	ASSERT_NE(policyEntry, entries.end());
+	ASSERT_FALSE(policyEntry->inlineContents.empty());
+	EXPECT_FALSE(rocksdb_js::decodeTransactionLogPolicyRecord(
+		policyEntry->inlineContents.data(), policyEntry->inlineContents.size(), decoded
+	));
+	held->close();
+	std::filesystem::remove(storePath / TRANSACTION_LOG_POLICY_RECORD_NAME);
 
 	// A log with no policy adds nothing to its backup.
 	auto plain = rocksdb_js::TransactionLogStore::load(

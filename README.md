@@ -226,9 +226,10 @@ Creates a new database instance.
   - `transactionLogRetention: string | number` How long to retain transaction logs before purging: a
     duration string (`'3d'`, `'12h'`, `'90m'`) or a number of milliseconds. Defaults to `'3d'` (3
     days). `'0ms'` turns automatic retention off for the logs this open loads. Values are honored up
-    to `Number.MAX_SAFE_INTEGER` milliseconds; a negative, non-finite or larger number is rejected.
-    Releases before this one read the value as a 32-bit integer, so a retention above 49.7 days
-    wrapped to a shorter one (`'365d'` behaved as 17 days) and a negative number became a long one.
+    to `Number.MAX_SAFE_INTEGER` milliseconds; a negative number, `Infinity` or a larger number is
+    rejected. Releases before this one read the value as a 32-bit integer, so a retention above 49.7
+    days wrapped to a shorter one (`'365d'` behaved as 17 days) and a negative number became a long
+    one.
   - `transactionLogsPath: string` The path to store transaction logs. Defaults to
     `"${db.path}/transaction_logs"`.
   - `timestampFloorLog: string` The name of the transaction log whose batch keys this process
@@ -2568,9 +2569,15 @@ Other things that follow from the record:
   stays open gets the entry its open gave again.
 - [`log.getStats()`](#loggetstats-transactionlogstats) reports the settings a log runs with in
   `config`, with `policyRecorded` and `retentionHold`.
-- **Upgrade every writer before recording a policy, and clear it before downgrading.** A release
-  without this option ignores `txn.policy`: it applies its own database-level retention to the log
-  and can purge files the record meant to keep.
+- An open that fails while changing a record (for example, the directory could not be synced) may or
+  may not have applied the change. Reopen with the same entry to settle it.
+- **Upgrade every writer before recording a policy.** A release without this option ignores
+  `txn.policy`: when it opens the database it applies its own database-level retention to every log,
+  and since it reads that option as a 32-bit number it cannot keep more than 49.7 days. There is
+  nothing to clear before a downgrade: clearing a record with `null` applies the database-level
+  retention on that same open. To keep a recorded log's files across a downgrade, give the older
+  release a `transactionLogRetention` at least as long as the record's, or `'0ms'` together with
+  `transactionLogMaxAgeThreshold: 0`, on every open that can write.
 
 #### Logs whose transactions write nothing to the database
 
@@ -2593,6 +2600,19 @@ therefore durable against power loss once the next `flush()` or `flushSync()` re
 database closes. A process crash alone loses nothing that was written. A `flush()` with nothing new
 to report does no file I/O for the logs; one that follows new log entries pays one `fsync` per log
 file written since the last one.
+
+If syncing a log file fails, a `log.warn` event reports it, `flush()` still resolves (the database
+flush itself succeeded), and that log's flushed position stops advancing until the database is
+closed and reopened. Later flushes keep syncing what is appended, but entries written before the
+failed sync are not known to be durable.
+
+**Replay before committing.** After an unclean shutdown, a log can hold entries past its flushed
+position whose database writes were lost (writes made with `disableWAL`, for example). Replay them
+from [`log.query({ startFromLastFlushed: true })`](#logqueryoptions-transactionlogiterator) before
+committing new transactions to that log. The first new commit followed by a flush advances the
+flushed position past everything before it, after which those entries no longer read as unflushed
+and retention may delete them. That was already true once RocksDB flushed a later write; a `flush()`
+with no database write now does it too.
 
 A transaction that mixes a log entry with a put is covered by the same rule as any other database
 write: its log file is kept until a flush has written the put to disk.

@@ -524,14 +524,34 @@ two processes cannot interleave record writes:
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 
+`requestedPolicies` also keeps an equal entry admitted for a resident log, so a destroy and recreate
+under the same open, including a destroy that races the record write, gives the new log the entry
+again. An entry that opens an existing directory under another spelling (a case-insensitive volume)
+is refused: discovery and the store map go by the directory's own name, so it would be accepted and
+then missed before that log's retention ran. On a descriptor that is already open, `OpenDB` runs the
+admission once with `checkOnly` before it can create a column family and again after its last check,
+so a refused entry leaves no column family behind and a refused open leaves no entry.
+
+The registry entry's config is the first registrant's, which can be a read-only handle that loaded
+nothing. `DiscoverStores()` therefore also takes the opening handle's own retention-off flag and
+holds every recorded log when it is set; values for a log without a record still come from the
+entry's config, as they did before this option.
+
 A read-only or secondary load uses the record and never an entry: it writes nothing into what may be
 another process's log tree (invariant 19).
 
+A record change is a rename or an unlink followed by a directory sync. If the sync fails the open
+throws, but the change is already visible to the next open, and either state is one the caller had
+or asked for. Directory sync is a no-op on Windows, where the record's name is as durable as the
+filesystem's own metadata journal makes it, like the purge record's.
+
 The record survives what the purge record survives: `removeTransactionLogStoreDirectory()` with
 `keepRecord` keeps both, since a store a transaction is still bound to stays registered with its
-settings; a full destroy removes it. A backup snapshot carries it as an inline entry, taken from
-memory when the record is valid and from the file's bytes when it is unreadable, so a restore
-neither loses a retention nor gains one.
+settings; a full destroy removes it after the segments, just before the purge record, so a destroy
+that stops part-way does not leave segments on the database retention. A backup snapshot carries it
+as an inline entry: the encoded policy when the record is valid, and a fixed invalid image when it
+is unreadable (never the file's bytes, which may sit behind a link or a FIFO), so a restore neither
+loses a retention nor gains one.
 
 A release without this record ignores it and purges by its own database retention. That is why the
 README tells callers to upgrade every writer first and to clear records before a downgrade.
@@ -564,9 +584,12 @@ before the position was appended before the sync in step 2 began.
 
 `unsyncedAppends` makes step 2 cheap: `writeBatch()` sets it after a successful append (and after
 any failure whose extent is unknown), and `syncSegments()` clears it before it syncs, under
-`syncWalkMutex`, so an append that lands during a walk is left for the next one. A walk that fails
-sets it again. On the callback path nothing is usually appended between begin and completion, so the
-completion adds no `fsync`.
+`syncWalkMutex`, so an append that lands during a walk is left for the next one. The store is an
+unconditional release store under `writeMutex`, paired with an acquire exchange, so the order does
+not rest on the write syscall acting as a barrier. A walk that fails, or that throws before it
+synced anything, sets it again. Once a sync has failed the position is frozen, but each report still
+runs the walk, so entries appended afterwards are synced. On the callback path nothing is usually
+appended between begin and completion, so the completion adds no `fsync`.
 
 An explicit flush is frequent in callers that flush on a timer, so `explicitFlushCompleted()`
 returns after the ring scan when the selected position is already written and nothing was appended:

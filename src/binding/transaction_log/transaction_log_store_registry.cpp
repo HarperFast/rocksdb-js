@@ -1,4 +1,6 @@
 #include "transaction_log_store_registry.h"
+#include <optional>
+#include <set>
 #include "transaction_log_file.h"
 #include "napi/macros.h"
 #include "core/platform.h"
@@ -131,7 +133,7 @@ const char* const REOPEN_TO_CHANGE_POLICY =
 
 } // namespace
 
-void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests) {
+void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly) {
 	if (!instance || requests.empty()) {
 		return;
 	}
@@ -154,8 +156,10 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 	// Under the lock a log's creation takes, so a store is built from an entry or refuses it, never
 	// from the defaults an entry admitted meanwhile was meant to replace.
 	std::lock_guard<std::mutex> storeLock(entry->storesMutex);
-	std::vector<std::shared_ptr<TransactionLogStore>> toRecord;
+	std::vector<std::pair<std::shared_ptr<TransactionLogStore>, const TransactionLogPolicyRequests::value_type*>> toRecord;
 	std::vector<const TransactionLogPolicyRequests::value_type*> toKeep;
+	// Read lazily: only an entry for a log that is not loaded needs the directory's own spellings.
+	std::optional<std::set<std::string>> directoryNames;
 	for (const auto& named : requests) {
 		const std::string& name = named.first;
 		const TransactionLogPolicyRequest& request = named.second;
@@ -191,7 +195,7 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 				// Equal to what the log runs with, which nothing recorded yet: record it, so the entry
 				// protects the log from a later open that leaves it out.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
-				toRecord.push_back(store);
+				toRecord.emplace_back(store, &named);
 			}
 			continue;
 		}
@@ -209,19 +213,44 @@ void TransactionLogStoreRegistry::AdmitPolicies(const std::string& dbPath, const
 			throw rocksdb_js::DBException("transactionLogOptions names \"" + name +
 				"\", which is not a transaction log name: it must be a single path component that does not start with \".\"");
 		}
-		// Throws for an entry that could not be recorded, before anything is kept or written.
+		const auto logDirectory = std::filesystem::path(config.transactionLogsPath) / name;
+		std::error_code existsError;
+		if (std::filesystem::exists(logDirectory, existsError)) {
+			// On a case-insensitive volume another spelling opens the same directory. Discovery and
+			// the store map go by the directory's own name, so the entry would be accepted here and
+			// then never applied before that log's retention runs.
+			if (!directoryNames) {
+				directoryNames.emplace();
+				std::error_code listError;
+				for (std::filesystem::directory_iterator it(config.transactionLogsPath, listError), end; !listError && it != end; it.increment(listError)) {
+					directoryNames->insert(it->path().filename().string());
+				}
+			}
+			if (!directoryNames->contains(name)) {
+				throw rocksdb_js::DBException("transactionLogOptions names \"" + name + "\", which opens an existing "
+																						"transaction log directory under a different spelling; use the log's own name");
+			}
+		}
 		TransactionLogPolicy recorded;
-		auto state = readTransactionLogPolicyRecord(std::filesystem::path(config.transactionLogsPath) / name, recorded);
+		auto state = readTransactionLogPolicyRecord(logDirectory, recorded);
 		resolveTransactionLogPolicy(name, state, recorded, &request, config.databasePolicy());
 		toKeep.push_back(&named);
 	}
+	if (checkOnly) {
+		return;
+	}
 
-	for (const auto& store : toRecord) {
-		writeTransactionLogPolicyRecord(store->path, store->policy());
-		store->policyRecorded.store(true, std::memory_order_relaxed);
+	// Kept even when the log is loaded: a destroy and recreate under this open gives the new log
+	// the entry again, including a destroy that races the write below.
+	for (const auto& [store, named] : toRecord) {
+		entry->requestedPolicies.insert_or_assign(named->first, named->second);
 	}
 	for (const auto* named : toKeep) {
 		entry->requestedPolicies.emplace(named->first, named->second);
+	}
+	for (const auto& [store, named] : toRecord) {
+		writeTransactionLogPolicyRecord(store->path, store->policy());
+		store->policyRecorded.store(true, std::memory_order_relaxed);
 	}
 }
 
@@ -277,7 +306,7 @@ void TransactionLogStoreRegistry::Unregister(const std::string& dbPath) {
 /**
  * Discovers existing transaction log stores in the transaction logs directory.
  */
-void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool callerReadOnly) {
+void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool callerReadOnly, bool callerRetentionOff) {
 	if (!instance) {
 		DEBUG_LOG("TransactionLogStoreRegistry::DiscoverStores Registry not initialized\n");
 		return;
@@ -338,6 +367,9 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 					config.databasePolicy()
 				),
 			});
+			if (!callerReadOnly && callerRetentionOff && discovered.back().policy.recorded) {
+				discovered.back().policy.hold = true;
+			}
 		}
 	}
 

@@ -277,7 +277,9 @@ export function normalizeTransactionLogOptions(
 				`${label} must be an object with retention, maxSize or maxAgeThreshold, or null`
 			);
 		}
-		const fields = entry as Record<string, unknown>;
+		// A copy of the entry's own enumerable fields: a field left out keeps the recorded value, so
+		// one inherited from a prototype must not be read as named.
+		const fields: Record<string, unknown> = { ...entry };
 		for (const field of Object.keys(fields)) {
 			if (!TRANSACTION_LOG_OPTION_FIELDS.has(field)) {
 				throw new TypeError(

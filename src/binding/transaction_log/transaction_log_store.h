@@ -928,6 +928,8 @@ struct TransactionLogStore final {
 	std::function<bool()> failPurgeRecordWriteForTests;
 	/** Returning true fails the unlink of that sequence's segment. */
 	std::function<bool(uint32_t)> failUnlinkForTests;
+	/** Runs in a sync walk after it takes the dirty flag and before it lists the segments. */
+	std::function<void()> beforeSyncWalkSnapshotForTests;
 	/** Overrides the per-purge-run scan budget when non-negative. */
 	static std::atomic<int64_t> purgeScanBudgetMsForTests;
 #endif
@@ -996,15 +998,14 @@ private:
 	std::atomic<bool> logSyncFailed = false;
 
 	/**
-	 * Set after an append's bytes land, and taken by the next sync walk before it syncs. An append
-	 * that finds it set was written before that walk's sync, so the walk covers it.
+	 * Set after an append's bytes land, and taken by the next sync walk before it syncs, so an append
+	 * that lands during a walk is left for the next one.
 	 */
 	std::atomic<bool> unsyncedAppends = false;
 
 	/** Serializes sync walks, so a walk that finds nothing to sync is not racing one still syncing. */
 	std::mutex syncWalkMutex;
 
-	/** Syncs every segment; with `onlyIfAppended`, only when something was appended since the last walk. */
 	void syncSegments(bool onlyIfAppended);
 
 	struct FailedCancellation {
@@ -1111,7 +1112,6 @@ private:
 		const bool suppressAge = false
 	);
 
-	/** Whether a purge run that the caller did not suppress deletes by age. */
 	bool ageRetentionEnabled(bool suppressAge) const {
 		return this->retentionMs.count() > 0 && !this->retentionHold && !suppressAge;
 	}

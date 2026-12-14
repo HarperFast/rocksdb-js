@@ -512,7 +512,6 @@ export type NativeDatabaseOptions = {
 	/** Target segment size in bytes; defaults to 16 MiB. `0` is rejected. */
 	transactionLogMaxSize?: number;
 	transactionLogRetentionMs?: number;
-	/** `transactionLogOptions` as the native layer reads it: one entry per named log. */
 	transactionLogPolicies?: NativeTransactionLogPolicy[];
 	transactionLogsPath?: string;
 	/**

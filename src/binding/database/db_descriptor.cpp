@@ -2152,7 +2152,9 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	if (!options.readOnly) {
 		TransactionLogStoreRegistry::AdmitPolicies(descriptor->identityPath, options.transactionLogPolicies);
 	}
-	TransactionLogStoreRegistry::DiscoverStores(descriptor->identityPath, options.readOnly);
+	TransactionLogStoreRegistry::DiscoverStores(
+		descriptor->identityPath, options.readOnly, options.transactionLogRetentionMs == 0
+	);
 	TransactionLogStoreRegistry::SeedTimestampFloor(
 		descriptor->identityPath, options.timestampFloorLog, options.readOnly
 	);

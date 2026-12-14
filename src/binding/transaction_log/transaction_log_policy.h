@@ -76,10 +76,9 @@ TransactionLogPolicyRecordState readTransactionLogPolicyRecord(
  */
 void writeTransactionLogPolicyRecord(const std::filesystem::path& storePath, const TransactionLogPolicy& policy);
 
-/** Removes the record and persists the removal. Throws DBException. */
+/** Throws DBException when the removal cannot be made durable. */
 void removeTransactionLogPolicyRecord(const std::filesystem::path& storePath);
 
-/** Whether `filename` is the record or one of its temporary files. */
 bool isTransactionLogPolicyFile(const std::string& filename);
 
 /** What a store runs with once its record and the opener's entry for it are reconciled. */

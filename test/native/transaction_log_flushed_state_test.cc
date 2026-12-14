@@ -7,6 +7,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -30,6 +31,13 @@ struct TransactionLogStoreTestPeer {
 
 	static bool logSyncFailed(TransactionLogStore& store) {
 		return store.logSyncFailed.load();
+	}
+
+	static void failNextSyncWalkSetup(TransactionLogStore& store) {
+		store.beforeSyncWalkSnapshotForTests = [&store]() {
+			store.beforeSyncWalkSnapshotForTests = nullptr;
+			throw std::bad_alloc();
+		};
 	}
 };
 
@@ -579,11 +587,29 @@ TEST(TransactionLogFlushedState, AFailedReportingSyncPublishesNothing) {
 	EXPECT_EQ(log.flushedOffset(), 0u);
 	EXPECT_TRUE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
 
+	// The position stays frozen, but what is appended afterwards is still synced.
 	log.commit(10);
 	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.syncs, 2);
 	log.store->databaseFlushBegin(10);
 	log.store->databaseFlushed(10);
 	EXPECT_EQ(log.flushedOffset(), 0u);
+}
+
+TEST(TransactionLogFlushedState, ASyncWalkThatFailsBeforeSyncingLeavesTheAppendsDirty) {
+	FlushReportingStore log;
+	log.commit(10);
+	rocksdb_js::TransactionLogStoreTestPeer::failNextSyncWalkSetup(*log.store);
+
+	// The walk took the dirty flag and then failed before it synced anything.
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.flushedOffset(), 0u);
+	EXPECT_EQ(log.syncs, 0);
+
+	// With nothing appended since, the next flush must still sync before it publishes.
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.syncs, 1);
+	EXPECT_GT(log.flushedOffset(), 0u);
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

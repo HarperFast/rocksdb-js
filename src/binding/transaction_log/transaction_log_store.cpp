@@ -854,16 +854,13 @@ std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 	}
 
 	// A restored log keeps its policy, or the first open after the restore would apply the database
-	// retention to it. An unreadable record is copied as it is, so the restored log stays on hold.
+	// retention to it. An unreadable record is restored as an unreadable one, so the log stays on hold.
 	std::string policyImage;
 	if (this->policyRecorded.load(std::memory_order_relaxed)) {
 		policyImage = encodeTransactionLogPolicyRecord(this->policy());
 	} else if (this->policyUnreadable) {
-		std::ifstream in(this->path / TRANSACTION_LOG_POLICY_RECORD_NAME, std::ios::binary | std::ios::in);
-		char image[TRANSACTION_LOG_POLICY_RECORD_SIZE + 1] = {};
-		in.read(image, sizeof(image));
-		// Never empty: an empty entry would be copied from the live file instead.
-		policyImage.assign(image, std::max<std::streamsize>(in.gcount(), 1));
+		// Not the file's bytes: it may be a link or a FIFO, which is why it could not be read.
+		policyImage.assign(1, '\0');
 	}
 	if (!policyImage.empty()) {
 		entries.push_back({
@@ -1904,8 +1901,7 @@ void TransactionLogStore::writeBatch(
 				continue;
 			} catch (...) {
 				this->writeFailures.fetch_add(1, std::memory_order_relaxed);
-				// Part of the batch may have landed.
-				this->unsyncedAppends.store(true);
+				this->unsyncedAppends.store(true, std::memory_order_release);
 				if (logFile->appendBoundaryLost.load(std::memory_order_relaxed)) {
 					// Persist the logical boundary before the sequence becomes visible as
 					// rotated. A restart can then ignore every orphaned physical byte.
@@ -1916,9 +1912,7 @@ void TransactionLogStore::writeBatch(
 			}
 			logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
 			// After the bytes land, never before: see unsyncedAppends.
-			if (!this->unsyncedAppends.load()) {
-				this->unsyncedAppends.store(true);
-			}
+			this->unsyncedAppends.store(true, std::memory_order_release);
 
 			DEBUG_LOG("%p TransactionLogStore::writeBatch Wrote to log file for store \"%s\" (seq=%u, new size=%u)\n",
 				this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed));
@@ -2239,19 +2233,28 @@ void TransactionLogStore::databaseFlushBegin(rocksdb::SequenceNumber rocksSequen
 void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	std::lock_guard<std::mutex> walkLock(this->syncWalkMutex);
 	// Taken before the sync: an append that lands during it sets the flag again for the next walk.
-	if (!this->unsyncedAppends.exchange(false) && onlyIfAppended) {
+	if (!this->unsyncedAppends.exchange(false, std::memory_order_acq_rel) && onlyIfAppended) {
 		return;
 	}
 
 	std::vector<std::shared_ptr<TransactionLogFile>> logFilesToFlush;
 
-	{
+	try {
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+		if (this->beforeSyncWalkSnapshotForTests) {
+			this->beforeSyncWalkSnapshotForTests();
+		}
+#endif
 		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 		// Copy the sequence files to a vector so we can release the lock
 		logFilesToFlush.reserve(this->sequenceFiles.size());
 		for (const auto& [sequenceNumber, logFile] : this->sequenceFiles) {
 			logFilesToFlush.push_back(logFile);
 		}
+	} catch (...) {
+		// Nothing was synced, so the next walk must not find the flag clear.
+		this->unsyncedAppends.store(true, std::memory_order_release);
+		throw;
 	}
 
 	// Flush all log files to ensure data is synced to disk (without holding the lock)
@@ -2261,10 +2264,10 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		} catch (const std::exception& e) {
 			DEBUG_LOG("%p TransactionLogStore::syncSegments ERROR: Failed to flush log file %u: %s\n",
 				this, logFile->sequenceNumber, e.what());
-			this->unsyncedAppends.store(true);
+			this->unsyncedAppends.store(true, std::memory_order_release);
 			this->noteLogSyncFailure(logFile->sequenceNumber, e.what());
 		} catch (...) {
-			this->unsyncedAppends.store(true);
+			this->unsyncedAppends.store(true, std::memory_order_release);
 			this->noteLogSyncFailure(logFile->sequenceNumber, "unknown error");
 		}
 	}
@@ -2317,7 +2320,12 @@ void TransactionLogStore::explicitFlushCompleted(rocksdb::SequenceNumber rocksSe
 }
 
 void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSequenceNumber, bool quietWhenCurrent) {
-	if (this->isClosing.load(std::memory_order_relaxed) || this->logSyncFailed.load(std::memory_order_acquire)) {
+	if (this->isClosing.load(std::memory_order_relaxed)) {
+		return;
+	}
+	if (this->logSyncFailed.load(std::memory_order_acquire)) {
+		// The position stays frozen, but entries appended since are still worth syncing.
+		this->syncSegments(/*onlyIfAppended=*/true);
 		return;
 	}
 
@@ -2339,7 +2347,7 @@ void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSeq
 	if (quietWhenCurrent) {
 		std::lock_guard<std::mutex> flushedLock(this->flushedStateMutex);
 		current = !(this->lastWrittenFlushedPosition < latestSequencePosition);
-		if (current && !this->unsyncedAppends.load()) {
+		if (current && !this->unsyncedAppends.load(std::memory_order_acquire)) {
 			return;
 		}
 	}
@@ -2671,9 +2679,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// unflagged files until a boundary is found. Once the flushed file has been
 	// scanned, older files cannot improve the floor and need not be read.
 	LogPosition recoveredPosition = { 0, 0 };
-	// The bytes the flushed segment holds. txn.state can name a log-only commit appended after
-	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
-	// while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
+	// The bytes the flushed segment holds. A release that wrote txn.state without syncing first could
+	// name a log-only commit appended after databaseFlushBegin()'s sync (it has no RocksDB sequence of
+	// its own), which a power loss can take while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
 	// would show that batch to committed readers before it commits.
 	uint32_t flushedSegmentEnd = UINT32_MAX;
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {

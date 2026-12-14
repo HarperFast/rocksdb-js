@@ -1017,6 +1017,12 @@ void DBRegistry::OpenDB(
 				}
 			}
 
+			// Checked before a column family can be created below, so a refused entry leaves none
+			// behind; admitted after the last check that can refuse this open.
+			if (!options.readOnly) {
+				TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies, /*checkOnly=*/true);
+			}
+
 			DEBUG_LOG("%p DBRegistry::OpenDB Database already open \"%s\"\n", instance, path.c_str());
 			DEBUG_LOG("%p DBRegistry::OpenDB Checking for column family \"%s\"\n", instance, name.c_str());
 
@@ -1209,8 +1215,7 @@ void DBRegistry::OpenDB(
 	}
 
 	throwIfVerificationTableConflict(columnDescriptor, options);
-	// The last check that can refuse this open, so a refused open leaves no entry behind. A
-	// descriptor opened above admitted its own entries before it loaded its log stores.
+	// A descriptor opened above admitted its own entries before it loaded its log stores.
 	if (descriptorWasOpen && !options.readOnly) {
 		TransactionLogStoreRegistry::AdmitPolicies(identityPath, options.transactionLogPolicies);
 	}

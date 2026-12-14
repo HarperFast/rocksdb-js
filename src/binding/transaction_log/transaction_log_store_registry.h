@@ -196,9 +196,10 @@ public:
 	 * Admits a writable open's `transactionLogOptions`. An entry for a log already loaded in this
 	 * process must equal the values in force (and then records them if nothing is recorded yet); an
 	 * entry for any other log is kept for DiscoverStores() or the log's creation, and must equal an
-	 * entry already kept for it. Throws DBException, having changed nothing, when an entry conflicts.
+	 * entry already kept for it. Every entry is checked before anything is written or kept, so a
+	 * conflicting entry throws DBException having changed nothing; `checkOnly` stops there.
 	 */
-	static void AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests);
+	static void AdmitPolicies(const std::string& dbPath, const TransactionLogPolicyRequests& requests, bool checkOnly = false);
 
 	/**
 	 * Unregisters a DBDescriptor for the given database path. Decrements the
@@ -220,8 +221,11 @@ public:
 	 * one that created it, so a writer that has since closed must not make this
 	 * discovery load stores writably (retention purge and recoverTail()
 	 * truncation against what may be a live primary's logs — invariant 5).
+	 * @param callerRetentionOff The opening handle's `transactionLogRetention`
+	 * is off. The entry's config may be another handle's (a reader that
+	 * registered first), and this open must not purge a recorded log by age.
 	 */
-	static void DiscoverStores(const std::string& dbPath, bool callerReadOnly);
+	static void DiscoverStores(const std::string& dbPath, bool callerReadOnly, bool callerRetentionOff = false);
 
 	/**
 	 * Raises the process-wide monotonic timestamp floor from the caller-named,
