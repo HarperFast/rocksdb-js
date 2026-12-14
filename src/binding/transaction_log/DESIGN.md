@@ -521,7 +521,9 @@ two processes cannot interleave record writes:
   every entry before it changes anything. For a resident store an entry must equal the values in
   force; a store's settings never change while it is open, because `writeBatch()` and `doPurge()`
   read them without a lock. For a log not resident, the entry is validated against the on-disk
-  record and kept in the entry's `requestedPolicies`.
+  record and kept in the entry's `requestedPolicies`. An entry for a store that a read-only or
+  secondary open loaded is refused, as `useLog()` refuses a writer adopting that store: skipping it
+  would report an open whose entry was neither recorded nor kept.
 - A resident store whose entry equals values nothing recorded yet gets a record, so the entry
   protects the log from a later open that leaves it out. On a cold open
   (`TransactionLogPolicyAdmission::KeepForDiscovery`) the `DiscoverStores()` call that follows
@@ -559,8 +561,9 @@ two processes cannot interleave record writes:
 - Two listed names that are one directory (a link) are each resolved on their own, so an entry for
   one would replace the record the other was resolved from and then purges by. A writable open with
   entries identifies each listed directory by device and inode (its canonical path on Windows) and
-  refuses when a name with an entry shares its directory, or when a directory cannot be identified.
-  A handle joining an open descriptor makes the same check before it records a resident log.
+  refuses when a name with an entry shares its directory, or when a directory cannot be identified
+  or the log root cannot be listed. A handle joining an open descriptor makes the same check before
+  it records a resident log.
 - `ResolveStore()` applies a kept entry when a log is first used. Kept entries live as long as the
   registry entry, so a log destroyed and recreated under the same open gets its entry again.
 

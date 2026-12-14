@@ -4,6 +4,7 @@ import { normalizeTransactionLogOptions } from '../src/store.ts';
 import { dbRunner, generateDBPath, runFixture } from './lib/util.ts';
 import {
 	chmodSync,
+	cpSync,
 	existsSync,
 	mkdirSync,
 	readdirSync,
@@ -1095,6 +1096,45 @@ describe('transactionLogOptions', () => {
 					reader?.close();
 				}
 			}
+		);
+
+		it('refuses an entry for a log that a secondary loaded read-only', () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				await logAndPut(db, 'tier', 'key');
+				// Appears while the writer is open, so only the secondary's discovery loads it.
+				cpSync(storePath(dbPath, 'tier'), storePath(dbPath, 'late'), { recursive: true });
+				const secondaryPath = `${dbPath}.secondary`;
+				tempPaths.push(secondaryPath);
+				const secondary = open(dbPath, { secondaryPath });
+				try {
+					expect(() =>
+						open(dbPath, { transactionLogOptions: { late: { retention: '365d' } } })
+					).toThrow(/is open read-only in this process/);
+					expect(existsSync(join(storePath(dbPath, 'late'), 'txn.policy'))).toBe(false);
+				} finally {
+					secondary.close();
+				}
+			}));
+
+		it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+			'refuses to record an open log when the log root cannot be listed for a second name',
+			() =>
+				dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+					db.open();
+					await logOnly(db, 'tier');
+					const root = join(dbPath, 'transaction_logs');
+					chmodSync(root, 0o300);
+					try {
+						expect(() =>
+							open(dbPath, { transactionLogOptions: { tier: { retention: '3d' } } })
+						).toThrow(/could not be listed/);
+					} finally {
+						chmodSync(root, 0o755);
+					}
+					expect(existsSync(join(storePath(dbPath, 'tier'), 'txn.policy'))).toBe(false);
+					expect(config(db, 'tier').policyRecorded).toBe(false);
+				})
 		);
 
 		it('refuses to change or clear the policy of a log that is already open', () =>

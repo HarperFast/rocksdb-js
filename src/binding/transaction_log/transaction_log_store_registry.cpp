@@ -146,6 +146,12 @@ bool directoryListsName(const std::string& transactionLogsPath, const std::strin
 		for (std::filesystem::directory_iterator it(transactionLogsPath, listError), end; !listError && it != end; it.increment(listError)) {
 			names->insert(it->path().filename().string());
 		}
+		if (listError) {
+			// Every caller has seen a directory under this one, so this is not a missing root.
+			names.reset();
+			throw rocksdb_js::DBException("Transaction log directory " + transactionLogsPath +
+				" could not be listed to apply transactionLogOptions: " + listError.message());
+		}
 	}
 	return names->contains(name);
 }
@@ -311,7 +317,10 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 			const auto& store = storeIt->second;
 			if (store->readOnly) {
 				// Another process's log as far as this one knows; a writer cannot adopt it either.
-				continue;
+				throw rocksdb_js::DBException("Transaction log \"" + name + "\" is open read-only in this process "
+																			"(loaded without tail recovery), so its transactionLogOptions entry cannot be applied. "
+																			"It becomes writable only after every handle for this database in this process closes "
+																			"and a writable handle reopens it.");
 			}
 			const bool recorded = store->policyRecorded.load(std::memory_order_relaxed);
 			const bool synced = store->policyRecordSynced.load(std::memory_order_relaxed);
