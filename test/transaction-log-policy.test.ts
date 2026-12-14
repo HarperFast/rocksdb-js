@@ -629,6 +629,14 @@ describe('transactionLogOptions', () => {
 					).toThrow(/listed twice/);
 				}
 				expect(segments(dbPath, 'tier')).toEqual([1]);
+
+				// The same at first use, for a link that appears after the entry was admitted.
+				rmSync(storePath(dbPath, 'alias'));
+				await withOpen(dbPath, { transactionLogOptions: { alias: { retention: '1h' } } }, (db) => {
+					symlinkSync(storePath(dbPath, 'tier'), storePath(dbPath, 'alias'), 'dir');
+					expect(() => db.useLog('alias').getStats()).toThrow(/shares its directory/);
+					expect(config(db, 'tier').retentionMs).toBe(365 * DAY);
+				});
 			}
 		);
 

@@ -880,6 +880,19 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 			throw rocksdb_js::DBException("Transaction log \"" + name + "\" opens an existing transaction log directory under a "
 																		"different spelling, so its transactionLogOptions entry cannot be applied; use the log's own name");
 		}
+		// Or as a link to another log's directory, which the listing holds under both names.
+		const std::string identity = directoryIdentity(logDirectory);
+		for (const auto& listed : *directoryNames) {
+			if (listed == name || !TransactionLogStore::isDiscoverableName(listed)) {
+				continue;
+			}
+			auto other = std::filesystem::path(config.transactionLogsPath) / listed;
+			std::error_code typeError;
+			if (std::filesystem::is_directory(other, typeError) && directoryIdentity(other) == identity) {
+				throw rocksdb_js::DBException("Transaction log \"" + name + "\" shares its directory with \"" + listed +
+					"\", so its transactionLogOptions entry cannot be applied; a policy can be given only to a log with a directory of its own");
+			}
+		}
 	}
 	TransactionLogPolicyResolution policy = resolveTransactionLogPolicy(
 		name,
