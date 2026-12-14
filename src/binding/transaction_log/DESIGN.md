@@ -646,7 +646,10 @@ store exists. A sync that fails removes what was created and fails the log's cre
 obligation on the new store instead would lose it with the process, and until then another log under
 the same root, which found the root already there, would publish positions the root's own name does
 not back. A loaded store's first directory sync also syncs its parent once
-(`parentDirectorySynced`), for a directory created by a release that did not.
+(`parentDirectorySynced`), for a directory created by a release that did not. Both that sync and the
+creation of a log under an existing root also sync the root's own name into its parent, best effort,
+for a root whose creation an earlier process was killed in: nothing on disk says which case this is,
+and a root this process did not create may sit in a directory it cannot open.
 
 A writable load of a store that has segments starts with the flag set, and marks every segment at or
 after the recorded flushed position as needing a sync (`TransactionLogFile::requireSync()`, the
@@ -682,7 +685,9 @@ Measured on an M-series laptop (APFS, where a sync is `F_FULLFSYNC`):
 
 The commit rows are 7 runs of 300,000 commits; the difference is inside run-to-run noise. The
 back-to-back row is the cost of the sync itself: appends to a segment wait behind its sync, the same
-wait a RocksDB flush's begin sync already imposes.
+wait a RocksDB flush's begin sync already imposes. Not in the table, because it is unchanged from
+`main`: a RocksDB flush's begin walk visits every segment of every log and takes each one's
+`fileMutex` to find it clean.
 
 A failure while reporting is logged through `log.warn` and never becomes the caller's flush failure:
 the flush itself succeeded.

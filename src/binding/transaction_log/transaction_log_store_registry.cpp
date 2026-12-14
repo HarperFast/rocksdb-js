@@ -219,7 +219,7 @@ public:
 		return !this->paths[index].empty();
 	}
 
-	/** A publish removes the file itself when it fails. */
+	/** Ownership passes to the caller: a publish removes the file when its rename fails. */
 	std::filesystem::path take(size_t index) {
 		auto path = std::move(this->paths[index]);
 		this->paths[index].clear();

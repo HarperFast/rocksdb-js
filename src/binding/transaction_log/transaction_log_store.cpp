@@ -2316,8 +2316,14 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	}
 	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true);
 	if (synced && !this->parentDirectorySynced) {
-		// A directory created by a release that did not sync its name.
-		synced = rocksdb_js::syncDirectory(this->path.parent_path(), /*allowUnsupported=*/true);
+		// A directory created by a release that did not sync its name, or by a process killed
+		// before it did. The log root's own name is best effort: a root this process did not
+		// create may sit in a directory it cannot open.
+		const auto root = this->path.parent_path();
+		synced = rocksdb_js::syncDirectory(root, /*allowUnsupported=*/true);
+		if (synced && !root.parent_path().empty() && root.parent_path() != root) {
+			rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true);
+		}
 		this->parentDirectorySynced = synced;
 	}
 	if (synced) {

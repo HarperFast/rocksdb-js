@@ -793,6 +793,7 @@ TEST(TransactionLogFlushedState, AZeroRotationIntervalDoesNotRotateForever) {
 		std::fflush(nullptr);
 		std::_Exit(1);
 	}
+	appends.get();
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {
