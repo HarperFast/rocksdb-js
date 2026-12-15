@@ -75,6 +75,7 @@ npm run dev:stubs -- --tarball /tmp/bench-pack/harperfast-rocksdb-js-bench-0.1.0
 source .dev/env.sh
 HOME=/tmp/bench-harper/home npx harper dev . --ROOTPATH=/tmp/bench-harper/root \
   --HDB_ADMIN_USERNAME=admin --HDB_ADMIN_PASSWORD='Abc1234!' \
+  --HTTP_PORT=9926 --OPERATIONSAPI_NETWORK_PORT=9925 \
   --AUTHENTICATION_AUTHORIZELOCAL=false --HTTP_MAXREQUESTBODYSIZE=4194304
 
 # Terminal 3, at the repository root: a token, then the CLI.
@@ -90,7 +91,9 @@ node benchmark/cli/dist/src/cli.mjs status
 ```
 
 `AUTHENTICATION_AUTHORIZELOCAL=false` matters: Harper's default runs every loopback request as a
-super user, which would hide the API's own authorization.
+super user, which would hide the API's own authorization. The two port flags matter too: a fresh
+install given its root and admin user on the command line takes Harper's production defaults, which
+serve 9925 and 9926 over HTTPS only, and the CLI accepts plain HTTP only for loopback.
 
 ## Settings and secrets
 
