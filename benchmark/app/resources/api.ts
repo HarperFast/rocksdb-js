@@ -1,6 +1,7 @@
 import { DASHBOARD_ROUTES, parseSeriesQuery, readProfiles, readSeries } from '../lib/dashboard.ts';
 import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
+import { createGate } from '../lib/gate.ts';
 import { isRecord } from '../lib/http.ts';
 import { RATE_RULES, reserve, reserveForAddress } from '../lib/rate-limit.ts';
 import { parseStatusQuery, readStatus } from '../lib/status.ts';
@@ -160,6 +161,9 @@ async function reserveRead(context: RequestContext): Promise<void> {
 	);
 }
 
+/** Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. */
+const dashboardReads = createGate(2, 32);
+
 export class Profiles extends ApiResource {
 	static path = DASHBOARD_ROUTES.profiles;
 
@@ -167,7 +171,10 @@ export class Profiles extends ApiResource {
 		return respond(async () => {
 			requireExactPath(target);
 			await reserveRead(context);
-			return json(200, await inTransaction((context) => readProfiles(runStore.recent(context))));
+			const body = await dashboardReads.run(() =>
+				inTransaction((context) => readProfiles(runStore.recent(context)))
+			);
+			return json(200, body);
 		});
 	}
 }
@@ -180,10 +187,10 @@ export class Series extends ApiResource {
 			requireExactPath(target);
 			const query = parseSeriesQuery(target);
 			await reserveRead(context);
-			return json(
-				200,
-				await inTransaction((context) => readSeries(runStore.recent(context), query))
+			const body = await dashboardReads.run(() =>
+				inTransaction((context) => readSeries(runStore.recent(context), query))
 			);
+			return json(200, body);
 		});
 	}
 }

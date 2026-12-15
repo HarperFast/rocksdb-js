@@ -375,6 +375,7 @@ suite('results API', (suiteContext) => {
 			old: hash('dash-old'),
 		};
 		let profileHash: string;
+		let admittedId: string | undefined;
 
 		function dashboardRun(id: string, version: string, hz: number, offset: number) {
 			const document = resultDocument();
@@ -437,8 +438,44 @@ suite('results API', (suiteContext) => {
 				operation: 'delete',
 				database: 'data',
 				table: 'Run',
-				hash_values: Object.values(ids),
+				hash_values: [...Object.values(ids), ...(admittedId ? [admittedId] : [])],
 			});
+		});
+
+		test('a run admitted over HTTP reaches both reads with its statistics, and leaves on hide', async () => {
+			const document = resultDocument();
+			document.machine.cpuModel = 'Admitted CPU';
+			document.machine.profileHash = computeProfileHash(document.machine);
+			const response = await api('POST', ROUTES.runs, { token: tokens.get(ALICE), body: document });
+			assert.strictEqual(response.status, 201, JSON.stringify(response.body));
+			admittedId = response.body.runId;
+			const listed = async () =>
+				(await api('GET', DASHBOARD_ROUTES.profiles)).body.profiles.find(
+					(p: any) => p.profileHash === document.machine.profileHash
+				);
+			assert.strictEqual((await listed())?.machine.cpuModel, 'Admitted CPU');
+			const query = new URLSearchParams({
+				profileHash: document.machine.profileHash,
+				runtime: 'node',
+				runtimeMajor: '24',
+			});
+			const body = (await api('GET', `${DASHBOARD_ROUTES.series}?${query}`)).body;
+			const ok = document.results.find((result) => result.status === 'ok')!;
+			const benchmark = body.benchmarks.find((b: any) => b.id === ok.id);
+			assert.ok(ok.status === 'ok');
+			assert.deepStrictEqual(benchmark.series[0].points, [
+				{
+					version: document.rocksdbJs.version,
+					runs: 1,
+					hz: { median: ok.throughput.mean, min: ok.throughput.mean, max: ok.throughput.mean },
+					rme: ok.throughput.rme,
+					p99: ok.latency.p99,
+				},
+			]);
+			await setHidden(admittedId!, true);
+			assert.strictEqual(await listed(), undefined);
+			await setHidden(admittedId!, false);
+			assert.strictEqual((await listed())?.runs, 1);
 		});
 
 		test('profiles lists each machine anonymously with exact fields', async () => {
@@ -449,21 +486,25 @@ suite('results API', (suiteContext) => {
 			// The runtime-major status test stored more of Frank's runs than the window holds.
 			assert.strictEqual(body.truncated, true);
 			assert.ok(Date.parse(body.coveredFrom) < started);
-			assert.deepStrictEqual(body.profiles[0], {
-				profileHash,
-				machine: {
-					os: 'linux',
-					arch: 'x64',
-					libc: 'glibc',
-					cpuModel: 'Dashboard CPU',
-					cpuCores: 8,
-					memoryBytes: 16 * 1024 ** 3,
-					storage: { fsType: 'ext4', device: 'internal' },
-				},
-				runs: 4,
-				lastSubmittedAt: new Date(started + 4).toISOString(),
-				runtimes: [{ name: 'node', major: 24, runs: 4 }],
-			});
+			// Present only because the scan runs newest first: the window cannot reach older rows.
+			assert.deepStrictEqual(
+				body.profiles.find((p: any) => p.profileHash === profileHash),
+				{
+					profileHash,
+					machine: {
+						os: 'linux',
+						arch: 'x64',
+						libc: 'glibc',
+						cpuModel: 'Dashboard CPU',
+						cpuCores: 8,
+						memoryBytes: 16 * 1024 ** 3,
+						storage: { fsType: 'ext4', device: 'internal' },
+					},
+					runs: 4,
+					lastSubmittedAt: new Date(started + 4).toISOString(),
+					runtimes: [{ name: 'node', major: 24, runs: 4 }],
+				}
+			);
 			assert.ok((await rateLimitKeys()).some((key) => /^read-address:[0-9a-f.:/]+:\d+$/.test(key)));
 		});
 

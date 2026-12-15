@@ -174,10 +174,14 @@ export const runStore: RunStore & {
 			)
 		);
 	},
-	/** One past the row budget, so the window can tell it stopped short. */
+	/**
+	 * Visible runs newest first, one past the row budget so the window can tell it stopped short. The
+	 * prefix condition on the sort attribute makes the scan a reverse range over `1:` keys alone.
+	 */
 	recent(context) {
 		return runs().search(
 			{
+				conditions: [{ attribute: 'visibleOrder', comparator: 'starts_with', value: '1:' }],
 				sort: { attribute: 'visibleOrder', descending: true },
 				limit: MAX_READ_RUNS + 1,
 				select: WINDOW_SELECT,

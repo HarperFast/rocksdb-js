@@ -94,24 +94,23 @@ async function offered(list: WindowRow[], take = (_row: WindowRow) => true) {
 }
 
 suite('scanWindow', () => {
-	test('offers visible rows and stops at the first hidden one', async () => {
+	test('skips a row whose hidden disagrees with its visible key', async () => {
 		const scan = await offered([
 			row('a', 3),
-			row('b', 2),
-			row('c', 1, { hidden: true }),
+			row('b', 2, { hidden: true }),
+			row('c', 1, { hidden: undefined as unknown as boolean }),
 			row('d', 0),
 		]);
-		assert.deepStrictEqual(scan.ids, ['a', 'b']);
+		assert.deepStrictEqual(scan.ids, ['a', 'd']);
 		assert.strictEqual(scan.truncated, false);
-		assert.strictEqual(scan.oldest?.submittedAt, 2);
+		assert.strictEqual(scan.oldest?.submittedAt, 0);
 	});
 
-	test('treats a row without a boolean hidden as not visible', async () => {
-		const scan = await offered([
-			row('a', 2),
-			row('b', 1, { hidden: undefined as unknown as boolean }),
-		]);
-		assert.deepStrictEqual(scan.ids, ['a']);
+	test('a skipped lookahead row still reports the window as cut short', async () => {
+		const list = Array.from({ length: MAX_READ_RUNS }, (_, i) => row(`r${i}`, MAX_READ_RUNS - i));
+		const scan = await offered([...list, row('stale', 0, { hidden: true })]);
+		assert.strictEqual(scan.ids.length, MAX_READ_RUNS);
+		assert.strictEqual(scan.truncated, true);
 	});
 
 	test('a window of exactly the row budget is complete; one more row truncates it', async () => {
@@ -139,21 +138,43 @@ suite('scanWindow', () => {
 		assert.strictEqual(scan.oldest?.submittedAt, 2);
 	});
 
-	test('retains no row it has offered', { skip: !globalThis.gc }, async () => {
-		const references: WeakRef<WindowRow>[] = [];
-		async function* fresh(): AsyncIterable<WindowRow> {
-			for (let i = 0; i < 20; i++) {
-				const created = row(`r${i}`, 100 - i);
-				references.push(new WeakRef(created));
-				yield created;
+	test('closes the source when it stops early', async () => {
+		for (const take of [() => false, () => true]) {
+			let closed = false;
+			async function* source(): AsyncIterable<WindowRow> {
+				try {
+					for (let i = 0; i <= MAX_READ_RUNS + 5; i++) {
+						yield row(`r${i}`, 10_000 - i);
+					}
+				} finally {
+					closed = true;
+				}
 			}
+			await scanWindow(source(), take);
+			assert.ok(closed);
 		}
-		const scan = await scanWindow(fresh(), () => true);
-		await new Promise((resolve) => setImmediate(resolve));
-		globalThis.gc!();
-		assert.ok(references.every((reference) => reference.deref() === undefined));
-		assert.strictEqual(scan.oldest?.submittedAt, 81);
 	});
+
+	test(
+		'releases each offered row while the source is still open',
+		{ skip: !globalThis.gc },
+		async () => {
+			const references: WeakRef<WindowRow>[] = [];
+			let alive = -1;
+			async function* source(): AsyncIterable<WindowRow> {
+				for (let i = 0; i < 20; i++) {
+					const created = row(`r${i}`, 100 - i);
+					references.push(new WeakRef(created));
+					yield created;
+				}
+				await new Promise((resolve) => setImmediate(resolve));
+				globalThis.gc!();
+				alive = references.slice(0, -1).filter((reference) => reference.deref()).length;
+			}
+			await scanWindow(source(), () => true);
+			assert.strictEqual(alive, 0);
+		}
+	);
 });
 
 suite('readProfiles', () => {

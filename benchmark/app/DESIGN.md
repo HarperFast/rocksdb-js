@@ -32,10 +32,13 @@ as a sub-path, and `Runs.post` dispatches on it.
 ## Dashboard reads scan one bounded window by `visibleOrder`
 
 `visibleOrder` is `1:` (visible) or `0:` (hidden), the zero-padded `submittedAt`, then the run id,
-and is indexed. A descending, condition-free search on it walks visible runs newest first and stops
-at its `limit`, so `runStore.recent` costs at most `MAX_READ_RUNS + 1` records however many are
-stored; adding a condition or sorting on another attribute lets Harper read past the limit before
-sorting. `scanWindow` stops at the first hidden row and hands each row to the route's accumulator
-rather than collecting the window, so a request retains one row and its response, not up to 100,000
-decoded results. The key is valid only while it agrees with `hidden`, so both writers of `hidden`,
-`runRecord` at insert and `runStore.setHidden`, set the two together.
+and is indexed. `runStore.recent` searches it with a `starts_with '1:'` condition and a descending
+sort on the same attribute, which Harper runs as one reverse range over visible keys that stops at
+its `limit`, so a read costs at most `MAX_READ_RUNS + 1` records however many are stored. A
+condition on any other attribute, or a sort on one, lets Harper read past the limit before sorting.
+The key is valid only while it agrees with `hidden`, so both writers of `hidden`, `runRecord` at
+insert and `runStore.setHidden`, set the two together; `scanWindow` skips a row whose `hidden`
+disagrees rather than trusting it. `scanWindow` hands each row to the route's accumulator instead of
+collecting the window: profiles keep per-profile counts, series keep three numbers per accepted
+result (at most `3 * MAX_READ_RESULTS`) and a response held under `MAX_SERIES_BYTES`, never the
+decoded rows.

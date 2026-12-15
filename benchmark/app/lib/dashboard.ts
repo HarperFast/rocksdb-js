@@ -5,8 +5,7 @@ import type { RunRecord, RunRecordResult } from './runs.ts';
 /**
  * The public dashboard reads. Both answer from one window of the newest visible runs, bounded by
  * rows and by stored result entries, and say so when the window stopped short of history. Rows are
- * folded into the response as they stream, so a read retains one row and the response, never the
- * window.
+ * folded into per-route accumulators as they stream; no read collects the window's rows.
  */
 export const DASHBOARD_ROUTES = {
 	/** GET, public. */
@@ -119,20 +118,22 @@ interface WindowScan {
 }
 
 /**
- * Offers `take` each row of `rows` (visible runs newest first, plus a lookahead row past the row
- * budget) until a window budget is reached or `take` refuses a row. A row that is not visible ends
- * the window: the store's order puts every hidden run after the visible ones.
+ * Offers `take` each visible row of `rows` (newest first, plus a lookahead row past the row budget)
+ * until a window budget is reached or `take` refuses a row. The store yields only `1:` keys, so a row
+ * whose `hidden` disagrees is stale and skipped rather than trusted.
  */
 export async function scanWindow(
 	rows: AsyncIterable<WindowRow>,
 	take: (row: WindowRow) => boolean
 ): Promise<WindowScan> {
+	let seen = 0;
 	let runs = 0;
 	let results = 0;
 	let oldest: WindowScan['oldest'];
 	for await (const row of rows) {
+		seen++;
 		if (row.hidden !== false) {
-			break;
+			continue;
 		}
 		const entries = Array.isArray(row.results) ? row.results.length : 0;
 		if (runs === MAX_READ_RUNS || results + entries > MAX_READ_RESULTS || !take(row)) {
@@ -142,7 +143,7 @@ export async function scanWindow(
 		results += entries;
 		oldest = { submittedAt: row.submittedAt };
 	}
-	return { truncated: false, oldest };
+	return { truncated: seen > MAX_READ_RUNS, oldest };
 }
 
 function coverage({ truncated, oldest }: WindowScan): Coverage {
