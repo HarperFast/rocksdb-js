@@ -9,15 +9,20 @@ function deferred() {
 	return { promise, resolve };
 }
 
+const isBusy = (error: unknown) =>
+	error instanceof ApiError && error.statusCode === 503 && error.code === 'busy';
+
+const roomy = { running: 2, queued: 1, perSubject: 10, maxWaitMs: 60_000 };
+
 suite('createGate', () => {
 	test('runs at most the limit at once, queues the rest in order, and refuses past the queue', async () => {
-		const gate = createGate(2, 1, 60_000);
+		const gate = createGate(roomy);
 		const blockers = [deferred(), deferred(), deferred()];
 		let active = 0;
 		let peak = 0;
 		const order: number[] = [];
 		const task = (index: number) =>
-			gate.run(async () => {
+			gate.run(undefined, async () => {
 				active++;
 				peak = Math.max(peak, active);
 				await blockers[index].promise;
@@ -27,8 +32,8 @@ suite('createGate', () => {
 			});
 		const results = [task(0), task(1), task(2)];
 		await assert.rejects(
-			gate.run(async () => 3),
-			(error) => error instanceof ApiError && error.statusCode === 503 && error.code === 'busy'
+			gate.run(undefined, async () => 3),
+			isBusy
 		);
 		blockers[1].resolve();
 		blockers[0].resolve();
@@ -36,29 +41,45 @@ suite('createGate', () => {
 		assert.deepStrictEqual(await Promise.all(results), [0, 1, 2]);
 		assert.strictEqual(peak, 2);
 		assert.deepStrictEqual(order, [1, 0, 2]);
-		assert.strictEqual(await gate.run(async () => 'free'), 'free');
+		assert.strictEqual(await gate.run(undefined, async () => 'free'), 'free');
 	});
 
 	test('a failing task releases its slot', async () => {
-		const gate = createGate(1, 0, 60_000);
+		const gate = createGate({ ...roomy, running: 1, queued: 0 });
 		await assert.rejects(
-			gate.run(async () => Promise.reject(new Error('boom'))),
+			gate.run('a', async () => Promise.reject(new Error('boom'))),
 			/boom/
 		);
-		assert.strictEqual(await gate.run(async () => 1), 1);
+		assert.strictEqual(await gate.run('a', async () => 1), 1);
 	});
 
 	test('a queued task that waits past the bound is refused and gives up its place', async () => {
-		const gate = createGate(1, 2, 20);
+		const gate = createGate({ ...roomy, running: 1, queued: 2, maxWaitMs: 20 });
 		const blocker = deferred();
-		const holding = gate.run(() => blocker.promise);
+		const holding = gate.run(undefined, () => blocker.promise);
 		await assert.rejects(
-			gate.run(async () => 'late'),
-			(error) => error instanceof ApiError && error.statusCode === 503
+			gate.run(undefined, async () => 'late'),
+			isBusy
 		);
-		const queued = gate.run(async () => 'next');
+		const queued = gate.run(undefined, async () => 'next');
 		blocker.resolve();
 		await holding;
 		assert.strictEqual(await queued, 'next');
+	});
+
+	test('one subject holds at most its share; others still queue', async () => {
+		const gate = createGate({ ...roomy, running: 1, queued: 5, perSubject: 2 });
+		const blocker = deferred();
+		const first = gate.run('a', () => blocker.promise);
+		const second = gate.run('a', async () => 'a2');
+		await assert.rejects(
+			gate.run('a', async () => 'a3'),
+			isBusy
+		);
+		const other = gate.run('b', async () => 'b');
+		blocker.resolve();
+		await first;
+		assert.deepStrictEqual(await Promise.all([second, other]), ['a2', 'b']);
+		assert.strictEqual(await gate.run('a', async () => 'again'), 'again');
 	});
 });

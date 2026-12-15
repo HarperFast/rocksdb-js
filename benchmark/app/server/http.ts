@@ -36,7 +36,7 @@ export async function respond(handler: () => Promise<Response>): Promise<Respons
 		return await handler();
 	} catch (error) {
 		if (error instanceof ApiError) {
-			if (error.statusCode >= 500) {
+			if (error.statusCode >= 500 && error.code !== 'busy') {
 				logger.error?.(`Request refused: ${error.message}`, error.cause);
 			}
 			return errorResponse(error.statusCode, error.code, error.message);

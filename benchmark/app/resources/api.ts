@@ -3,7 +3,7 @@ import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
 import { createGate } from '../lib/gate.ts';
 import { isRecord } from '../lib/http.ts';
-import { RATE_RULES, reserve, reserveForAddress } from '../lib/rate-limit.ts';
+import { RATE_RULES, addressSubject, reserve, reserveForAddress } from '../lib/rate-limit.ts';
 import { parseStatusQuery, readStatus } from '../lib/status.ts';
 import { requireMember, submitRun } from '../lib/submit.ts';
 import { authenticate } from '../server/auth.ts';
@@ -161,11 +161,19 @@ async function reserveRead(context: RequestContext): Promise<void> {
 	);
 }
 
+const dashboardReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWaitMs: 5000 });
+
 /**
  * Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. It
- * admits before the quota write, so a refused burst spends neither quota nor a counter transaction.
+ * admits before the quota write, so a refused burst spends neither quota nor a counter transaction,
+ * and keys the per-client share by the same subject as the quota.
  */
-const dashboardReads = createGate(2, 32, 5000);
+function dashboardRead(context: RequestContext, work: () => Promise<Response>): Promise<Response> {
+	return dashboardReads.run(context.ip ? addressSubject(context.ip) : undefined, async () => {
+		await reserveRead(context);
+		return work();
+	});
+}
 
 export class Profiles extends ApiResource {
 	static path = DASHBOARD_ROUTES.profiles;
@@ -173,10 +181,9 @@ export class Profiles extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			requireExactPath(target);
-			return dashboardReads.run(async () => {
-				await reserveRead(context);
-				return json(200, await inTransaction((txn) => readProfiles(runStore.recent(txn))));
-			});
+			return dashboardRead(context, async () =>
+				json(200, await inTransaction((txn) => readProfiles(runStore.recent(txn))))
+			);
 		});
 	}
 }
@@ -188,10 +195,9 @@ export class Series extends ApiResource {
 		return respond(async () => {
 			requireExactPath(target);
 			const query = parseSeriesQuery(target);
-			return dashboardReads.run(async () => {
-				await reserveRead(context);
-				return json(200, await inTransaction((txn) => readSeries(runStore.recent(txn), query)));
-			});
+			return dashboardRead(context, async () =>
+				json(200, await inTransaction((txn) => readSeries(runStore.recent(txn), query)))
+			);
 		});
 	}
 }
