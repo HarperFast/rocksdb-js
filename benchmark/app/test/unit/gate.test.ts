@@ -22,7 +22,7 @@ suite('createGate', () => {
 		let peak = 0;
 		const order: number[] = [];
 		const task = (index: number) =>
-			gate.run(undefined, async () => {
+			gate.run('x', async () => {
 				active++;
 				peak = Math.max(peak, active);
 				await blockers[index].promise;
@@ -32,7 +32,7 @@ suite('createGate', () => {
 			});
 		const results = [task(0), task(1), task(2)];
 		await assert.rejects(
-			gate.run(undefined, async () => 3),
+			gate.run('x', async () => 3),
 			isBusy
 		);
 		blockers[1].resolve();
@@ -41,7 +41,7 @@ suite('createGate', () => {
 		assert.deepStrictEqual(await Promise.all(results), [0, 1, 2]);
 		assert.strictEqual(peak, 2);
 		assert.deepStrictEqual(order, [1, 0, 2]);
-		assert.strictEqual(await gate.run(undefined, async () => 'free'), 'free');
+		assert.strictEqual(await gate.run('x', async () => 'free'), 'free');
 	});
 
 	test('a failing task releases its slot', async () => {
@@ -56,12 +56,12 @@ suite('createGate', () => {
 	test('a queued task that waits past the bound is refused and gives up its place', async () => {
 		const gate = createGate({ ...roomy, running: 1, queued: 2, maxWaitMs: 20 });
 		const blocker = deferred();
-		const holding = gate.run(undefined, () => blocker.promise);
+		const holding = gate.run('x', () => blocker.promise);
 		await assert.rejects(
-			gate.run(undefined, async () => 'late'),
+			gate.run('x', async () => 'late'),
 			isBusy
 		);
-		const queued = gate.run(undefined, async () => 'next');
+		const queued = gate.run('x', async () => 'next');
 		blocker.resolve();
 		await holding;
 		assert.strictEqual(await queued, 'next');

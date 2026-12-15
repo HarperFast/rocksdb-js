@@ -1,13 +1,13 @@
 import { ApiError } from './errors.ts';
 
 interface Gate {
-	run<T>(subject: string | undefined, work: () => Promise<T>): Promise<T>;
+	run<T>(subject: string, work: () => Promise<T>): Promise<T>;
 }
 
 export interface GateLimits {
 	running: number;
 	queued: number;
-	/** Running plus queued tasks one subject may hold; an undefined subject is not limited. */
+	/** Running plus queued tasks one subject may hold. */
 	perSubject: number;
 	maxWaitMs: number;
 }
@@ -29,15 +29,13 @@ export function createGate(limits: GateLimits): Gate {
 	const held = new Map<string, number>();
 	return {
 		async run(subject, work) {
-			if (subject !== undefined && (held.get(subject) ?? 0) >= limits.perSubject) {
+			if ((held.get(subject) ?? 0) >= limits.perSubject) {
 				throw busy();
 			}
 			if (running >= limits.running && waiting.length >= limits.queued) {
 				throw busy();
 			}
-			if (subject !== undefined) {
-				held.set(subject, (held.get(subject) ?? 0) + 1);
-			}
+			held.set(subject, (held.get(subject) ?? 0) + 1);
 			try {
 				if (running >= limits.running) {
 					await new Promise<void>((resolve, reject) => {
@@ -65,13 +63,11 @@ export function createGate(limits: GateLimits): Gate {
 					}
 				}
 			} finally {
-				if (subject !== undefined) {
-					const count = held.get(subject)! - 1;
-					if (count === 0) {
-						held.delete(subject);
-					} else {
-						held.set(subject, count);
-					}
+				const count = held.get(subject)! - 1;
+				if (count === 0) {
+					held.delete(subject);
+				} else {
+					held.set(subject, count);
 				}
 			}
 		},

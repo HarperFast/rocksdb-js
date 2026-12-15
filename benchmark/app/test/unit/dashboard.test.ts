@@ -312,6 +312,21 @@ suite('readSeries', () => {
 		}
 	});
 
+	test('a backfill of an older release does not make its workload current', async () => {
+		const response = await readSeries(
+			rows([
+				row('backfill', 3, { rocksdbJsVersion: '1.0.0', results: [ok('get', 1, 'old')] }),
+				row('new', 2, { rocksdbJsVersion: '2.0.0', results: [ok('get', 1, 'new')] }),
+				row('old', 1, { rocksdbJsVersion: '2.0.0', results: [ok('get', 1, 'old')] }),
+			]),
+			QUERY
+		);
+		assert.deepStrictEqual(
+			response.benchmarks[0].series.map((line) => line.workloadHash),
+			[hash('new'), hash('old')]
+		);
+	});
+
 	test('ignores results without stats, as rows from before the dashboard have', async () => {
 		const legacy = { id: 'get', workloadHash: hash('get'), status: 'ok' } as RunRecordResult;
 		const response = await readSeries(rows([row('a', 1, { results: [legacy] })]), QUERY);

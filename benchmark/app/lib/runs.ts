@@ -35,9 +35,9 @@ export interface RunRecord {
 }
 
 /**
- * The dashboard's index key. Visible runs sort above every hidden one, so a descending scan with no
- * conditions reads visible runs newest first and never spends its budget on hidden ones; Harper
- * would otherwise post-sort a filtered search before applying its limit.
+ * The dashboard's index key. Visible runs carry the `1:` prefix, so a descending range over it reads
+ * visible runs newest first and never spends its budget on hidden ones; Harper would otherwise
+ * post-sort a filtered search before applying its limit.
  */
 export function visibleOrder(hidden: boolean, submittedAt: number, id: string): string {
 	return `${hidden ? 0 : 1}:${String(submittedAt).padStart(15, '0')}:${id}`;

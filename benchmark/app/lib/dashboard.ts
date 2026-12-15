@@ -264,6 +264,8 @@ function pointBytes(version: string): number {
 }
 
 interface Samples {
+	/** The index of the first (newest) row that measured this point; lower is more recent. */
+	newestRow: number;
 	hz: number[];
 	rme: number[];
 	p99: number[];
@@ -291,7 +293,12 @@ function addedBytes(aggregate: Aggregate, results: OkResult[], version: string):
 	return added;
 }
 
-function addSamples(aggregate: Aggregate, results: OkResult[], version: string): void {
+function addSamples(
+	aggregate: Aggregate,
+	results: OkResult[],
+	version: string,
+	rowIndex: number
+): void {
 	for (const { id, workloadHash, stats } of results) {
 		let series = aggregate.get(id);
 		if (!series) {
@@ -305,7 +312,7 @@ function addSamples(aggregate: Aggregate, results: OkResult[], version: string):
 		}
 		let samples = points.get(version);
 		if (!samples) {
-			samples = { hz: [], rme: [], p99: [] };
+			samples = { newestRow: rowIndex, hz: [], rme: [], p99: [] };
 			points.set(version, samples);
 		}
 		samples.hz.push(stats.hz);
@@ -342,6 +349,7 @@ export async function readSeries(
 	query: SeriesQuery
 ): Promise<SeriesResponse> {
 	const aggregate: Aggregate = new Map();
+	let rowIndex = 0;
 	let bytes = jsonBytes({
 		benchmarks: [],
 		truncated: true,
@@ -361,7 +369,7 @@ export async function readSeries(
 			return false;
 		}
 		bytes += added;
-		addSamples(aggregate, results, row.rocksdbJsVersion);
+		addSamples(aggregate, results, row.rocksdbJsVersion, rowIndex++);
 		return true;
 	});
 	const benchmarks = [...aggregate]
@@ -369,21 +377,21 @@ export async function readSeries(
 		.map(([id, series]) => ({
 			id,
 			series: [...series]
-				.map(([workloadHash, points], firstSeen) => ({
-					firstSeen,
-					workloadHash,
-					points: [...points]
-						.sort(([a], [b]) => compareVersions(a, b))
-						.map(([version, samples]) => toPoint(version, samples)),
-				}))
-				// Newest workload first, so a chart's first series is the one current releases measure.
-				// Rows arrive newest first, so on a shared newest release the more recently run one wins.
+				.map(([workloadHash, points]) => {
+					const sorted = [...points].sort(([a], [b]) => compareVersions(a, b));
+					return { workloadHash, sorted };
+				})
+				// Newest workload first, so a chart's first series is the one current releases measure; on
+				// a shared newest release, the one run there most recently.
 				.sort(
 					(a, b) =>
-						compareVersions(b.points.at(-1)!.version, a.points.at(-1)!.version) ||
-						a.firstSeen - b.firstSeen
+						compareVersions(b.sorted.at(-1)![0], a.sorted.at(-1)![0]) ||
+						a.sorted.at(-1)![1].newestRow - b.sorted.at(-1)![1].newestRow
 				)
-				.map(({ workloadHash, points }) => ({ workloadHash, points })),
+				.map(({ workloadHash, sorted }) => ({
+					workloadHash,
+					points: sorted.map(([version, samples]) => toPoint(version, samples)),
+				})),
 		}));
 	return { benchmarks, ...coverage(scan) };
 }

@@ -166,10 +166,10 @@ const dashboardReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWa
 /**
  * Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. It
  * admits before the quota write, so a refused burst spends neither quota nor a counter transaction,
- * and keys the per-client share by the same subject as the quota.
+ * and keys the per-client share by the same subject as the quota; requests with no address share one.
  */
 function dashboardRead(context: RequestContext, work: () => Promise<Response>): Promise<Response> {
-	return dashboardReads.run(context.ip ? addressSubject(context.ip) : undefined, async () => {
+	return dashboardReads.run(context.ip ? addressSubject(context.ip) : 'unaddressed', async () => {
 		await reserveRead(context);
 		return work();
 	});
