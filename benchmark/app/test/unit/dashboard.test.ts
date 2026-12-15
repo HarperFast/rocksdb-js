@@ -106,6 +106,16 @@ suite('scanWindow', () => {
 		assert.strictEqual(scan.oldest?.submittedAt, 0);
 	});
 
+	test('a skipped row still spends the result budget it was decoded against', async () => {
+		const results = Array.from({ length: 2000 }, (_, i) => ok(`b${i}`, 1));
+		const stale = Array.from({ length: MAX_READ_RESULTS / 2000 }, (_, i) =>
+			row(`s${i}`, 1000 - i, { hidden: true, results })
+		);
+		const scan = await offered([...stale, row('late', 0)]);
+		assert.deepStrictEqual(scan.ids, []);
+		assert.strictEqual(scan.truncated, true);
+	});
+
 	test('a skipped lookahead row still reports the window as cut short', async () => {
 		const list = Array.from({ length: MAX_READ_RUNS }, (_, i) => row(`r${i}`, MAX_READ_RUNS - i));
 		const scan = await offered([...list, row('stale', 0, { hidden: true })]);

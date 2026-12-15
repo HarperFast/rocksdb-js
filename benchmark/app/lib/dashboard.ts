@@ -130,15 +130,19 @@ export async function scanWindow(
 	let oldest: WindowScan['oldest'];
 	for await (const row of rows) {
 		seen++;
+		// Charged before the visibility check: a skipped row was decoded all the same.
+		const entries = Array.isArray(row.results) ? row.results.length : 0;
+		if (results + entries > MAX_READ_RESULTS) {
+			return { truncated: true, oldest };
+		}
+		results += entries;
 		if (row.hidden !== false) {
 			continue;
 		}
-		const entries = Array.isArray(row.results) ? row.results.length : 0;
-		if (runs === MAX_READ_RUNS || results + entries > MAX_READ_RESULTS || !take(row)) {
+		if (runs === MAX_READ_RUNS || !take(row)) {
 			return { truncated: true, oldest };
 		}
 		runs++;
-		results += entries;
 		oldest = { submittedAt: row.submittedAt };
 	}
 	return { truncated: seen > MAX_READ_RUNS, oldest };

@@ -161,8 +161,11 @@ async function reserveRead(context: RequestContext): Promise<void> {
 	);
 }
 
-/** Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. */
-const dashboardReads = createGate(2, 32);
+/**
+ * Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. It
+ * admits before the quota write, so a refused burst spends neither quota nor a counter transaction.
+ */
+const dashboardReads = createGate(2, 32, 5000);
 
 export class Profiles extends ApiResource {
 	static path = DASHBOARD_ROUTES.profiles;
@@ -170,11 +173,10 @@ export class Profiles extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			requireExactPath(target);
-			await reserveRead(context);
-			const body = await dashboardReads.run(() =>
-				inTransaction((context) => readProfiles(runStore.recent(context)))
-			);
-			return json(200, body);
+			return dashboardReads.run(async () => {
+				await reserveRead(context);
+				return json(200, await inTransaction((txn) => readProfiles(runStore.recent(txn))));
+			});
 		});
 	}
 }
@@ -186,11 +188,10 @@ export class Series extends ApiResource {
 		return respond(async () => {
 			requireExactPath(target);
 			const query = parseSeriesQuery(target);
-			await reserveRead(context);
-			const body = await dashboardReads.run(() =>
-				inTransaction((context) => readSeries(runStore.recent(context), query))
-			);
-			return json(200, body);
+			return dashboardReads.run(async () => {
+				await reserveRead(context);
+				return json(200, await inTransaction((txn) => readSeries(runStore.recent(txn), query)));
+			});
 		});
 	}
 }

@@ -11,7 +11,7 @@ function deferred() {
 
 suite('createGate', () => {
 	test('runs at most the limit at once, queues the rest in order, and refuses past the queue', async () => {
-		const gate = createGate(2, 1);
+		const gate = createGate(2, 1, 60_000);
 		const blockers = [deferred(), deferred(), deferred()];
 		let active = 0;
 		let peak = 0;
@@ -40,11 +40,25 @@ suite('createGate', () => {
 	});
 
 	test('a failing task releases its slot', async () => {
-		const gate = createGate(1, 0);
+		const gate = createGate(1, 0, 60_000);
 		await assert.rejects(
 			gate.run(async () => Promise.reject(new Error('boom'))),
 			/boom/
 		);
 		assert.strictEqual(await gate.run(async () => 1), 1);
+	});
+
+	test('a queued task that waits past the bound is refused and gives up its place', async () => {
+		const gate = createGate(1, 2, 20);
+		const blocker = deferred();
+		const holding = gate.run(() => blocker.promise);
+		await assert.rejects(
+			gate.run(async () => 'late'),
+			(error) => error instanceof ApiError && error.statusCode === 503
+		);
+		const queued = gate.run(async () => 'next');
+		blocker.resolve();
+		await holding;
+		assert.strictEqual(await queued, 'next');
 	});
 });
