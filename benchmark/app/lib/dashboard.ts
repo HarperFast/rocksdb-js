@@ -1,0 +1,379 @@
+import type { ProfileFields } from '../shared/rules.ts';
+import { ApiError } from './errors.ts';
+import type { RunRecord, RunRecordResult } from './runs.ts';
+
+/**
+ * The public dashboard reads. Both answer from one window of the newest visible runs, bounded by
+ * rows and by stored result entries, and say so when the window stopped short of history.
+ */
+export const DASHBOARD_ROUTES = {
+	/** GET, public. */
+	profiles: '/api/v1/profiles',
+	/** GET, public: `?profileHash=&runtime=&runtimeMajor=`. */
+	series: '/api/v1/series',
+} as const;
+
+export const MAX_READ_RUNS = 500;
+/** A run holds at most 2,000 results (result.v1.json), so a window always takes its first run. */
+export const MAX_READ_RESULTS = 100_000;
+/** Above the largest single run's points, so a series always takes its first matching run. */
+export const MAX_SERIES_BYTES = 4 * 1024 * 1024;
+
+export type WindowRow = Pick<
+	RunRecord,
+	| 'id'
+	| 'profileHash'
+	| 'machine'
+	| 'rocksdbJsVersion'
+	| 'runtimeName'
+	| 'runtimeMajor'
+	| 'results'
+	| 'hidden'
+	| 'submittedAt'
+>;
+
+export const WINDOW_SELECT: ReadonlyArray<keyof WindowRow> = [
+	'id',
+	'profileHash',
+	'machine',
+	'rocksdbJsVersion',
+	'runtimeName',
+	'runtimeMajor',
+	'results',
+	'hidden',
+	'submittedAt',
+];
+
+interface Coverage {
+	/** The window or a response budget stopped before the oldest visible run. */
+	truncated: boolean;
+	/** ISO time of the oldest run included, when `truncated`; otherwise null. */
+	coveredFrom: string | null;
+}
+
+export interface ProfileSummary {
+	profileHash: string;
+	machine: ProfileFields | null;
+	runs: number;
+	lastSubmittedAt: string;
+	runtimes: Array<{ name: 'node' | 'bun'; major: number; runs: number }>;
+}
+
+export interface ProfilesResponse extends Coverage {
+	profiles: ProfileSummary[];
+}
+
+export interface SeriesPoint {
+	version: string;
+	runs: number;
+	hz: { median: number; min: number; max: number };
+	/** Median of the runs' throughput rme (%). */
+	rme: number;
+	/** Median of the runs' latency p99 (ms). */
+	p99: number;
+}
+
+export interface SeriesResponse extends Coverage {
+	benchmarks: Array<{
+		id: string;
+		series: Array<{ workloadHash: string; points: SeriesPoint[] }>;
+	}>;
+}
+
+export interface SeriesQuery {
+	profileHash: string;
+	runtime: 'node' | 'bun';
+	runtimeMajor: number;
+}
+
+interface QueryParameters {
+	get(name: string): string | null;
+}
+
+function invalid(message: string): ApiError {
+	return new ApiError(400, 'invalid-request', message);
+}
+
+export function parseSeriesQuery(parameters: QueryParameters): SeriesQuery {
+	const profileHash = parameters.get('profileHash') ?? '';
+	if (!/^[0-9a-f]{64}$/.test(profileHash)) {
+		throw invalid('profileHash must be 64 lowercase hex digits');
+	}
+	const runtime = parameters.get('runtime');
+	if (runtime !== 'node' && runtime !== 'bun') {
+		throw invalid('runtime must be node or bun');
+	}
+	const runtimeMajor = parameters.get('runtimeMajor') ?? '';
+	if (!/^(0|[1-9]\d{0,8})$/.test(runtimeMajor)) {
+		throw invalid('runtimeMajor must be an integer from 0 to 999999999');
+	}
+	return { profileHash, runtime, runtimeMajor: Number(runtimeMajor) };
+}
+
+interface Window {
+	rows: WindowRow[];
+	truncated: boolean;
+}
+
+/**
+ * Takes whole rows from `rows` (visible runs newest first, plus a lookahead row past the row
+ * budget) until a budget is reached. A row that is not visible ends the window: the store's order
+ * puts every hidden run after the visible ones.
+ */
+export async function readWindow(rows: AsyncIterable<WindowRow>): Promise<Window> {
+	const taken: WindowRow[] = [];
+	let results = 0;
+	for await (const row of rows) {
+		if (row.hidden !== false) {
+			break;
+		}
+		const entries = Array.isArray(row.results) ? row.results.length : 0;
+		if (taken.length === MAX_READ_RUNS || results + entries > MAX_READ_RESULTS) {
+			return { rows: taken, truncated: true };
+		}
+		results += entries;
+		taken.push(row);
+	}
+	return { rows: taken, truncated: false };
+}
+
+function coveredFrom(truncated: boolean, oldest: WindowRow | undefined): string | null {
+	return truncated && oldest ? new Date(oldest.submittedAt).toISOString() : null;
+}
+
+function machineOf(row: WindowRow): ProfileFields | null {
+	const machine = row.machine;
+	if (!machine) {
+		return null;
+	}
+	return {
+		os: machine.os,
+		arch: machine.arch,
+		libc: machine.libc,
+		cpuModel: machine.cpuModel,
+		cpuCores: machine.cpuCores,
+		memoryBytes: machine.memoryBytes,
+		storage: { fsType: machine.storage.fsType, device: machine.storage.device },
+	};
+}
+
+export function buildProfiles(window: Window): ProfilesResponse {
+	const profiles = new Map<string, ProfileSummary & { runtimeRuns: Map<string, number> }>();
+	for (const row of window.rows) {
+		let profile = profiles.get(row.profileHash);
+		if (!profile) {
+			profile = {
+				profileHash: row.profileHash,
+				machine: null,
+				runs: 0,
+				lastSubmittedAt: new Date(row.submittedAt).toISOString(),
+				runtimes: [],
+				runtimeRuns: new Map(),
+			};
+			profiles.set(row.profileHash, profile);
+		}
+		profile.runs++;
+		profile.machine ??= machineOf(row);
+		if (row.runtimeMajor !== undefined) {
+			const key = `${row.runtimeName}:${row.runtimeMajor}`;
+			profile.runtimeRuns.set(key, (profile.runtimeRuns.get(key) ?? 0) + 1);
+		}
+	}
+	const list = [...profiles.values()].map(({ runtimeRuns, ...profile }) => ({
+		...profile,
+		runtimes: [...runtimeRuns]
+			.map(([key, runs]) => {
+				const [name, major] = key.split(':');
+				return { name: name as 'node' | 'bun', major: Number(major), runs };
+			})
+			.sort((a, b) => a.name.localeCompare(b.name) || b.major - a.major),
+	}));
+	list.sort(
+		(a, b) =>
+			b.lastSubmittedAt.localeCompare(a.lastSubmittedAt) ||
+			a.profileHash.localeCompare(b.profileHash)
+	);
+	return {
+		profiles: list,
+		truncated: window.truncated,
+		coveredFrom: coveredFrom(window.truncated, window.rows.at(-1)),
+	};
+}
+
+function parseVersion(version: string): number[] | undefined {
+	const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+	return match ? match.slice(1).map(Number) : undefined;
+}
+
+/** Stable versions in release order, then anything else in code-unit order; total and non-throwing. */
+export function compareVersions(a: string, b: string): number {
+	const left = parseVersion(a);
+	const right = parseVersion(b);
+	if (left && right) {
+		return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
+	}
+	if (left || right) {
+		return left ? -1 : 1;
+	}
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+export function median(values: readonly number[]): number {
+	const sorted = [...values].sort((a, b) => a - b);
+	const middle = sorted.length >> 1;
+	if (sorted.length % 2 === 1) {
+		return sorted[middle];
+	}
+	const low = sorted[middle - 1];
+	const high = sorted[middle];
+	const sum = low + high;
+	return Number.isFinite(sum) ? sum / 2 : low / 2 + high / 2;
+}
+
+type OkResult = Extract<RunRecordResult, { status: 'ok' }>;
+
+function measured(row: WindowRow): OkResult[] {
+	const results = Array.isArray(row.results) ? row.results : [];
+	return results.filter((result): result is OkResult => result.status === 'ok' && !!result.stats);
+}
+
+const WORST_NUMBER = -Number.MAX_VALUE;
+
+function jsonBytes(value: unknown): number {
+	return Buffer.byteLength(JSON.stringify(value)) + 1;
+}
+
+function pointBytes(version: string): number {
+	return jsonBytes({
+		version,
+		runs: MAX_READ_RUNS,
+		hz: { median: WORST_NUMBER, min: WORST_NUMBER, max: WORST_NUMBER },
+		rme: WORST_NUMBER,
+		p99: WORST_NUMBER,
+	} satisfies SeriesPoint);
+}
+
+interface Samples {
+	hz: number[];
+	rme: number[];
+	p99: number[];
+}
+
+type Aggregate = Map<string, Map<string, Map<string, Samples>>>;
+
+/** The bytes `results` of `version` would add to the response, counting each new entry at its largest. */
+function addedBytes(aggregate: Aggregate, results: OkResult[], version: string): number {
+	let added = 0;
+	for (const { id, workloadHash } of results) {
+		const series = aggregate.get(id);
+		const points = series?.get(workloadHash);
+		if (!series) {
+			added += jsonBytes({ id, series: [] });
+		}
+		if (!points) {
+			added += jsonBytes({ workloadHash, points: [] });
+		}
+		if (!points?.has(version)) {
+			added += pointBytes(version);
+		}
+	}
+	return added;
+}
+
+function addSamples(aggregate: Aggregate, results: OkResult[], version: string): void {
+	for (const { id, workloadHash, stats } of results) {
+		let series = aggregate.get(id);
+		if (!series) {
+			series = new Map();
+			aggregate.set(id, series);
+		}
+		let points = series.get(workloadHash);
+		if (!points) {
+			points = new Map();
+			series.set(workloadHash, points);
+		}
+		let samples = points.get(version);
+		if (!samples) {
+			samples = { hz: [], rme: [], p99: [] };
+			points.set(version, samples);
+		}
+		samples.hz.push(stats.hz);
+		samples.rme.push(stats.rme);
+		samples.p99.push(stats.p99);
+	}
+}
+
+function toPoint(version: string, samples: Samples): SeriesPoint {
+	return {
+		version,
+		runs: samples.hz.length,
+		hz: {
+			median: median(samples.hz),
+			min: Math.min(...samples.hz),
+			max: Math.max(...samples.hz),
+		},
+		rme: median(samples.rme),
+		p99: median(samples.p99),
+	};
+}
+
+function byCodeUnit(a: string, b: string): number {
+	return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * Per benchmark, per workload hash, per release: the matching runs' aggregate. Runs are taken whole,
+ * newest first, until the next would push the response past `MAX_SERIES_BYTES`.
+ */
+export function buildSeries(window: Window, query: SeriesQuery): SeriesResponse {
+	const aggregate: Aggregate = new Map();
+	let bytes = jsonBytes({
+		benchmarks: [],
+		truncated: true,
+		coveredFrom: new Date(0).toISOString(),
+	});
+	let oldestTaken: WindowRow | undefined;
+	let stoppedByBytes = false;
+	for (const row of window.rows) {
+		if (
+			row.profileHash !== query.profileHash ||
+			row.runtimeName !== query.runtime ||
+			row.runtimeMajor !== query.runtimeMajor
+		) {
+			continue;
+		}
+		const results = measured(row);
+		const added = addedBytes(aggregate, results, row.rocksdbJsVersion);
+		if (bytes + added > MAX_SERIES_BYTES) {
+			stoppedByBytes = true;
+			break;
+		}
+		bytes += added;
+		oldestTaken = row;
+		addSamples(aggregate, results, row.rocksdbJsVersion);
+	}
+	const benchmarks = [...aggregate]
+		.sort(([a], [b]) => byCodeUnit(a, b))
+		.map(([id, series]) => ({
+			id,
+			series: [...series]
+				.map(([workloadHash, points]) => ({
+					workloadHash,
+					points: [...points]
+						.sort(([a], [b]) => compareVersions(a, b))
+						.map(([version, samples]) => toPoint(version, samples)),
+				}))
+				// Newest workload first, so a chart's first series is the one current releases measure.
+				.sort(
+					(a, b) =>
+						compareVersions(b.points.at(-1)!.version, a.points.at(-1)!.version) ||
+						byCodeUnit(a.workloadHash, b.workloadHash)
+				),
+		}));
+	const truncated = window.truncated || stoppedByBytes;
+	return {
+		benchmarks,
+		truncated,
+		coveredFrom: coveredFrom(truncated, stoppedByBytes ? oldestTaken : window.rows.at(-1)),
+	};
+}

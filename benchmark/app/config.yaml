@@ -7,6 +7,11 @@ graphqlSchema:
 jsResource:
   files: resources/*.ts
 rest: true
+# The dashboard: only web/ is served, at the site root. Unmatched GETs fall through to the API.
+static:
+  files: 'web/**'
+  urlPath: '/'
+  index: true
 # Each setting the app reads (lib/settings.ts SETTING_NAMES). Secrets are granted to this component
 # in Harper's secrets store; a declared name also falls back to the process environment.
 env:

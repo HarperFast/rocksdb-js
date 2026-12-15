@@ -195,6 +195,7 @@ describe('readStatus', () => {
 			id: `${i}`.padStart(512, 'x'),
 			workloadHash: 'h'.repeat(64),
 			status: 'ok' as const,
+			stats: { hz: 1, rme: 1, p99: 1 },
 		}));
 		const summaryBytes = Buffer.byteLength(JSON.stringify(runSummary(run('x', { results }))));
 		const fit = Math.floor(MAX_STATUS_RESPONSE_BYTES / summaryBytes);

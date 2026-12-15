@@ -20,6 +20,7 @@ const SOURCES = [
 	'resources',
 	'server',
 	'shared',
+	'web',
 ];
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 

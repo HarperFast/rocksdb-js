@@ -25,6 +25,9 @@ export const RATE_RULES = {
 	submit: { scope: 'submit', limit: 120, windowMs: HOUR },
 	statusAddress: { scope: 'status-address', limit: 300, windowMs: HOUR },
 	statusUnaddressed: { scope: 'status-unaddressed', limit: 1200, windowMs: HOUR },
+	/** The dashboard's profiles and series reads; a view makes one to three. */
+	readAddress: { scope: 'read-address', limit: 600, windowMs: HOUR },
+	readUnaddressed: { scope: 'read-unaddressed', limit: 2400, windowMs: HOUR },
 } as const satisfies Record<string, RateRule>;
 
 export const LONGEST_WINDOW_MS = DAY;

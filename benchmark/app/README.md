@@ -1,8 +1,9 @@
 # rocksdb-js benchmark results site
 
 A Harper v5 application that verifies and stores benchmark runs submitted by the
-[`@harperfast/rocksdb-js-bench`](../cli/README.md) CLI. It serves the v1 API in
-[`shared/contract.ts`](shared/contract.ts):
+[`@harperfast/rocksdb-js-bench`](../cli/README.md) CLI and charts them on a public dashboard at the
+site root. It serves the v1 API in [`shared/contract.ts`](shared/contract.ts), plus the two
+dashboard reads in [`lib/dashboard.ts`](lib/dashboard.ts):
 
 | Route                              | Auth                 | Purpose                                                                                                              |
 | ---------------------------------- | -------------------- | -------------------------------------------------------------------------------------------------------------------- |
@@ -10,6 +11,8 @@ A Harper v5 application that verifies and stores benchmark runs submitted by the
 | `POST /api/v1/runs`                | token, member        | Submit a result document                                                                                             |
 | `POST /api/v1/runs/{runId}/hidden` | token, member, owner | Hide or unhide one of your runs                                                                                      |
 | `GET /api/v1/status`               | public, rate-limited | The newest matching run for each requested release (at most 200, none repeated)                                      |
+| `GET /api/v1/profiles`             | public, rate-limited | Machine profiles with the runtimes each has runs on, newest first                                                    |
+| `GET /api/v1/series`               | public, rate-limited | Per-release throughput for one profile and runtime major: median, min and max, median rme and p99                    |
 | `GET /api/v1/auth/github`          | public               | The GitHub App's client id for the device flow                                                                       |
 | `POST /api/v1/tokens`              | public, rate-limited | Exchange a device-flow GitHub token for a submit token; `revokeExisting` first revokes every token the account holds |
 | `DELETE /api/v1/tokens/current`    | token                | Revoke the token the request carries                                                                                 |
@@ -24,6 +27,27 @@ Hiding a run also checks membership with GitHub, and `whoami` reports it. A subm
 account has already stored does not: it answers with that run's id and `duplicate: true` before the
 membership check, and stores nothing. Revoking the current token never checks membership.
 
+## Dashboard
+
+`web/` is the whole dashboard: plain browser modules, a stylesheet and `index.html`, served as-is by
+Harper's `static` plugin at `/`. It has no build step and no dependencies, which is why it is
+JavaScript rather than TypeScript; `tsconfig.json` type-checks it with `allowJs`. Only `web/` is
+served: every other GET falls through to the API. The page's Content-Security-Policy allows only
+same-origin scripts, styles and requests, and it renders submitted text with `textContent` only.
+
+- **Trends** charts each benchmark's median throughput by release for one machine profile and
+  runtime major, with a band from the slowest to the fastest run. A benchmark whose workload changed
+  gets one line per workload, newest first.
+- **Compare** puts two profile/runtime selections side by side at a release both measured, as B's
+  median over A's per benchmark and workload.
+
+Both views read one shared window: the newest 500 visible runs, cut short sooner at 100,000 results.
+The scan walks the indexed `visibleOrder` key newest first, so a read costs at most one window
+however many runs are stored. A series response is also capped at 4 MiB, by whole runs. When either
+cap cuts the window, the response says `truncated: true` and `coveredFrom` names the oldest run it
+includes, and the page says how far back it reaches. Rows stored before the dashboard existed have
+no `visibleOrder` or per-result stats and are not shown; resubmit them to chart them.
+
 ## Layout
 
 | Path             | What                                                                                                         |
@@ -35,6 +59,7 @@ membership check, and stores nothing. Revoking the current token never checks me
 | `server/`        | Harper wiring: tables, authentication, responses, settings                                                   |
 | `lib/`           | Harper-free logic: submit checks, token exchange, npm and GitHub clients, rate limits                        |
 | `shared/`        | Generated from `benchmark/cli` by `pnpm sync:bench-app` (contract, rules, result schema). Never edit by hand |
+| `web/`           | The dashboard, served at `/`: browser modules, stylesheet, `index.html`                                      |
 | `test/`          | `unit/` (`node:test`) and `integration/` (a local Harper with mocked GitHub and npm)                         |
 
 The app is an npm project with its own `package-lock.json`, outside the repository's pnpm workspace:
@@ -88,7 +113,11 @@ curl -s -X POST "$ROCKSDB_JS_BENCH_URL/api/v1/tokens" -H 'content-type: applicat
   | node benchmark/cli/dist/src/cli.mjs setup
 node benchmark/cli/dist/src/cli.mjs run --version 2.16.1 --submit
 node benchmark/cli/dist/src/cli.mjs status
+open http://localhost:9926/   # the dashboard
 ```
+
+With a real GitHub App, `npm run dev:stubs -- --tarball <tgz> --npm-only` starts only the npm
+stand-in, and `setup` signs in through the App's device flow as usual.
 
 `AUTHENTICATION_AUTHORIZELOCAL=false` matters: Harper's default runs every loopback request as a
 super user, which would hide the API's own authorization. The two port flags matter too: a fresh

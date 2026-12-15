@@ -1,7 +1,8 @@
+import { MAX_READ_RUNS, WINDOW_SELECT, type WindowRow } from '../lib/dashboard.ts';
 import type { ResultDocument } from '../lib/documents.ts';
 import type { TokenStore } from '../lib/exchange.ts';
 import type { CounterStore } from '../lib/rate-limit.ts';
-import type { RunRecord } from '../lib/runs.ts';
+import { type RunRecord, visibleOrder } from '../lib/runs.ts';
 import type { ManifestCache, RunStore } from '../lib/submit.ts';
 import { isActive, type TokenRecord } from '../lib/tokens.ts';
 import type { StatusQuery } from '../shared/contract.ts';
@@ -142,7 +143,8 @@ export const tokenStore: TokenStore & {
 
 export const runStore: RunStore & {
 	get(id: string): Promise<RunRecord | undefined>;
-	setHidden(id: string, hidden: boolean): Promise<void>;
+	setHidden(run: Pick<RunRecord, 'id' | 'submittedAt'>, hidden: boolean): Promise<void>;
+	recent(context: Context): AsyncIterable<WindowRow>;
 	candidates(query: StatusQuery, version: string, context: Context): AsyncIterable<RunRecord>;
 } = {
 	async exists(id) {
@@ -163,8 +165,25 @@ export const runStore: RunStore & {
 			return true;
 		});
 	},
-	async setHidden(id, hidden) {
-		await inTransaction((context) => runs().patch(id, { hidden }, context));
+	async setHidden(run, hidden) {
+		await inTransaction((context) =>
+			runs().patch(
+				run.id,
+				{ hidden, visibleOrder: visibleOrder(hidden, run.submittedAt, run.id) },
+				context
+			)
+		);
+	},
+	/** One past the row budget, so the window can tell it stopped short. */
+	recent(context) {
+		return runs().search(
+			{
+				sort: { attribute: 'visibleOrder', descending: true },
+				limit: MAX_READ_RUNS + 1,
+				select: WINDOW_SELECT,
+			},
+			context
+		) as AsyncIterable<WindowRow>;
 	},
 	candidates(query, version, context) {
 		const conditions: object[] = [

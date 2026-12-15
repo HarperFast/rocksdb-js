@@ -1,3 +1,10 @@
+import {
+	buildProfiles,
+	buildSeries,
+	DASHBOARD_ROUTES,
+	parseSeriesQuery,
+	readWindow,
+} from '../lib/dashboard.ts';
 import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
 import { isRecord } from '../lib/http.ts';
@@ -88,7 +95,7 @@ async function setHidden(runId: string, data: unknown, context: RequestContext):
 	if (run.githubId !== token.githubId) {
 		throw new ApiError(403, 'not-owner', 'Only the submitter may hide a run');
 	}
-	await runStore.setHidden(runId, body.hidden);
+	await runStore.setHidden(run, body.hidden);
 	const response: HideResponse = { runId, hidden: body.hidden };
 	return json(200, response);
 }
@@ -137,6 +144,51 @@ export class Status extends ApiResource {
 				)
 			);
 			return json(200, response);
+		});
+	}
+}
+
+/** Harper hands a resource every path below its own; these reads answer only their exact path. */
+function requireExactPath(target: RequestTarget): void {
+	const subPath = target.pathname ?? '';
+	if (subPath !== '' && subPath !== '/') {
+		throw new ApiError(404, 'not-found', 'No such route');
+	}
+}
+
+async function reserveRead(context: RequestContext): Promise<void> {
+	await reserveForAddress(
+		counters,
+		RATE_RULES.readAddress,
+		context.ip,
+		Date.now(),
+		RATE_RULES.readUnaddressed
+	);
+}
+
+export class Profiles extends ApiResource {
+	static path = DASHBOARD_ROUTES.profiles;
+
+	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
+		return respond(async () => {
+			requireExactPath(target);
+			await reserveRead(context);
+			const window = await inTransaction((context) => readWindow(runStore.recent(context)));
+			return json(200, buildProfiles(window));
+		});
+	}
+}
+
+export class Series extends ApiResource {
+	static path = DASHBOARD_ROUTES.series;
+
+	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
+		return respond(async () => {
+			requireExactPath(target);
+			const query = parseSeriesQuery(target);
+			await reserveRead(context);
+			const window = await inTransaction((context) => readWindow(runStore.recent(context)));
+			return json(200, buildSeries(window, query));
 		});
 	}
 }

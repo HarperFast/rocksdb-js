@@ -1,7 +1,9 @@
+import { DASHBOARD_ROUTES } from '../../lib/dashboard.ts';
 import { runRecord } from '../../lib/runs.ts';
 import { MAX_STATUS_REQUEST_ROWS } from '../../lib/status.ts';
 import { hashToken } from '../../lib/tokens.ts';
 import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
+import { computeProfileHash } from '../../shared/rules.ts';
 import { hash, resultDocument } from '../fixtures.ts';
 import {
 	Barrier,
@@ -15,6 +17,7 @@ import { MAX_BODY_BYTES, restartSite, type SiteOptions, startSite } from './site
 import { type ContextWithHarper, teardownHarper } from '@harperfast/integration-testing';
 import assert from 'node:assert';
 import { randomBytes } from 'node:crypto';
+import { request as httpRequest } from 'node:http';
 import { after, before, suite, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 
@@ -361,6 +364,198 @@ suite('results API', (suiteContext) => {
 
 		await api('POST', hidePath(aliceRunId), { token: tokens.get(ALICE), body: { hidden: false } });
 		assert.strictEqual((await status(ALICE)).body.releases[0].run.runId, aliceRunId);
+	});
+
+	suite('dashboard', () => {
+		let started: number;
+		const ids = {
+			slow: hash('dash-slow'),
+			mid: hash('dash-mid'),
+			fast: hash('dash-fast'),
+			old: hash('dash-old'),
+		};
+		let profileHash: string;
+
+		function dashboardRun(id: string, version: string, hz: number, offset: number) {
+			const document = resultDocument();
+			document.machine.cpuModel = 'Dashboard CPU';
+			document.machine.profileHash = computeProfileHash(document.machine);
+			document.rocksdbJs.version = version;
+			for (const result of document.results) {
+				if (result.status === 'ok') {
+					result.throughput.mean = hz;
+				}
+			}
+			profileHash = document.machine.profileHash;
+			return runRecord(id, ALICE, 'alice', document, started + offset);
+		}
+
+		function series() {
+			const query = new URLSearchParams({ profileHash, runtime: 'node', runtimeMajor: '24' });
+			return api('GET', `${DASHBOARD_ROUTES.series}?${query}`);
+		}
+
+		async function points() {
+			const response = await series();
+			assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+			const benchmark = response.body.benchmarks.find((b: any) => b.id === 'get > one');
+			return benchmark?.series[0].points ?? [];
+		}
+
+		async function dashboardProfile() {
+			const response = await api('GET', DASHBOARD_ROUTES.profiles);
+			assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+			return response.body.profiles.find((p: any) => p.profileHash === profileHash);
+		}
+
+		async function setHidden(id: string, hidden: boolean) {
+			const response = await api('POST', hidePath(id), {
+				token: tokens.get(ALICE),
+				body: { hidden },
+			});
+			assert.strictEqual(response.status, 200, JSON.stringify(response.body));
+		}
+
+		before(async () => {
+			started = Date.now();
+			await operation({
+				operation: 'insert',
+				database: 'data',
+				table: 'Run',
+				records: [
+					dashboardRun(ids.slow, '2.16.1', 100, 4),
+					dashboardRun(ids.mid, '2.16.1', 200, 3),
+					dashboardRun(ids.fast, '2.16.1', 600, 2),
+					dashboardRun(ids.old, '2.15.0', 50, 1),
+				],
+			});
+		});
+
+		// Owned by Alice so her token can hide them; removed afterwards, since later tests count her runs.
+		after(async () => {
+			await operation({
+				operation: 'delete',
+				database: 'data',
+				table: 'Run',
+				hash_values: Object.values(ids),
+			});
+		});
+
+		test('profiles lists each machine anonymously with exact fields', async () => {
+			const response = await fetch(new URL(DASHBOARD_ROUTES.profiles, ctx.harper.httpURL));
+			assert.strictEqual(response.headers.get('cache-control'), 'no-store');
+			const body: any = await response.json();
+			assert.deepStrictEqual(Object.keys(body).sort(), ['coveredFrom', 'profiles', 'truncated']);
+			// The runtime-major status test stored more of Frank's runs than the window holds.
+			assert.strictEqual(body.truncated, true);
+			assert.ok(Date.parse(body.coveredFrom) < started);
+			assert.deepStrictEqual(body.profiles[0], {
+				profileHash,
+				machine: {
+					os: 'linux',
+					arch: 'x64',
+					libc: 'glibc',
+					cpuModel: 'Dashboard CPU',
+					cpuCores: 8,
+					memoryBytes: 16 * 1024 ** 3,
+					storage: { fsType: 'ext4', device: 'internal' },
+				},
+				runs: 4,
+				lastSubmittedAt: new Date(started + 4).toISOString(),
+				runtimes: [{ name: 'node', major: 24, runs: 4 }],
+			});
+			assert.ok((await rateLimitKeys()).some((key) => /^read-address:[0-9a-f.:/]+:\d+$/.test(key)));
+		});
+
+		test('series aggregates each release from the stored statistics', async () => {
+			assert.deepStrictEqual(await points(), [
+				{ version: '2.15.0', runs: 1, hz: { median: 50, min: 50, max: 50 }, rme: 2, p99: 0.18 },
+				{ version: '2.16.1', runs: 3, hz: { median: 200, min: 100, max: 600 }, rme: 2, p99: 0.18 },
+			]);
+		});
+
+		test('a hide leaves the next read: medians move, a lone point and then the profile go', async () => {
+			await setHidden(ids.fast, true);
+			assert.deepStrictEqual((await points()).at(-1).hz, { median: 150, min: 100, max: 200 });
+			await setHidden(ids.old, true);
+			assert.deepStrictEqual(
+				(await points()).map((p: any) => p.version),
+				['2.16.1']
+			);
+			await setHidden(ids.slow, true);
+			await setHidden(ids.mid, true);
+			assert.strictEqual(await dashboardProfile(), undefined);
+			assert.deepStrictEqual((await series()).body.benchmarks, []);
+			for (const id of Object.values(ids)) {
+				await setHidden(id, false);
+			}
+			assert.strictEqual((await dashboardProfile()).runs, 4);
+			assert.strictEqual((await points()).at(-1).runs, 3);
+		});
+
+		test('status keeps its contract: no statistics or machine', async () => {
+			const run = (await status(ALICE)).body.releases[0].run;
+			assert.deepStrictEqual(Object.keys(run.results[0]).sort(), ['id', 'status', 'workloadHash']);
+			assert.ok(!('machine' in run));
+		});
+
+		test('series refuses a bad query, and neither read answers a sub-path', async () => {
+			const bad = await api(
+				'GET',
+				`${DASHBOARD_ROUTES.series}?profileHash=${profileHash}&runtime=node`
+			);
+			assert.strictEqual(bad.status, 400);
+			assert.strictEqual(bad.body.code, 'invalid-request');
+			for (const path of [`${DASHBOARD_ROUTES.series}/x`, `${DASHBOARD_ROUTES.profiles}/x`]) {
+				const response = await api('GET', path);
+				assert.strictEqual(response.status, 404, path);
+			}
+		});
+
+		test('the page and its modules are served from web/, and nothing else is', async () => {
+			const assets: Record<string, RegExp> = {
+				'/': /^text\/html/,
+				'/app.js': /javascript/,
+				'/chart.js': /javascript/,
+				'/model.js': /javascript/,
+				'/trend-chart.js': /javascript/,
+				'/style.css': /^text\/css/,
+				'/favicon.svg': /^image\/svg\+xml/,
+			};
+			for (const [path, type] of Object.entries(assets)) {
+				const response = await fetch(new URL(path, ctx.harper.httpURL));
+				assert.strictEqual(response.status, 200, path);
+				assert.match(response.headers.get('content-type') ?? '', type, path);
+				await response.arrayBuffer();
+			}
+			const page = await (await fetch(new URL('/', ctx.harper.httpURL))).text();
+			assert.match(page, /<title>rocksdb-js benchmarks<\/title>/);
+			const raw = (path: string) =>
+				new Promise<{ status: number; body: string }>((resolve, reject) => {
+					const url = new URL(ctx.harper.httpURL);
+					httpRequest({ host: url.hostname, port: url.port, path }, (response) => {
+						let body = '';
+						response.setEncoding('utf8');
+						response.on('data', (chunk) => (body += chunk));
+						response.on('end', () => resolve({ status: response.statusCode ?? 0, body }));
+					})
+						.on('error', reject)
+						.end();
+				});
+			for (const path of [
+				'/config.yaml',
+				'/web/index.html',
+				'/lib/dashboard.ts',
+				'/%2e%2e/config.yaml',
+				'/../config.yaml',
+				'/api/v1/unknown',
+			]) {
+				const response = await raw(path);
+				assert.notStrictEqual(response.status, 200, path);
+				assert.ok(!response.body.includes('jsResource'), path);
+				assert.ok(!response.body.includes('<title>'), path);
+			}
+		});
 	});
 
 	test('submissions that fail verification store nothing', async () => {

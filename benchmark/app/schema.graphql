@@ -8,6 +8,8 @@ type Run @table {
 	login: String
 	profileHash: String @indexed
 	machineId: String
+	"The profile fields the hash covers (lib/runs.ts)."
+	machine: Any
 	rocksdbJsVersion: String @indexed
 	runtimeName: String @indexed
 	runtimeVersion: String
@@ -18,6 +20,8 @@ type Run @table {
 	hidden: Boolean
 	"Epoch milliseconds."
 	submittedAt: Long @indexed
+	"Visible runs first, then submittedAt and id; the dashboard's window scan (lib/runs.ts visibleOrder)."
+	visibleOrder: String @indexed
 }
 
 type RunDocument @table {

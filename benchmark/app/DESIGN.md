@@ -17,13 +17,24 @@ Each such write runs in `underLock` or `runStore.admit`: the lock is taken first
 which drops the transaction's read snapshot so the reads after it see what the previous holder
 committed, and the lock is released when that transaction commits. The lock excludes every worker
 thread of a node, which is why the app runs on exactly one node (README, "Cluster setup"). A plain
-write takes no lock, so every read-then-write of these records must go through one. `lastUsedAt`,
-`revokedAt` and `hidden` are single-field patches, which merge with concurrent patches instead of
-overwriting them. `BENCH_TEST_CRITICAL_SECTION_DELAY_MS` holds each locked section open so the
-integration tests can show the locks exclude each other across threads.
+write takes no lock, so every read-then-write of these records must go through one. `lastUsedAt` and
+`revokedAt` are single-field patches, and hiding patches `hidden` with `visibleOrder` (below);
+patches merge with concurrent patches instead of overwriting them.
+`BENCH_TEST_CRITICAL_SECTION_DELAY_MS` holds each locked section open so the integration tests can
+show the locks exclude each other across threads.
 
 ## `/runs/{runId}/hidden` is served by the `/runs` resource
 
 Harper 5.4 hands a request under a static resource path to that resource ahead of a parameterized
 route that matches the whole path (`Resources.getMatch`), so the hide route arrives at `Runs.post`
 as a sub-path, and `Runs.post` dispatches on it.
+
+## Dashboard reads scan one bounded window by `visibleOrder`
+
+`visibleOrder` is `1:` (visible) or `0:` (hidden), the zero-padded `submittedAt`, then the run id,
+and is indexed. A descending, condition-free search on it walks visible runs newest first and stops
+at its `limit`, so `runStore.recent` costs at most `MAX_READ_RUNS + 1` records however many are
+stored; adding a condition or sorting on another attribute lets Harper read past the limit before
+sorting. `readWindow` stops at the first hidden row. The key is valid only while it agrees with
+`hidden`, so both writers of `hidden`, `runRecord` at insert and `runStore.setHidden`, set the two
+together.
