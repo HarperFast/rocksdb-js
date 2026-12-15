@@ -293,6 +293,25 @@ suite('readSeries', () => {
 		assert.strictEqual(other.workloadHash, hash('x'));
 	});
 
+	test('on a shared newest release, the more recently run workload comes first', async () => {
+		for (const [newer, older] of [
+			['a', 'z'],
+			['z', 'a'],
+		]) {
+			const response = await readSeries(
+				rows([
+					row('n', 2, { results: [ok('get', 1, newer)] }),
+					row('o', 1, { results: [ok('get', 1, older)] }),
+				]),
+				QUERY
+			);
+			assert.deepStrictEqual(
+				response.benchmarks[0].series.map((line) => line.workloadHash),
+				[hash(newer), hash(older)]
+			);
+		}
+	});
+
 	test('ignores results without stats, as rows from before the dashboard have', async () => {
 		const legacy = { id: 'get', workloadHash: hash('get'), status: 'ok' } as RunRecordResult;
 		const response = await readSeries(rows([row('a', 1, { results: [legacy] })]), QUERY);

@@ -369,18 +369,21 @@ export async function readSeries(
 		.map(([id, series]) => ({
 			id,
 			series: [...series]
-				.map(([workloadHash, points]) => ({
+				.map(([workloadHash, points], firstSeen) => ({
+					firstSeen,
 					workloadHash,
 					points: [...points]
 						.sort(([a], [b]) => compareVersions(a, b))
 						.map(([version, samples]) => toPoint(version, samples)),
 				}))
 				// Newest workload first, so a chart's first series is the one current releases measure.
+				// Rows arrive newest first, so on a shared newest release the more recently run one wins.
 				.sort(
 					(a, b) =>
 						compareVersions(b.points.at(-1)!.version, a.points.at(-1)!.version) ||
-						byCodeUnit(a.workloadHash, b.workloadHash)
-				),
+						a.firstSeen - b.firstSeen
+				)
+				.map(({ workloadHash, points }) => ({ workloadHash, points })),
 		}));
 	return { benchmarks, ...coverage(scan) };
 }
