@@ -1,6 +1,6 @@
 import { ApiError } from './errors.ts';
 
-export interface Gate {
+interface Gate {
 	run<T>(work: () => Promise<T>): Promise<T>;
 }
 

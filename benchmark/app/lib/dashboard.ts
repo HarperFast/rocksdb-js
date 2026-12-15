@@ -8,9 +8,7 @@ import type { RunRecord, RunRecordResult } from './runs.ts';
  * folded into per-route accumulators as they stream; no read collects the window's rows.
  */
 export const DASHBOARD_ROUTES = {
-	/** GET, public. */
 	profiles: '/api/v1/profiles',
-	/** GET, public: `?profileHash=&runtime=&runtimeMajor=`. */
 	series: '/api/v1/series',
 } as const;
 
