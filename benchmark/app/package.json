@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "type": "module",
   "scripts": {
-    "test": "node --test 'test/unit/**/*.test.ts'",
+    "test": "node --expose-gc --test 'test/unit/**/*.test.ts'",
     "test:integration": "harper-integration-test-run --isolation=none 'test/integration/**/*.test.ts'",
     "type-check": "tsc --noEmit -p tsconfig.json",
     "dev:stubs": "node test/dev-stubs.ts"

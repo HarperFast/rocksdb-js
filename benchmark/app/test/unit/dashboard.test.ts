@@ -1,13 +1,13 @@
 import {
-	buildProfiles,
-	buildSeries,
 	compareVersions,
 	MAX_READ_RESULTS,
 	MAX_READ_RUNS,
 	MAX_SERIES_BYTES,
 	median,
 	parseSeriesQuery,
-	readWindow,
+	readProfiles,
+	readSeries,
+	scanWindow,
 	type SeriesQuery,
 	type WindowRow,
 } from '../../lib/dashboard.ts';
@@ -81,50 +81,85 @@ suite('parseSeriesQuery', () => {
 	});
 });
 
-suite('readWindow', () => {
-	test('takes visible rows and stops at the first hidden one', async () => {
-		const window = await readWindow(
-			rows([row('a', 3), row('b', 2), row('c', 1, { hidden: true }), row('d', 0)])
-		);
-		assert.deepStrictEqual(
-			window.rows.map((r) => r.id),
-			['a', 'b']
-		);
-		assert.strictEqual(window.truncated, false);
+async function offered(list: WindowRow[], take = (_row: WindowRow) => true) {
+	const ids: string[] = [];
+	const scan = await scanWindow(rows(list), (row) => {
+		if (!take(row)) {
+			return false;
+		}
+		ids.push(row.id);
+		return true;
+	});
+	return { ids, ...scan };
+}
+
+suite('scanWindow', () => {
+	test('offers visible rows and stops at the first hidden one', async () => {
+		const scan = await offered([
+			row('a', 3),
+			row('b', 2),
+			row('c', 1, { hidden: true }),
+			row('d', 0),
+		]);
+		assert.deepStrictEqual(scan.ids, ['a', 'b']);
+		assert.strictEqual(scan.truncated, false);
+		assert.strictEqual(scan.oldest?.submittedAt, 2);
 	});
 
 	test('treats a row without a boolean hidden as not visible', async () => {
-		const window = await readWindow(
-			rows([row('a', 2), row('b', 1, { hidden: undefined as unknown as boolean })])
-		);
-		assert.deepStrictEqual(
-			window.rows.map((r) => r.id),
-			['a']
-		);
+		const scan = await offered([
+			row('a', 2),
+			row('b', 1, { hidden: undefined as unknown as boolean }),
+		]);
+		assert.deepStrictEqual(scan.ids, ['a']);
 	});
 
 	test('a window of exactly the row budget is complete; one more row truncates it', async () => {
 		const exact = Array.from({ length: MAX_READ_RUNS }, (_, i) => row(`r${i}`, MAX_READ_RUNS - i));
-		assert.strictEqual((await readWindow(rows(exact))).truncated, false);
-		const over = await readWindow(rows([...exact, row('extra', 0)]));
+		assert.strictEqual((await offered(exact)).truncated, false);
+		const over = await offered([...exact, row('extra', 0)]);
 		assert.strictEqual(over.truncated, true);
-		assert.strictEqual(over.rows.length, MAX_READ_RUNS);
+		assert.strictEqual(over.ids.length, MAX_READ_RUNS);
+		assert.strictEqual(over.oldest?.submittedAt, 1);
 	});
 
 	test('stops before a row that would pass the result budget', async () => {
 		const results = Array.from({ length: 2000 }, (_, i) => ok(`b${i}`, 1));
 		const fit = MAX_READ_RESULTS / 2000;
 		const list = Array.from({ length: fit + 1 }, (_, i) => row(`r${i}`, 1000 - i, { results }));
-		const window = await readWindow(rows(list));
-		assert.strictEqual(window.rows.length, fit);
-		assert.strictEqual(window.truncated, true);
+		const scan = await offered(list);
+		assert.strictEqual(scan.ids.length, fit);
+		assert.strictEqual(scan.truncated, true);
+	});
+
+	test('stops at a row the consumer refuses, covering what it was offered before', async () => {
+		const scan = await offered([row('a', 3), row('b', 2), row('c', 1)], (r) => r.id !== 'c');
+		assert.deepStrictEqual(scan.ids, ['a', 'b']);
+		assert.strictEqual(scan.truncated, true);
+		assert.strictEqual(scan.oldest?.submittedAt, 2);
+	});
+
+	test('retains no row it has offered', { skip: !globalThis.gc }, async () => {
+		const references: WeakRef<WindowRow>[] = [];
+		async function* fresh(): AsyncIterable<WindowRow> {
+			for (let i = 0; i < 20; i++) {
+				const created = row(`r${i}`, 100 - i);
+				references.push(new WeakRef(created));
+				yield created;
+			}
+		}
+		const scan = await scanWindow(fresh(), () => true);
+		await new Promise((resolve) => setImmediate(resolve));
+		globalThis.gc!();
+		assert.ok(references.every((reference) => reference.deref() === undefined));
+		assert.strictEqual(scan.oldest?.submittedAt, 81);
 	});
 });
 
-suite('buildProfiles', () => {
+suite('readProfiles', () => {
 	test('groups runs by profile with runtimes, newest first, and allowlists the machine', async () => {
 		const other = 'f'.repeat(64);
-		const window = await readWindow(
+		const response = await readProfiles(
 			rows([
 				row('a', 3000, { runtimeMajor: 22 }),
 				row('b', 2000, { profileHash: other, machine: undefined as never }),
@@ -132,7 +167,6 @@ suite('buildProfiles', () => {
 				row('d', 500, { runtimeName: 'bun', runtimeMajor: 1 }),
 			])
 		);
-		const response = buildProfiles(window);
 		assert.deepStrictEqual(response, {
 			profiles: [
 				{
@@ -170,19 +204,19 @@ suite('buildProfiles', () => {
 	test('a stored machine field outside the allowlist never leaves', async () => {
 		const record = row('a', 1);
 		const machine = { ...record.machine, machineId: 'secret' } as never;
-		const response = buildProfiles(await readWindow(rows([{ ...record, machine }])));
+		const response = await readProfiles(rows([{ ...record, machine }]));
 		assert.ok(!JSON.stringify(response).includes('secret'));
 	});
 
 	test('a truncated window reports the oldest run it took', async () => {
 		const list = Array.from({ length: MAX_READ_RUNS + 1 }, (_, i) => row(`r${i}`, 10_000 - i));
-		const response = buildProfiles(await readWindow(rows(list)));
+		const response = await readProfiles(rows(list));
 		assert.strictEqual(response.truncated, true);
 		assert.strictEqual(response.coveredFrom, new Date(10_000 - MAX_READ_RUNS + 1).toISOString());
 	});
 
 	test('an empty window', async () => {
-		assert.deepStrictEqual(buildProfiles(await readWindow(rows([]))), {
+		assert.deepStrictEqual(await readProfiles(rows([])), {
 			profiles: [],
 			truncated: false,
 			coveredFrom: null,
@@ -190,9 +224,9 @@ suite('buildProfiles', () => {
 	});
 });
 
-suite('buildSeries', () => {
+suite('readSeries', () => {
 	test('aggregates per benchmark, workload and release, ordered by release', async () => {
-		const window = await readWindow(
+		const response = await readSeries(
 			rows([
 				row('a', 6, { rocksdbJsVersion: '2.16.1', results: [ok('get', 300), ok('scan', 5)] }),
 				row('b', 5, { rocksdbJsVersion: '2.16.1', results: [ok('get', 100)] }),
@@ -206,9 +240,9 @@ suite('buildSeries', () => {
 					results: [{ id: 'get', workloadHash: hash('get'), status: 'skipped', reason: 'no' }],
 				}),
 				row('f', 1, { rocksdbJsVersion: '2.16.1', runtimeMajor: 22, results: [ok('get', 9)] }),
-			])
+			]),
+			QUERY
 		);
-		const response = buildSeries(window, QUERY);
 		assert.strictEqual(response.truncated, false);
 		assert.strictEqual(response.coveredFrom, null);
 		assert.deepStrictEqual(
@@ -230,10 +264,7 @@ suite('buildSeries', () => {
 
 	test('ignores results without stats, as rows from before the dashboard have', async () => {
 		const legacy = { id: 'get', workloadHash: hash('get'), status: 'ok' } as RunRecordResult;
-		const response = buildSeries(
-			await readWindow(rows([row('a', 1, { results: [legacy] })])),
-			QUERY
-		);
+		const response = await readSeries(rows([row('a', 1, { results: [legacy] })]), QUERY);
 		assert.deepStrictEqual(response.benchmarks, []);
 	});
 
@@ -241,7 +272,7 @@ suite('buildSeries', () => {
 		const list = Array.from({ length: MAX_READ_RUNS + 1 }, (_, i) =>
 			row(`r${i}`, 10_000 - i, i === 0 ? {} : { runtimeMajor: 22 })
 		);
-		const response = buildSeries(await readWindow(rows(list)), QUERY);
+		const response = await readSeries(rows(list), QUERY);
 		assert.strictEqual(response.truncated, true);
 		assert.strictEqual(response.coveredFrom, new Date(10_000 - MAX_READ_RUNS + 1).toISOString());
 	});
@@ -251,7 +282,7 @@ suite('buildSeries', () => {
 		const list = Array.from({ length: 40 }, (_, i) =>
 			row(`r${i}`, 1000 - i, { rocksdbJsVersion: `2.${i}.0`, results })
 		);
-		const response = buildSeries({ rows: list, truncated: false }, QUERY);
+		const response = await readSeries(rows(list), QUERY);
 		assert.strictEqual(response.truncated, true);
 		const taken = response.benchmarks[0].series[0].points.length;
 		assert.ok(taken >= 1 && taken < 40);

@@ -35,6 +35,7 @@ as a sub-path, and `Runs.post` dispatches on it.
 and is indexed. A descending, condition-free search on it walks visible runs newest first and stops
 at its `limit`, so `runStore.recent` costs at most `MAX_READ_RUNS + 1` records however many are
 stored; adding a condition or sorting on another attribute lets Harper read past the limit before
-sorting. `readWindow` stops at the first hidden row. The key is valid only while it agrees with
-`hidden`, so both writers of `hidden`, `runRecord` at insert and `runStore.setHidden`, set the two
-together.
+sorting. `scanWindow` stops at the first hidden row and hands each row to the route's accumulator
+rather than collecting the window, so a request retains one row and its response, not up to 100,000
+decoded results. The key is valid only while it agrees with `hidden`, so both writers of `hidden`,
+`runRecord` at insert and `runStore.setHidden`, set the two together.

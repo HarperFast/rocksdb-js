@@ -1,10 +1,4 @@
-import {
-	buildProfiles,
-	buildSeries,
-	DASHBOARD_ROUTES,
-	parseSeriesQuery,
-	readWindow,
-} from '../lib/dashboard.ts';
+import { DASHBOARD_ROUTES, parseSeriesQuery, readProfiles, readSeries } from '../lib/dashboard.ts';
 import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
 import { isRecord } from '../lib/http.ts';
@@ -173,8 +167,7 @@ export class Profiles extends ApiResource {
 		return respond(async () => {
 			requireExactPath(target);
 			await reserveRead(context);
-			const window = await inTransaction((context) => readWindow(runStore.recent(context)));
-			return json(200, buildProfiles(window));
+			return json(200, await inTransaction((context) => readProfiles(runStore.recent(context))));
 		});
 	}
 }
@@ -187,8 +180,10 @@ export class Series extends ApiResource {
 			requireExactPath(target);
 			const query = parseSeriesQuery(target);
 			await reserveRead(context);
-			const window = await inTransaction((context) => readWindow(runStore.recent(context)));
-			return json(200, buildSeries(window, query));
+			return json(
+				200,
+				await inTransaction((context) => readSeries(runStore.recent(context), query))
+			);
 		});
 	}
 }

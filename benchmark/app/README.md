@@ -37,7 +37,7 @@ same-origin scripts, styles and requests, and it renders submitted text with `te
 
 - **Trends** charts each benchmark's median throughput by release for one machine profile and
   runtime major, with a band from the slowest to the fastest run. A benchmark whose workload changed
-  gets one line per workload, newest first.
+  gets one line per workload, newest first. Essential and full runs of the same workload are pooled.
 - **Compare** puts two profile/runtime selections side by side at a release both measured, as B's
   median over A's per benchmark and workload.
 
@@ -46,7 +46,8 @@ The scan walks the indexed `visibleOrder` key newest first, so a read costs at m
 however many runs are stored. A series response is also capped at 4 MiB, by whole runs. When either
 cap cuts the window, the response says `truncated: true` and `coveredFrom` names the oldest run it
 includes, and the page says how far back it reaches. Rows stored before the dashboard existed have
-no `visibleOrder` or per-result stats and are not shown; resubmit them to chart them.
+no `visibleOrder` or per-result stats and never appear; resubmitting the same document returns the
+stored run as a duplicate, so it does not repair them.
 
 ## Layout
 

@@ -52,7 +52,10 @@ function tooltipRow(line, index, point) {
 	return row;
 }
 
-function dataTable(benchmark, releases) {
+function dataTable(benchmark) {
+	const releases = [
+		...new Set(benchmark.series.flatMap((line) => line.points.map((point) => point.version))),
+	].sort(compareVersions);
 	const details = html('details', 'chart-table');
 	details.append(html('summary', undefined, 'Table'));
 	const table = html('table');
@@ -104,7 +107,8 @@ export function trendChart(benchmark) {
 	].sort(compareVersions);
 	const max = Math.max(...lines.flatMap((line) => line.points.map((point) => point.hz.max)));
 	const ticks = niceTicks(max);
-	const y = linearScale([0, ticks.at(-1)], [HEIGHT - MARGIN.bottom, MARGIN.top]);
+	// The last tick can fall short of `max` when the tick count is capped.
+	const y = linearScale([0, Math.max(ticks.at(-1), max)], [HEIGHT - MARGIN.bottom, MARGIN.top]);
 	const xs = pointPositions(releases.length, [MARGIN.left, WIDTH - MARGIN.right]);
 	const xOf = new Map(releases.map((version, index) => [version, xs[index]]));
 
@@ -214,7 +218,7 @@ export function trendChart(benchmark) {
 		});
 		card.append(legend);
 	}
-	card.append(dataTable(benchmark, releases));
+	card.append(dataTable(benchmark));
 
 	let active = -1;
 	const show = (index) => {

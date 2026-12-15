@@ -248,6 +248,9 @@ function render() {
 	for (const tab of elements.tabs) {
 		tab.setAttribute('aria-current', tab.dataset.view === state.view ? 'page' : 'false');
 	}
+	if (!profiles) {
+		return;
+	}
 	if (profiles.length === 0) {
 		elements.filters.replaceChildren();
 		setStatus([], 'note');
