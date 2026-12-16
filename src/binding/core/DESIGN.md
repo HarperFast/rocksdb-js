@@ -128,10 +128,10 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   and `recordFilterRejection()`. `RecordCompactionRules` copies `removable_after` and `ctx` at that
   open and keeps the struct pointer only as the filter's identity, so no compaction reads the
   struct. A compaction can outlive every handle and the env that passed the filter, and Node unloads
-  an addon when the last env that loaded it exits, so a writable open pins the module containing the
-  function (`pinRecordFilterModule()`, `pinModuleContaining`) once every option has been validated.
-  A registry refusal after that leaves the module pinned, which changes nothing a later open would
-  not. `ctx` is opaque, so memory it points to in another module is the provider's to keep.
+  an addon when the last env that loaded it exits, so `DBRegistry::OpenDB` pins the module
+  containing the function (`pinRecordFilterModule()`) before it opens a new database with a filter
+  or publishes one on an open database, and after every refusal, so an open that is turned away pins
+  nothing. `ctx` is opaque, so memory it points to in another module is the provider's to keep.
 - **The provider returns a time and never sees the cutoff.** `FilterV3` removes only when the result
   is finite and less than the compaction's cutoff, so the comparison that protects snapshots is
   ours. A callback that took the cutoff and returned keep/remove would make every provider repeat

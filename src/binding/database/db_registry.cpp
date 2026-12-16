@@ -659,6 +659,17 @@ static bool throwIfCompactionFilterConflict(
 	return rulesDiffer;
 }
 
+/**
+ * Pins the provider's module for an open that is about to use its filter.
+ * Called only where a throw leaves no database open without a handle.
+ */
+static void pinCompactionFilterModule(const DBOptions& options) {
+	if (options.compactionFilter && !options.compactionFilter->empty() &&
+		!rocksdb_js::pinRecordFilterModule(*options.compactionFilter)) {
+		throw rocksdb_js::DBException("Could not keep the module that provides compactionFilter.native loaded");
+	}
+}
+
 /** Enforces AGENTS invariant 39. */
 static void throwIfVerificationTableConflict(
 	const std::shared_ptr<ColumnFamilyDescriptor>& columnDescriptor,
@@ -1225,6 +1236,11 @@ void DBRegistry::OpenDB(
 			}
 		} else {
 			try {
+				// Here, since a refusal after the database is open would leave it open
+				// with no handle. A read-only or secondary open never compacts.
+				if (!options.readOnly && options.secondaryPath.empty()) {
+					pinCompactionFilterModule(options);
+				}
 				entry.descriptor = DBDescriptor::open(path, identityPath, options);
 				entry.reportedPath = entry.descriptor->path;
 			} catch (...) {
@@ -1279,6 +1295,8 @@ void DBRegistry::OpenDB(
 	if (options.compactionFilter && compactionFilterFactory) {
 		const bool rulesDiffer = throwIfCompactionFilterConflict(*entry.descriptor, columnDescriptor, options);
 		if (rulesDiffer) {
+			// After every refusal above, so an open that is turned away pins nothing.
+			pinCompactionFilterModule(options);
 			// retireColumnFamily() forgets a dropped family's rules under this
 			// mutex, so a reservation made here is for a family still registered.
 			std::lock_guard<std::mutex> columnsLock(entry.descriptor->columnsMutex);

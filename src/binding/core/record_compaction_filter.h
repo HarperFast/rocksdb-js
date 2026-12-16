@@ -54,6 +54,14 @@ struct RecordCompactionRules final {
 const char* recordFilterRejection(const rocksdb_js_record_filter_v1* filter);
 
 /**
+ * Keeps the module that contains `rules.removableAfter` loaded for the life
+ * of the process. A database is process-global and its compaction threads
+ * outlive the env that supplied the filter, while Node unloads a worker's
+ * addons when the worker exits. False when the module could not be pinned.
+ */
+bool pinRecordFilterModule(const RecordCompactionRules& rules) noexcept;
+
+/**
  * The time a compaction may treat as "now", or nullopt when it must not
  * filter. `oldestSnapshotSec` is `rocksdb.oldest-snapshot-time`, where 0 means
  * none recorded; `snapshotCount` (`rocksdb.num-snapshots`) is consulted only

@@ -8,9 +8,13 @@ if (!parentPort) throw new Error('Compaction filter provider worker requires a p
 const provider: { filter(): object } = createRequire(import.meta.url)(
 	'../fixtures/record-filter-provider/build/Release/record_filter_unloadable_provider.node'
 );
-const db = RocksDatabase.open(workerData.path, {
-	encoding: false,
-	compactionFilter: { native: provider.filter() },
-});
-db.close();
-parentPort.postMessage({ opened: true });
+try {
+	const db = RocksDatabase.open(workerData.path, {
+		encoding: false,
+		compactionFilter: { native: provider.filter() },
+	});
+	db.close();
+	parentPort.postMessage({ opened: true });
+} catch (error) {
+	parentPort.postMessage({ opened: false, code: (error as { code?: string }).code });
+}

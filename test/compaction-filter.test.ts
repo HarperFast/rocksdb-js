@@ -393,9 +393,7 @@ describe('Compaction filter', () => {
 							createWorkerBootstrapScript('./test/workers/compaction-filter-worker.mts'),
 							{ eval: true, workerData: { path: dbPath, filterId, filterOptions: bothRules } }
 						);
-						const exited = once(worker, 'exit');
-						const [message] = await once(worker, 'message');
-						await exited;
+						const [[message]] = await Promise.all([once(worker, 'message'), once(worker, 'exit')]);
 						return message;
 					};
 					expect(await openInWorker(id)).toEqual({ opened: true });
@@ -588,18 +586,31 @@ describe('Compaction filter', () => {
 					expect(normalizeCompactionFilter(compactionFilter)).toEqual({});
 				}
 
-				// A getter that removes a later own key must not expose the prototype's.
-				const shifting = Object.create({ readBlobValues: 'inherited' });
-				Object.defineProperty(shifting, 'native', {
-					enumerable: true,
-					get() {
-						delete shifting.readBlobValues;
-						return undefined;
-					},
-				});
-				shifting.readBlobValues = true;
-				expect(Object.keys(shifting)).toEqual(['native', 'readBlobValues']);
-				expect(normalizeCompactionFilter(shifting)).toEqual({});
+				// A getter that removes or hides a later own key must not expose the prototype's.
+				const shifting = (change: (option: object) => void) => {
+					const option = Object.create({ readBlobValues: 'inherited' });
+					Object.defineProperty(option, 'native', {
+						enumerable: true,
+						get() {
+							change(option);
+							return undefined;
+						},
+					});
+					option.readBlobValues = true;
+					return option;
+				};
+				const removes = () =>
+					shifting((option) => Reflect.deleteProperty(option, 'readBlobValues'));
+				const hides = () =>
+					shifting((option) =>
+						Object.defineProperty(option, 'readBlobValues', { enumerable: false, value: 'hidden' })
+					);
+				expect(Object.keys(removes())).toEqual(['native', 'readBlobValues']);
+				expect(normalizeCompactionFilter(removes())).toEqual({});
+				expect(normalizeCompactionFilter(hides())).toEqual({});
+				const native = new NativeDatabase();
+				native.open(dbPath, { compactionFilter: removes() });
+				native.close();
 			}));
 
 		it('rejects the filter passed as the option itself', () => {
@@ -642,7 +653,7 @@ describe('Compaction filter', () => {
 			}));
 	});
 
-	it('keeps calling a provider that only an exited worker loaded', () => {
+	it('keeps a provider that only an exited worker loaded, once an open has used it', () => {
 		const dbPath = generateDBPath();
 		try {
 			const result = spawnSync(
@@ -654,10 +665,18 @@ describe('Compaction filter', () => {
 				{ encoding: 'utf8', timeout: 60_000 }
 			);
 			expect(result.status, `${result.signal ?? ''}\n${result.stderr}`).toBe(0);
-			expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({ dead: 0, live: 100 });
+			expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
+				refused: 'ERR_COMPACTION_FILTER_UNAVAILABLE',
+				loadedAfterRefusal: false,
+				loadedAfterOpen: true,
+				dead: 0,
+				live: 100,
+			});
 		} finally {
 			if (!process.env.KEEP_FILES) {
-				rmSync(dbPath, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+				for (const path of [dbPath, `${dbPath}-plain`]) {
+					rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+				}
 			}
 		}
 	});
