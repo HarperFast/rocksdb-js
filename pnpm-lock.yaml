@@ -28,8 +28,8 @@ importers:
         specifier: 5.1.2
         version: 5.1.2(vitest@5.1.2)
       '@wasm-fmt/clang-format':
-        specifier: 23.1.6
-        version: 23.1.6
+        specifier: 23.1.7
+        version: 23.1.7
       cross-env:
         specifier: 10.1.0
         version: 10.1.0
@@ -915,8 +915,8 @@ packages:
   '@vitest/spy@5.1.2':
     resolution: {integrity: sha512-PQl0/3+p9GaY71+MHywN6oyHfLhVDD5kcbm7oNRldA2F0ExMU3S8RQdnpteJ9gFAdK5P6KCgE6LqCpUgy57KzA==}
 
-  '@wasm-fmt/clang-format@23.1.6':
-    resolution: {integrity: sha512-qKjq3R2qhFu/Ik7+ylRNpUJAHYPGC+VdVFgDa3BV6kUFpR3HkzmaSZBjzaIinV+puApFCeayEhI3OT13sJy3Cw==}
+  '@wasm-fmt/clang-format@23.1.7':
+    resolution: {integrity: sha512-XWDxKTSLIMP/N/KnmnjasFma8Hcj9PgxFbOur0PF+ns6chDy+efVygxPmE0NiXI7ies973+SaS3jtXCGFQSvcg==}
     engines: {node: '>=16.17.0'}
     hasBin: true
 
@@ -2046,7 +2046,7 @@ snapshots:
 
   '@vitest/spy@5.1.2': {}
 
-  '@wasm-fmt/clang-format@23.1.6': {}
+  '@wasm-fmt/clang-format@23.1.7': {}
 
   '@yuku-toolchain/darwin-arm64@0.30.2':
     optional: true
