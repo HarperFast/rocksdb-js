@@ -170,7 +170,14 @@ this. An IPv6 client is limited by its /64 prefix, which one holder controls, an
 IPv6 address by its IPv4 form. A request with no address skips the per-address limits; the token
 exchange still has its global and per-account limits.
 
-1. Set the request body cap in the cluster's root configuration. Harper buffers a request body
+1. Create the GitHub App, owned by the HarperFast organization and installed on it, with the device
+   flow enabled, the organization permission Members: read, no repository access and no webhook.
+   This is the App production keeps for good: its client id is also `DEFAULT_GITHUB_CLIENT_ID` in
+   `benchmark/cli/src/config.ts`, and every published CLI keeps the one it was built with. Its
+   client secret and private key belong only in the cluster's secrets store. If they were used
+   anywhere else, such as for local testing, generate new ones for the cluster and delete the old
+   ones in the App's settings.
+2. Set the request body cap in the cluster's root configuration. Harper buffers a request body
    before any handler runs, and a chunked body has no `Content-Length`, so this setting is the only
    bound on what an anonymous POST makes a node hold. The largest valid document (2000 `ok` results)
    is about 2 MB:
@@ -180,14 +187,14 @@ exchange still has its global and per-account limits.
      maxRequestBodySize: 4194304
    ```
 
-2. From a checkout, signed in to the cluster as a super user, run
+3. From a checkout, signed in to the cluster as a super user, run
    `harper deploy setup=true provider=github-actions project=rocksdb-js-bench`. It writes the trust
    policy that pins `.github/workflows/benchmark-app-deploy.yml` on `main` and the `production`
    environment, and sets the `HARPER_CLI_TARGET` repository variable.
-3. Create the secrets above with `set_secret` and `grants: ["rocksdb-js-bench"]`. Set `BENCH_OWNERS`
+4. Create the secrets above with `set_secret` and `grants: ["rocksdb-js-bench"]`. Set `BENCH_OWNERS`
    to the owners' GitHub ids and leave `BENCH_SUBMISSIONS` at `off`: the
    [rollout checklist](#rollout-checklist) opens submissions in stages.
-4. Merge to `main`; `benchmark-app-deploy.yml` deploys the app.
+5. Merge to `main`; `benchmark-app-deploy.yml` deploys the app.
 
 The `bench_submitter` role comes from `roles.yaml`, which Harper reconciles on every deploy, and the
 app creates the `bench_submitter` user at startup if it is missing (with a random password nobody
