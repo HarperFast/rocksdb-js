@@ -197,7 +197,9 @@ and removes a record only when the provider's `removable_after` time for it is e
   compaction starts is not yet visible to it, and that compaction uses the current time; anything it
   removes had expired before the snapshot existed.
 - A record that had already expired before the snapshot was taken can be removed while it is open. A
-  read through the snapshot then returns nothing where it used to return the expired record.
+  read through the snapshot then returns nothing where it used to return the expired record. An
+  iterator that was opened before the compaction, which includes one a transaction reuses for a
+  repeated range, can still return it.
 - A transaction takes its snapshot at its first read, not when it is created.
 - A long-lived snapshot holds the cutoff back and delays removal.
 - If the snapshot time cannot be read, the compaction runs without filtering.

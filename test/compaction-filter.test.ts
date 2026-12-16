@@ -667,13 +667,10 @@ describe('Compaction filter', () => {
 				{ encoding: 'utf8', timeout: 60_000 }
 			);
 			expect(result.status, `${result.signal ?? ''}\n${result.stderr}`).toBe(0);
-			// musl never unmaps a library, so only the pin's own effect shows there.
-			const report = process.report.getReport() as unknown as {
-				header: { glibcVersionRuntime?: string };
-			};
-			const unloads = process.platform !== 'linux' || !!report.header.glibcVersionRuntime;
-			const unloaded = unloads ? false : expect.any(Boolean);
-			expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
+			const observed = JSON.parse(result.stdout.trim().split('\n').pop()!);
+			const unloaded = observed.unloads ? false : expect.any(Boolean);
+			expect(observed).toEqual({
+				unloads: expect.any(Boolean),
 				refusedCold: true,
 				loadedAfterColdRefusal: unloaded,
 				refused: 'ERR_COMPACTION_FILTER_UNAVAILABLE',
