@@ -169,14 +169,16 @@ export function normalizeCompactionFilter(
 		throw new TypeError('compactionFilter must be an object');
 	}
 
-	// Own enumerable keys only, as the binding reads them: nothing a prototype carries can
-	// name a filter.
+	// Own enumerable keys only, read from their own descriptors: nothing a prototype carries
+	// can name a filter, even when a getter removes an own key during the loop. The binding
+	// receives a fresh object holding plain values.
 	const normalized: NativeCompactionFilterOptions = {};
 	for (const key of Object.keys(option)) {
-		const value: unknown = option[key as keyof CompactionFilterOptions];
 		if (key !== 'native' && key !== 'readBlobValues') {
 			throw new TypeError(`Unknown compactionFilter option "${key}"`);
 		}
+		const descriptor = Object.getOwnPropertyDescriptor(option, key);
+		const value: unknown = descriptor?.get ? descriptor.get.call(option) : descriptor?.value;
 		if (value === undefined) {
 			continue;
 		}

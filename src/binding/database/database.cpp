@@ -2589,19 +2589,27 @@ static constexpr napi_type_tag RECORD_FILTER_TAG = {
  * worker exits. Pinning keeps `removable_after` callable after that.
  */
 static bool pinRecordFilterModule(const RecordCompactionRules& rules) {
-	// Each pin takes a loader reference, so a function is pinned once.
-	static std::mutex mutex;
-	static std::set<const void*> pinned;
+	struct Pinned final {
+		std::mutex mutex;
+		std::set<const void*> callbacks;
+	};
 	const void* callback = reinterpret_cast<const void*>(rules.removableAfter);
-	std::lock_guard<std::mutex> lock(mutex);
-	if (pinned.contains(callback)) {
+	try {
+		// Never destroyed: a worker can still open a database while the process
+		// runs static destructors (invariant 26).
+		static Pinned* pinned = new Pinned();
+		std::lock_guard<std::mutex> lock(pinned->mutex);
+		// Each pin takes a loader reference, so a function is pinned once, and
+		// recorded first so that a pin taken is never one the set forgot.
+		auto [entry, inserted] = pinned->callbacks.insert(callback);
+		if (inserted && !rocksdb_js::pinModuleContaining(callback)) {
+			pinned->callbacks.erase(entry);
+			return false;
+		}
 		return true;
-	}
-	if (!rocksdb_js::pinModuleContaining(callback)) {
+	} catch (const std::exception&) {
 		return false;
 	}
-	pinned.insert(callback);
-	return true;
 }
 
 /**
@@ -3056,13 +3064,6 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		}
 	}
 
-	// A read-only or secondary open never compacts, so it pins nothing.
-	if (dbHandleOptions.compactionFilter && !dbHandleOptions.compactionFilter->empty() && !dbHandleOptions.readOnly &&
-		!pinRecordFilterModule(*dbHandleOptions.compactionFilter)) {
-		::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
-		return nullptr;
-	}
-
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "parallelismThreads", dbHandleOptions.parallelismThreads));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "writeBufferSize", dbHandleOptions.writeBufferSize));
 	// Parse as double and validate BEFORE narrowing: napi_get_value_int32
@@ -3256,6 +3257,14 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			dbHandleOptions.transactionLogMaxSize,
 			dbHandleOptions.transactionLogMaxAgeThreshold,
 		};
+	}
+
+	// After every option is validated, so an open refused for its options pins
+	// nothing. A read-only or secondary open never compacts.
+	if (dbHandleOptions.compactionFilter && !dbHandleOptions.compactionFilter->empty() && !dbHandleOptions.readOnly &&
+		!pinRecordFilterModule(*dbHandleOptions.compactionFilter)) {
+		::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
+		return nullptr;
 	}
 
 	try {

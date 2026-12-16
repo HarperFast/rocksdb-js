@@ -16,8 +16,9 @@ try {
 		createWorkerBootstrapScript('./test/workers/compaction-filter-provider-worker.mts'),
 		{ eval: true, workerData: { path: dbPath } }
 	);
+	const exited = once(worker, 'exit');
 	await once(worker, 'message');
-	await once(worker, 'exit');
+	await exited;
 
 	for (let i = 0; i < 100; i++) {
 		db.putSync(`dead-${i}`, Buffer.from('value'));

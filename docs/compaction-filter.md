@@ -75,8 +75,8 @@ napi_create_external(env, &my_filter, NULL, NULL, &filter);
 napi_type_tag_object(env, filter, &RECORD_FILTER_TAG);
 ```
 
-The header has no include guard and no `extern "C"` block. Include it once per translation unit, and
-from C++ wrap the include in `extern "C" { }`.
+The header has no `extern "C"` block: from C++, wrap the include in `extern "C" { }`. A provider
+that keeps its own copy of the header must keep the declarations identical.
 
 ### What rocksdb-js checks
 
@@ -127,7 +127,8 @@ points to in another module is the provider's to keep alive.
 - After a compaction that removed a record, the removed record's
   [verification table](../README.md#verification-table) slot is invalidated.
 - `removable_after` is not called for a read-only or secondary open, for a column family with no
-  filter, or when the snapshot time cannot be read.
+  filter, or when the snapshot time cannot be read. A read-only or secondary open still validates
+  the option before ignoring it.
 
 ## Opening
 
