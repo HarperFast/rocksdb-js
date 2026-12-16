@@ -32,7 +32,11 @@ export default function setup(): void {
 		return;
 	}
 	// node-gyp needs Node itself, whichever runtime is running the tests.
-	const node = process.versions.bun || process.versions.deno ? 'node' : process.execPath;
+	const node =
+		process.env.NODE_BINARY ??
+		(process.versions.bun || process.versions.deno
+			? (process.env.npm_node_execpath ?? 'node')
+			: process.execPath);
 	const result = spawnSync(
 		node,
 		[

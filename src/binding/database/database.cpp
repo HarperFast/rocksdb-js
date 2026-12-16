@@ -2729,6 +2729,34 @@ static bool readTransactionLogPolicies(
 }
 
 /**
+ * Whether `key` is an own enumerable string key of `object` right now.
+ */
+static napi_status isOwnEnumerableKey(napi_env env, napi_value object, napi_value key, bool& result) {
+	napi_value keys;
+	uint32_t keyCount = 0;
+	result = false;
+	napi_status status = ::napi_get_all_property_names(
+		env,
+		object,
+		napi_key_own_only,
+		static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
+		napi_key_numbers_to_strings,
+		&keys
+	);
+	if (status == napi_ok) {
+		status = ::napi_get_array_length(env, keys, &keyCount);
+	}
+	for (uint32_t i = 0; status == napi_ok && !result && i < keyCount; ++i) {
+		napi_value candidate;
+		status = ::napi_get_element(env, keys, i, &candidate);
+		if (status == napi_ok) {
+			status = ::napi_strict_equals(env, candidate, key, &result);
+		}
+	}
+	return status;
+}
+
+/**
  * Opens the RocksDB database. This must be called before any data methods are called.
  */
 static napi_value openDatabase(napi_env env, napi_callback_info info) {
@@ -2876,11 +2904,11 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
 					return nullptr;
 				}
-				// A getter read earlier in this loop can have removed this key, and the
-				// read below would then find a prototype's.
-				bool own = false;
-				NAPI_STATUS_THROWS(::napi_has_own_property(env, filter, key, &own));
-				if (!own) {
+				// A getter read earlier in this loop can have removed or hidden this
+				// key, and the read below would then find a prototype's or a hidden one.
+				bool current = false;
+				NAPI_STATUS_THROWS(isOwnEnumerableKey(env, filter, key, current));
+				if (!current) {
 					continue;
 				}
 				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));

@@ -16,5 +16,5 @@ try {
 	db.close();
 	parentPort.postMessage({ opened: true });
 } catch (error) {
-	parentPort.postMessage({ opened: false, code: (error as { code?: string }).code });
+	parentPort.postMessage({ opened: false, code: (error as { code?: string }).code ?? null });
 }

@@ -129,9 +129,9 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   open and keeps the struct pointer only as the filter's identity, so no compaction reads the
   struct. A compaction can outlive every handle and the env that passed the filter, and Node unloads
   an addon when the last env that loaded it exits, so `DBRegistry::OpenDB` pins the module
-  containing the function (`pinRecordFilterModule()`) before it opens a new database with a filter
-  or publishes one on an open database, and after every refusal, so an open that is turned away pins
-  nothing. `ctx` is opaque, so memory it points to in another module is the provider's to keep.
+  containing the function (`pinRecordFilterModule()`) as its last fallible step before it publishes
+  a filter. An open that is refused or fails therefore pins nothing. `ctx` is opaque, so memory it
+  points to in another module is the provider's to keep.
 - **The provider returns a time and never sees the cutoff.** `FilterV3` removes only when the result
   is finite and less than the compaction's cutoff, so the comparison that protects snapshots is
   ours. A callback that took the cutoff and returned keep/remove would make every provider repeat
@@ -165,8 +165,8 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   native open never changes what a compaction removes. `reserveRules()` allocates before the handle
   attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
   because `retireColumnFamily` forgets a dropped family's rules under the same mutex. Rules that
-  remove something can change only while no handle has the column family open; a compaction copies
-  its rules when it starts.
+  remove something can change only while no handle has the column family open; each subcompaction
+  copies its rules and fixes its cutoff when RocksDB creates its filter.
 - **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
   slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
   `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed

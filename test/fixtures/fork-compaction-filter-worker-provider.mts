@@ -1,18 +1,19 @@
 /**
  * The main thread never loads the record filter provider: a worker does, opens a database with its
- * filter, and exits. Node unloads a worker's addons when it exits. An open that was refused pins
- * nothing, so the provider is gone with the worker. One that published the filter for a column
+ * filter, and exits. Node unloads a worker's addons when it exits. An open that failed or was
+ * refused pins nothing, so the provider is gone with the worker. One that published the filter for a column
  * family the main thread keeps open leaves `removable_after` in a module that only rocksdb-js's pin
  * keeps mapped, and the compaction the main thread then runs calls it.
  */
 import { RocksDatabase } from '../../src/index.ts';
 import { createWorkerBootstrapScript } from '../lib/worker-bootstrap.ts';
 import { once } from 'node:events';
+import { writeFileSync } from 'node:fs';
 import { Worker } from 'node:worker_threads';
 
 const dbPath = process.argv[2];
 
-const openInWorker = async (path: string): Promise<{ opened: boolean; code?: string }> => {
+const openInWorker = async (path: string): Promise<{ opened: boolean; code?: string | null }> => {
 	const worker = new Worker(
 		createWorkerBootstrapScript('./test/workers/compaction-filter-provider-worker.mts'),
 		{ eval: true, workerData: { path } }
@@ -26,9 +27,14 @@ const providerLoaded = (): boolean =>
 		(file) => file.includes('record_filter_unloadable_provider')
 	);
 
+// A regular file where the database directory would be, so the open fails.
+writeFileSync(`${dbPath}-file`, '');
+const refusedCold = !(await openInWorker(`${dbPath}-file`)).opened;
+const loadedAfterColdRefusal = providerLoaded();
+
 // Opened without the option, so no column family of this database can take a filter.
 const plain = RocksDatabase.open(`${dbPath}-plain`, { encoding: false });
-let refused: string | undefined;
+let refused: string | null | undefined;
 try {
 	refused = (await openInWorker(`${dbPath}-plain`)).code;
 } finally {
@@ -53,6 +59,8 @@ try {
 		).length;
 	console.log(
 		JSON.stringify({
+			refusedCold,
+			loadedAfterColdRefusal,
 			refused,
 			loadedAfterRefusal,
 			loadedAfterOpen,
