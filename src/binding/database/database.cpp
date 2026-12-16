@@ -2728,9 +2728,6 @@ static bool readTransactionLogPolicies(
 	return true;
 }
 
-/**
- * Whether `key` is an own enumerable string key of `object` right now.
- */
 static napi_status isOwnEnumerableKey(napi_env env, napi_value object, napi_value key, bool& result) {
 	napi_value keys;
 	uint32_t keyCount = 0;
