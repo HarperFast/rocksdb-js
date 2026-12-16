@@ -25,15 +25,27 @@ static_assert(offsetof(rocksdb_js_record_filter_v1, removable_after) == 8 + size
 static_assert(sizeof(rocksdb_js_record_filter_v1) == 8 + 2 * sizeof(void*));
 
 /**
- * What a column family's compactions may remove: the provider's filter, which
- * lives for the life of the process, or null for nothing. Two rule sets are the
- * same when they name the same struct.
+ * What a column family's compactions may remove: the provider's filter, or
+ * null for nothing. `native` only identifies the filter. The function and its
+ * context are copied when the rules are made, so no compaction reads the
+ * provider's struct, which need not be in the module that gets pinned.
  */
 struct RecordCompactionRules final {
+	RecordCompactionRules() = default;
+	RecordCompactionRules(const rocksdb_js_record_filter_v1* native, bool readBlobValues) :
+		native(native),
+		removableAfter(native ? native->removable_after : nullptr),
+		ctx(native ? native->ctx : nullptr),
+		readBlobValues(readBlobValues) {}
+
 	const rocksdb_js_record_filter_v1* native = nullptr;
+	decltype(rocksdb_js_record_filter_v1::removable_after) removableAfter = nullptr;
+	void* ctx = nullptr;
 	bool readBlobValues = false;
 
-	bool operator==(const RecordCompactionRules&) const = default;
+	bool operator==(const RecordCompactionRules& other) const {
+		return this->native == other.native && this->readBlobValues == other.readBlobValues;
+	}
 	bool empty() const { return this->native == nullptr; }
 };
 
@@ -57,12 +69,11 @@ std::optional<double> resolveCompactionCutoffMs(
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
 public:
 	/**
-	 * `rules.native` must be non-null. Its `removable_after` and `ctx` are
-	 * read once, so one compaction asks one function throughout.
+	 * `rules` must not be empty.
 	 */
 	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) :
-		removableAfter(rules.native->removable_after),
-		ctx(rules.native->ctx),
+		removableAfter(rules.removableAfter),
+		ctx(rules.ctx),
 		readBlobValues(rules.readBlobValues),
 		cutoffMs(cutoffMs) {}
 

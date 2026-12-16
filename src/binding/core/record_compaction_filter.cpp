@@ -67,7 +67,7 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 		reinterpret_cast<const uint8_t*>(existingValue->data()),
 		existingValue->size()
 	);
-	// The provider never sees the cutoff, so it cannot remove past a snapshot.
+	// Compared here, so the snapshot bound holds whatever the provider returns.
 	if (!std::isfinite(removableAfter) || !(removableAfter < this->cutoffMs)) {
 		return Decision::kKeep;
 	}

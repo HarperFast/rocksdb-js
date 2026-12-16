@@ -184,15 +184,15 @@ TEST(RecordCompactionFilter, ReadsBlobValuesOnlyOnRequest) {
 	EXPECT_TRUE(RecordCompactionFilter({ &native, false }, NOW).IgnoreSnapshots());
 }
 
-TEST(RecordCompactionFilter, ACompactionKeepsTheFunctionItStartedWith) {
+TEST(RecordCompactionFilter, RulesCopyTheFunctionWhenTheyAreMade) {
 	Recorded first;
 	Recorded second;
 	first.removableAfter = 0;
 	rocksdb_js_record_filter_v1 native = filterFor(&first, recordingRemovableAfter);
-	const RecordCompactionFilter filter({ &native, false }, NOW);
+	const RecordCompactionRules rules{ &native, false };
 	native.ctx = &second;
 	native.removable_after = nullptr;
-	EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kRemove);
+	EXPECT_EQ(filterValue(RecordCompactionFilter(rules, NOW), "key", "value"), Decision::kRemove);
 	EXPECT_EQ(first.calls, 1);
 	EXPECT_EQ(second.calls, 0);
 }
@@ -338,6 +338,7 @@ struct OverlapRules {
 	std::mutex mutex;
 	std::condition_variable overlappedCondition;
 	bool overlapped = false;
+	bool waited = false;
 	std::set<std::thread::id> threads;
 };
 
@@ -351,7 +352,9 @@ extern "C" double overlapRemovableAfter(void* ctx, const uint8_t*, size_t, const
 		if (entered > 1) {
 			rules->overlapped = true;
 			rules->overlappedCondition.notify_all();
-		} else if (!rules->overlapped) {
+		} else if (!rules->overlapped && !rules->waited) {
+			// One wait for the whole test: a run that never overlaps fails once it ends.
+			rules->waited = true;
 			rules->overlappedCondition.wait_for(lock, std::chrono::seconds(10), [&] { return rules->overlapped; });
 		}
 	}
