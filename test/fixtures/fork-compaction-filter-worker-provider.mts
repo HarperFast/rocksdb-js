@@ -22,10 +22,12 @@ const openInWorker = async (path: string): Promise<{ opened: boolean; code?: str
 	return message;
 };
 
+type Report = { header: { glibcVersionRuntime?: string }; sharedObjects: string[] };
+const report = (): Report => process.report.getReport() as unknown as Report;
 const providerLoaded = (): boolean =>
-	(process.report.getReport() as unknown as { sharedObjects: string[] }).sharedObjects.some(
-		(file) => file.includes('record_filter_unloadable_provider')
-	);
+	report().sharedObjects.some((file) => file.includes('record_filter_unloadable_provider'));
+// musl never unmaps a library, so there only the pin's own effect shows.
+const unloads = process.platform !== 'linux' || !!report().header.glibcVersionRuntime;
 
 // A regular file where the database directory would be, so the open fails.
 writeFileSync(`${dbPath}-file`, '');
@@ -59,6 +61,7 @@ try {
 		).length;
 	console.log(
 		JSON.stringify({
+			unloads,
 			refusedCold,
 			loadedAfterColdRefusal,
 			refused,
