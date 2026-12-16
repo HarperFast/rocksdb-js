@@ -122,8 +122,9 @@ points to in another module is the provider's to keep alive.
   set.
 - A value is removed only when the time `removable_after` returned for it is finite and earlier than
   the cutoff.
-- The cutoff never passes the time the oldest open snapshot was taken, and is the same for every
-  record in one compaction.
+- The cutoff never passes the time the oldest open snapshot was taken. It is fixed when a
+  compaction, or each part of one that RocksDB splits across threads, starts, so one `compact()`
+  call can apply more than one cutoff.
 - After a compaction that removed a record, the removed record's
   [verification table](../README.md#verification-table) slot is invalidated.
 - `removable_after` is not called for a read-only or secondary open, for a column family with no

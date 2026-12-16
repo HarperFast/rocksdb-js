@@ -608,9 +608,11 @@ describe('Compaction filter', () => {
 				expect(Object.keys(removes())).toEqual(['native', 'readBlobValues']);
 				expect(normalizeCompactionFilter(removes())).toEqual({});
 				expect(normalizeCompactionFilter(hides())).toEqual({});
-				const native = new NativeDatabase();
-				native.open(dbPath, { compactionFilter: removes() });
-				native.close();
+				for (const compactionFilter of [removes(), hides()]) {
+					const native = new NativeDatabase();
+					native.open(dbPath, { compactionFilter });
+					native.close();
+				}
 			}));
 
 		it('rejects the filter passed as the option itself', () => {
@@ -665,16 +667,24 @@ describe('Compaction filter', () => {
 				{ encoding: 'utf8', timeout: 60_000 }
 			);
 			expect(result.status, `${result.signal ?? ''}\n${result.stderr}`).toBe(0);
+			// musl never unmaps a library, so only the pin's own effect shows there.
+			const report = process.report.getReport() as unknown as {
+				header: { glibcVersionRuntime?: string };
+			};
+			const unloads = process.platform !== 'linux' || !!report.header.glibcVersionRuntime;
+			const unloaded = unloads ? false : expect.any(Boolean);
 			expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({
+				refusedCold: true,
+				loadedAfterColdRefusal: unloaded,
 				refused: 'ERR_COMPACTION_FILTER_UNAVAILABLE',
-				loadedAfterRefusal: false,
+				loadedAfterRefusal: unloaded,
 				loadedAfterOpen: true,
 				dead: 0,
 				live: 100,
 			});
 		} finally {
 			if (!process.env.KEEP_FILES) {
-				for (const path of [dbPath, `${dbPath}-plain`]) {
+				for (const path of [dbPath, `${dbPath}-plain`, `${dbPath}-file`]) {
 					rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
 				}
 			}
