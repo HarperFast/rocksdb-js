@@ -149,9 +149,9 @@ of a database in a process opens all of its column families. So:
   passes a different filter (another struct) or a different `readBlobValues` throws
   `ERR_COMPACTION_FILTER_CONFLICT`, including `{}` against a column family that has a filter. An
   option with no `native` (`{}`, or none yet) is not a conflict: a later open can turn removal on.
-  Once no handle has it open, the next open that passes the option replaces it. A compaction that is
-  already running keeps the filter it started with and can still remove records under it after the
-  replacement.
+  Once no handle has it open, the next open that passes the option replaces it. A compaction, or a
+  part of one, that has already started keeps the filter it started with and can still remove
+  records under it after the replacement.
 - A column family opened with `db.use(name)` does not inherit the parent's filter. Pass it in the
   `use()` options. Those options apply only when `use()` creates the view: a second `use()` of the
   same name returns the view that is already open and ignores them, so use `RocksDatabase.open()` to
@@ -180,8 +180,8 @@ conflict with.
 ## Snapshots and transactions
 
 RocksDB does not protect snapshots from compaction filters, and it does not tell a filter which
-snapshots can see a record. The filter bounds its clock instead. When a compaction starts it
-computes
+snapshots can see a record. The filter bounds its clock instead. When a compaction starts, and again
+for each part of it that RocksDB runs on its own thread, it computes
 
 ```
 cutoff = min(current time, time the oldest open snapshot was taken)

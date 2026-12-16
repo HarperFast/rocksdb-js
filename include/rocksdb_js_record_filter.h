@@ -16,10 +16,11 @@ typedef struct rocksdb_js_record_filter_v1 {
   uint32_t reserved;    /* = 0 */
   void* ctx;            /* the provider's rules */
   /* Returns the time, in milliseconds since the Unix epoch, after which the value may be removed.
-     rocksdb-js removes the value if and only if the result is finite and less than the cutoff it
-     computes per compaction (min(now, oldest snapshot time)). NaN and +/-infinity keep the value;
-     return +INFINITY to keep. Called on RocksDB compaction threads, concurrently: it must be pure
-     and thread-safe, and must not call Node-API, V8 or any JS. */
+     rocksdb-js removes the value if and only if the result is finite and less than its cutoff,
+     min(now, oldest snapshot time), which it fixes each time RocksDB creates a compaction filter.
+     NaN and +/-infinity keep the value; return +INFINITY to keep. Called on RocksDB compaction
+     threads, concurrently: it must be pure and thread-safe, and must not call Node-API, V8 or any
+     JS. */
   double (*removable_after)(void* ctx, const uint8_t* key, size_t key_len, const uint8_t* value,
                             size_t value_len);
 } rocksdb_js_record_filter_v1;
