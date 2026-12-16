@@ -228,9 +228,7 @@ Creates a new database instance.
     days). `'0ms'` turns automatic retention off for the logs this open loads. A log with no
     recorded policy then does not rotate by age either (`transactionLogMaxAgeThreshold`), having no
     retention window to work from. Values are honored up to `Number.MAX_SAFE_INTEGER` milliseconds;
-    a negative number, `NaN`, `Infinity` or a larger number is rejected. Releases before this one
-    read the value as a 32-bit integer, so a retention above 49.7 days wrapped to a shorter one
-    (`'365d'` behaved as 17 days) and a negative number became a long one.
+    a negative number, `NaN`, `Infinity` or a larger number is rejected.
   - `transactionLogsPath: string` The path to store transaction logs. Defaults to
     `"${db.path}/transaction_logs"`.
   - `timestampFloorLog: string` The name of the transaction log whose batch keys this process
@@ -2550,7 +2548,9 @@ Within one process, the first open of a database loads its logs. A later open of
 already runs with: that records them if nothing was recorded, and any other value, or `null` for a
 recorded log, throws. Close every handle and reopen to change a policy. An entry for a log that does
 not exist yet is kept until the log is first used, by any handle, and a different entry for the same
-log from a later open throws.
+log from a later open throws. A field an entry leaves out comes from the database-level options of
+the open that gave the entry. When those differ from what a loaded log runs with, or from the
+options behind an entry already kept for the same log, the open throws; name the field in the entry.
 
 Read-only and secondary opens check each entry's own values and otherwise ignore the option: they
 use each log's record and never write one.

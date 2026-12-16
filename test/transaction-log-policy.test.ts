@@ -298,17 +298,21 @@ describe('transactionLogOptions', () => {
 				} finally {
 					dictionary.close();
 				}
-
-				db.close();
-				db.open();
-				const reopened = open(dbPath, { name: 'dictionary' });
-				try {
-					expect(reopened.getSync('term')).toBe(1);
-				} finally {
-					reopened.close();
-				}
 			}
 		));
+
+	it('writes a put in another column family to a table file before it reports the position', async () => {
+		const dbPath = tempPath();
+		await runFixture(join(__dirname, 'fixtures', 'fork-flush-other-family-kill.mts'), dbPath, {
+			killsItself: true,
+		});
+		// Written without the WAL and never closed: only the flush can have kept the put.
+		const state = readFileSync(join(storePath(dbPath, 'tier'), 'txn.state'));
+		expect(state.readUInt32LE(4)).toBe(3);
+		await withOpen(dbPath, { name: 'dictionary' }, (dictionary) => {
+			expect(dictionary.getSync('term')).toBe(1);
+		});
+	}, 20_000);
 
 	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
 		'creates no log directory whose name it cannot sync into the directory above',
@@ -1327,6 +1331,58 @@ describe('transactionLogOptions', () => {
 						retentionMs: 90 * DAY,
 						policyRecorded: true,
 					});
+				} finally {
+					second.close();
+				}
+			}));
+
+		it("fills what an entry leaves out from its own open's database options, not the first handle's", () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				await logOnly(db, 'resident');
+				const second = open(dbPath, {
+					transactionLogRetention: '30d',
+					transactionLogOptions: { later: { maxSize: 4096 } },
+				});
+				try {
+					await logOnly(second, 'later');
+					expect(config(second, 'later')).toMatchObject({
+						retentionMs: 30 * DAY,
+						maxFileSize: 4096,
+						policyRecorded: true,
+					});
+
+					// A log that already runs with the first handle's three days is not recorded as if
+					// this open's thirty were in force, and not recorded with the three it never asked for.
+					expect(() =>
+						open(dbPath, {
+							transactionLogRetention: '30d',
+							transactionLogOptions: { resident: { maxSize: DEFAULT_MAX_SIZE } },
+						})
+					).toThrow(
+						/leaves out a setting that this open's transactionLogRetention sets differently/
+					);
+					expect(config(db, 'resident').policyRecorded).toBe(false);
+					open(dbPath, {
+						transactionLogRetention: '30d',
+						transactionLogOptions: {
+							resident: { retention: '3d', maxSize: DEFAULT_MAX_SIZE, maxAgeThreshold: 0.75 },
+						},
+					}).close();
+					expect(config(db, 'resident')).toMatchObject({
+						retentionMs: DEFAULT_RETENTION,
+						policyRecorded: true,
+					});
+
+					// Two opens that leave the same setting to different database options cannot both
+					// be kept for a log neither has created.
+					open(dbPath, {
+						transactionLogRetention: '30d',
+						transactionLogOptions: { absent: { maxSize: 4096 } },
+					}).close();
+					expect(() =>
+						open(dbPath, { transactionLogOptions: { absent: { maxSize: 4096 } } })
+					).toThrow(/leaves out a setting the two opens' database options set differently/);
 				} finally {
 					second.close();
 				}

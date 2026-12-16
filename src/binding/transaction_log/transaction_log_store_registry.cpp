@@ -348,6 +348,13 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 					describePolicy(inForce) + "; transactionLogOptions cannot change it now." + REOPEN_TO_CHANGE_POLICY);
 			}
 			if (!recorded) {
+				// The record would carry what the log runs with, which is the first opener's database
+				// settings and not necessarily this one's.
+				if (const char* setting = request.databaseSettingUnlike(inForce)) {
+					throw rocksdb_js::DBException("Transaction log \"" + name + "\" is already open in this process with " +
+						describePolicy(inForce) + ", and transactionLogOptions leaves out a setting that this open's " + setting +
+						" sets differently; name it in the entry." + REOPEN_TO_CHANGE_POLICY);
+				}
 				// Equal to what the log runs with, which nothing recorded yet: record it, so the entry
 				// protects the log from a later open that leaves it out.
 				resolveTransactionLogPolicy(name, TransactionLogPolicyRecordState::Absent, {}, &request, inForce);
@@ -365,7 +372,8 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		if (kept != entry->requestedPolicies.end()) {
 			if (!kept->second.agreesWith(request)) {
 				throw rocksdb_js::DBException("transactionLogOptions[\"" + name + "\"] differs from the entry an "
-																				  "earlier open in this process gave for that log, which has not been created yet." +
+																				  "earlier open in this process gave for that log, which has not been created yet, "
+																				  "or leaves out a setting the two opens' database options set differently." +
 					REOPEN_TO_CHANGE_POLICY);
 			}
 			merged = kept->second;

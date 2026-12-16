@@ -276,6 +276,42 @@ TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutOnlyWhenNothingIsRecorded)
 	EXPECT_EQ(unchanged.action, TransactionLogPolicyResolution::Action::Confirm);
 }
 
+TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutFromItsOwnOpenersDatabaseOptions) {
+	// The path was registered by another handle, with the three-day default.
+	TransactionLogPolicyRequest request;
+	request.maxFileSize = 4 * MB;
+	request.databasePolicy = TransactionLogPolicy{ 30 * DAY_MS, 32 * MB, 0.5f };
+	auto created = rocksdb_js::resolveTransactionLogPolicy(
+		"tier", TransactionLogPolicyRecordState::Absent, {}, &request, databasePolicy
+	);
+	EXPECT_EQ(created.policy, (TransactionLogPolicy{ 30 * DAY_MS, 4 * MB, 0.5f }));
+	EXPECT_EQ(created.action, TransactionLogPolicyResolution::Action::Write);
+
+	// A record still outranks both.
+	const TransactionLogPolicy year = { YEAR_MS, 16 * MB, 0.75f };
+	auto merged = rocksdb_js::resolveTransactionLogPolicy(
+		"tier", TransactionLogPolicyRecordState::Valid, year, &request, databasePolicy
+	);
+	EXPECT_EQ(merged.policy, (TransactionLogPolicy{ YEAR_MS, 4 * MB, 0.75f }));
+
+	// An opener whose retention is off gives the entry no retention to fill in.
+	request.databasePolicy->retentionMs = 0;
+	EXPECT_THROW(
+		rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Absent, {}, &request, databasePolicy),
+		rocksdb_js::DBException
+	);
+
+	// Two entries for one log agree only when what both leave out comes from equal database options.
+	TransactionLogPolicyRequest other;
+	other.maxFileSize = 4 * MB;
+	other.databasePolicy = TransactionLogPolicy{ 30 * DAY_MS, 32 * MB, 0.5f };
+	EXPECT_FALSE(request.agreesWith(other));
+	other.retentionMs = YEAR_MS;
+	EXPECT_TRUE(request.agreesWith(other));
+	EXPECT_STREQ(request.databaseSettingUnlike({ 30 * DAY_MS, 4 * MB, 0.5f }), "transactionLogRetention");
+	EXPECT_EQ(other.databaseSettingUnlike({ DAY_MS, 16 * MB, 0.5f }), nullptr);
+}
+
 TEST(TransactionLogPolicy, ClearRemovesTheRecord) {
 	TransactionLogPolicyRequest clear;
 	clear.clear = true;

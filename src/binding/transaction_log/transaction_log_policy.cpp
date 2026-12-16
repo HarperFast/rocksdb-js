@@ -227,7 +227,9 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 															  "recorded for that log (" TRANSACTION_LOG_POLICY_RECORD_NAME ") cannot be read. Set retention, maxSize and "
 															  "maxAgeThreshold to replace it, or null to clear it.");
 	}
-	TransactionLogPolicy merged = state == TransactionLogPolicyRecordState::Valid ? recorded : databasePolicy;
+	TransactionLogPolicy merged = state == TransactionLogPolicyRecordState::Valid
+		? recorded
+		: request->databasePolicy.value_or(databasePolicy);
 	if (request->retentionMs) {
 		merged.retentionMs = *request->retentionMs;
 	}

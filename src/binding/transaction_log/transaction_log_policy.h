@@ -29,6 +29,11 @@ struct TransactionLogPolicyRequest final {
 	std::optional<uint64_t> retentionMs;
 	std::optional<uint32_t> maxFileSize;
 	std::optional<float> maxAgeThreshold;
+	/**
+	 * The database settings of the open that gave the entry. A log with no record takes the fields
+	 * the entry leaves out from these, never from the registry's, which are the first opener's.
+	 */
+	std::optional<TransactionLogPolicy> databasePolicy;
 
 	bool operator==(const TransactionLogPolicyRequest& other) const = default;
 
@@ -36,12 +41,38 @@ struct TransactionLogPolicyRequest final {
 		return this->retentionMs && this->maxFileSize && this->maxAgeThreshold;
 	}
 
-	/** Whether the two agree on every setting both name, so one log can be given both. */
+	/**
+	 * Whether the two agree on every setting both name, and on the database setting behind every
+	 * one both leave out, so one log can be given both.
+	 */
 	bool agreesWith(const TransactionLogPolicyRequest& other) const {
+		const bool bothDatabases = this->databasePolicy && other.databasePolicy;
 		return this->clear == other.clear &&
 			(!this->retentionMs || !other.retentionMs || *this->retentionMs == *other.retentionMs) &&
 			(!this->maxFileSize || !other.maxFileSize || *this->maxFileSize == *other.maxFileSize) &&
-			(!this->maxAgeThreshold || !other.maxAgeThreshold || *this->maxAgeThreshold == *other.maxAgeThreshold);
+			(!this->maxAgeThreshold || !other.maxAgeThreshold || *this->maxAgeThreshold == *other.maxAgeThreshold) &&
+			(!bothDatabases || this->clear ||
+				((this->retentionMs || other.retentionMs || this->databasePolicy->retentionMs == other.databasePolicy->retentionMs) &&
+					(this->maxFileSize || other.maxFileSize || this->databasePolicy->maxFileSize == other.databasePolicy->maxFileSize) &&
+					(this->maxAgeThreshold || other.maxAgeThreshold ||
+						this->databasePolicy->maxAgeThreshold == other.databasePolicy->maxAgeThreshold)));
+	}
+
+	/** The first setting the entry leaves out that `inForce` and its opener's database options set differently. */
+	const char* databaseSettingUnlike(const TransactionLogPolicy& inForce) const {
+		if (!this->databasePolicy) {
+			return nullptr;
+		}
+		if (!this->retentionMs && this->databasePolicy->retentionMs != inForce.retentionMs) {
+			return "transactionLogRetention";
+		}
+		if (!this->maxFileSize && this->databasePolicy->maxFileSize != inForce.maxFileSize) {
+			return "transactionLogMaxSize";
+		}
+		if (!this->maxAgeThreshold && this->databasePolicy->maxAgeThreshold != inForce.maxAgeThreshold) {
+			return "transactionLogMaxAgeThreshold";
+		}
+		return nullptr;
 	}
 
 	void adopt(const TransactionLogPolicyRequest& other) {
@@ -53,6 +84,9 @@ struct TransactionLogPolicyRequest final {
 		}
 		if (!this->maxAgeThreshold) {
 			this->maxAgeThreshold = other.maxAgeThreshold;
+		}
+		if (!this->databasePolicy) {
+			this->databasePolicy = other.databasePolicy;
 		}
 	}
 };
@@ -140,8 +174,9 @@ struct TransactionLogPolicyResolution final {
 };
 
 /**
- * Reconciles a log's record with the opener's entry for it. `databasePolicy` is the opener's
- * database-level settings, whose retention is 0 when retention is off. Throws DBException, before
+ * Reconciles a log's record with the opener's entry for it. `databasePolicy` is the database-level
+ * settings the path was registered with, whose retention is 0 when retention is off; an entry that
+ * carries its own opener's settings is merged over those instead. Throws DBException, before
  * anything is written, for an entry whose result cannot be recorded.
  */
 TransactionLogPolicyResolution resolveTransactionLogPolicy(

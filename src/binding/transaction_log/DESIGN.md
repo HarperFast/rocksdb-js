@@ -490,11 +490,23 @@ field the caller never set.
 `resolveTransactionLogPolicy()` (Node-free, GoogleTest-covered) is the only place that decides what
 a store runs with, from the record's state, the opener's entry and the opener's database options:
 
-| Record     | No entry                 | Entry                                          | `null`  |
-| ---------- | ------------------------ | ---------------------------------------------- | ------- |
-| absent     | database options         | entry over database options; write             | nothing |
-| valid      | the record               | entry over the record; write if it changed     | remove  |
-| unreadable | database options, _hold_ | all three fields: write; fewer: the open fails | remove  |
+| Record     | No entry                 | Entry                                                           | `null`             |
+| ---------- | ------------------------ | --------------------------------------------------------------- | ------------------ |
+| absent     | database options         | entry over database options; write                              | sync the directory |
+| valid      | the record               | entry over the record; write if it changed, else sync directory | remove             |
+| unreadable | database options, _hold_ | all three fields: write; fewer: the open fails                  | remove             |
+
+"Sync the directory" is `Action::Confirm`: the entry asks for what is already on disk, which is also
+what an open that changed the record and then failed its directory sync leaves behind. The retry
+must not succeed without that sync, so the open fails for as long as the sync does.
+
+The database options an entry is laid over are those of the open that gave it
+(`TransactionLogPolicyRequest::databasePolicy`), not the registry entry's, which are the first
+registrant's. A record made from the first registrant's values would outlast the process with a
+retention the opener never asked for. For a loaded log with no record, whose settings cannot change,
+an entry that leaves out a field its open sets differently is refused, and so is a second entry for
+a log not yet created that leaves the same field to different database options. A log with no entry
+still runs with the first registrant's options, as on `main`.
 
 The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
 a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic

@@ -3108,6 +3108,13 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		::napi_throw_error(env, nullptr, errorMsg.c_str());
 		return nullptr;
 	}
+	for (auto& [logName, request] : dbHandleOptions.transactionLogPolicies) {
+		request.databasePolicy = TransactionLogPolicy{
+			dbHandleOptions.transactionLogRetentionMs,
+			dbHandleOptions.transactionLogMaxSize,
+			dbHandleOptions.transactionLogMaxAgeThreshold,
+		};
+	}
 
 	try {
 		if (dbHandleOptions.verificationTable) {
