@@ -118,23 +118,30 @@ keeps it on `ColumnFamilyDescriptor`:
 
 ## Record compaction filter
 
-`record_compaction_filter.{h,cpp}` removes expired records and old deletion records during
-compaction. The user-facing contract is `docs/compaction-filter.md`; these are the constraints the
-code cannot state.
+`record_compaction_filter.{h,cpp}` removes the records another addon's `decide` function reports
+dead during compaction. The user-facing contract, including what the provider must guarantee, is
+`docs/compaction-filter.md`; these are the constraints the code cannot state.
 
-- **The discriminators are fixed.** `RECORD_EXPIRATION_FLAG` and `RECORD_TOMBSTONE_FLAG` are
-  constants, and a caller configures only durations and keep-more exclude masks
-  (`RecordCompactionRules`). A caller-chosen bit could select live values and read their body bytes
-  as an expiry. `recordIsRemovable()` is the whole decision and keeps anything it cannot classify.
+- **The decision is a foreign function called with no JS environment.** `compactionFilter.native` is
+  a `rocksdb_js_record_filter_v1*` (`include/rocksdb_js_record_filter.h`, shared byte for byte with
+  providers) carried in a type-tagged external; `openDatabase` checks the tag and
+  `recordFilterRejection()` before the pointer is stored. A compaction copies `decide` and `ctx`
+  when it starts and can outlive every handle and the env that passed them, and Node unloads an
+  addon when the last env that loaded it exits, so `pinRecordFilterModule()` pins the module
+  containing `decide` (`pinModuleContaining`). `ctx` is opaque, so memory it points to in another
+  module is the provider's to keep. `FilterV3` removes only on a result of exactly 1, and the header
+  is included in one place because it has no include guard.
+- **A filter's identity is its struct address** (`RecordCompactionRules::operator==`), which is what
+  the open-conflict check compares; a null `native` is the empty rules that remove nothing.
 - **The cutoff is bounded by the oldest snapshot.** RocksDB calls a filter on the newest version of
   a key with no sequence number and ignores snapshots, so no filter can tell which snapshots see a
   value, and none can exclude a snapshot taken after its compaction started.
   `resolveCompactionCutoffMs()` uses `min(now, oldest snapshot time)`, with the clock read before
   the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was registered after
-  `now`, though RocksDB sampled its recorded time before registering it.
-  A removed value had therefore already expired when every snapshot that can read the output was
-  taken, provided the wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is
-  0 both for "no snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
+  `now`, though RocksDB sampled its recorded time before registering it. A removed value had
+  therefore already expired when every snapshot that can read the output was taken, provided the
+  wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is 0 both for "no
+  snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
   `rocksdb.num-snapshots` at 0; otherwise the compaction runs unfiltered.
 - **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
   compaction threads that `finishClose()` waits for, so a `DBDescriptor` reference there would skip
@@ -145,10 +152,10 @@ code cannot state.
   and RocksDB opens every existing family in the first open, so the factory goes into the base
   column-family options when that open carries `compactionFilter`, and rules are kept in it per
   column-family id. A non-null factory makes `Compaction::IsTrivialMove` refuse trivial moves in
-  manual compactions, which is why it is not installed unconditionally. It also changes two
-  defaults that `DBDescriptor` turns back off: `periodic_compaction_seconds` becomes 30 days for
-  every family (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level
-  (`compactRange` passes `kSkip` unless it is a caller's own compaction of a family with rules).
+  manual compactions, which is why it is not installed unconditionally. It also changes two defaults
+  that `DBDescriptor` turns back off: `periodic_compaction_seconds` becomes 30 days for every family
+  (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level (`compactRange`
+  passes `kSkip` unless it is a caller's own compaction of a family with rules).
 - **Rules are published as `DBRegistry::OpenDB`'s last step**, past its last throw, so a failed
   native open never changes what a compaction removes. `reserveRules()` allocates before the handle
   attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
@@ -165,5 +172,7 @@ code cannot state.
   RocksDB skips the callbacks during shutdown, when the database's slots stop matching anyway (a
   reopen has a new `vtEpoch`).
 
-`test/native/record_compaction_filter_test.cc` covers the decision and the cutoff;
-`test/compaction-filter.test.ts` covers the open rules and real compactions under a snapshot.
+`test/native/record_compaction_filter_test.cc` covers the dispatch to `decide` and the cutoff;
+`test/compaction-filter.test.ts` covers the option checks, the open rules, real compactions under a
+snapshot and a provider loaded only by a worker that has exited, against the provider addons in
+`test/fixtures/record-filter-provider/` (built by `test/global-setup.ts`).

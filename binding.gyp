@@ -52,6 +52,7 @@
 			'target_name': 'rocksdb-js',
 			'include_dirs': [
 				'deps/rocksdb/include',
+				'include',
 				'src/binding',
 			],
 			'sources': [
@@ -240,6 +241,7 @@
 			'dependencies': ['deps/gtest.gyp:gtest_main'],
 			'include_dirs': [
 				'deps/rocksdb/include',
+				'include',
 				'src/binding',
 				'deps/googletest/googletest/include',
 				'deps/googletest/googlemock/include',

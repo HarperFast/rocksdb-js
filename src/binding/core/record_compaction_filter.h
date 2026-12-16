@@ -2,6 +2,7 @@
 #define __RECORD_COMPACTION_FILTER_H__
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <mutex>
@@ -12,34 +13,34 @@
 #include "rocksdb/db.h"
 #include "rocksdb/slice.h"
 
+// The contract header has no include guard, so this is its only include.
+extern "C" {
+#include "rocksdb_js_record_filter.h"
+}
+
 namespace rocksdb_js {
 
-// Flags in the value header's metadata word (see verification_table.h for the
-// header itself). RECORD_EXPIRATION_FLAG says an 8-byte big-endian float64
-// expiry in epoch milliseconds follows the word, at offset 12.
-// RECORD_TOMBSTONE_FLAG says the value records a deletion, and such a value
-// ends with RECORD_TOMBSTONE_BODY (a msgpack nil).
-constexpr uint32_t RECORD_EXPIRATION_FLAG = 0x10;
-constexpr uint32_t RECORD_TOMBSTONE_FLAG = 0x80000;
-constexpr uint32_t RECORD_FLAGS_MASK = 0xFFFFFF;
-constexpr uint8_t RECORD_TOMBSTONE_BODY = 0xC0;
+static_assert(offsetof(rocksdb_js_record_filter_v1, ctx) == 8);
+static_assert(offsetof(rocksdb_js_record_filter_v1, decide) == 8 + sizeof(void*));
+static_assert(sizeof(rocksdb_js_record_filter_v1) == 8 + 2 * sizeof(void*));
 
+/**
+ * What a column family's compactions may remove: the provider's filter, which
+ * lives for the life of the process, or null for nothing. Two rule sets are the
+ * same when they name the same struct.
+ */
 struct RecordCompactionRules final {
-	bool expiration = false;
-	double expirationGraceMs = 0;
-	uint32_t expirationExcludeFlags = 0;
-	bool tombstone = false;
-	double tombstoneRetentionMs = 0;
-	uint32_t tombstoneExcludeFlags = 0;
+	const rocksdb_js_record_filter_v1* native = nullptr;
 	bool readBlobValues = false;
 
 	bool operator==(const RecordCompactionRules&) const = default;
-	bool empty() const { return !this->expiration && !this->tombstone; }
+	bool empty() const { return this->native == nullptr; }
 };
 
-bool recordCompactionRulesAreValid(const RecordCompactionRules& rules);
-
-bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice& value, double cutoffMs);
+/**
+ * Why a provider's struct cannot be used, or null when it can.
+ */
+const char* recordFilterRejection(const rocksdb_js_record_filter_v1* filter);
 
 /**
  * The time a compaction may treat as "now", or nullopt when it must not
@@ -55,7 +56,15 @@ std::optional<double> resolveCompactionCutoffMs(
 
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
 public:
-	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) : rules(rules), cutoffMs(cutoffMs) {}
+	/**
+	 * `rules.native` must be non-null. Its `decide` and `ctx` are read once,
+	 * so one compaction asks one function throughout.
+	 */
+	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) :
+		decide(rules.native->decide),
+		ctx(rules.native->ctx),
+		readBlobValues(rules.readBlobValues),
+		cutoffMs(cutoffMs) {}
 
 	Decision FilterV3(
 		int level,
@@ -81,7 +90,9 @@ public:
 	const char* Name() const override { return "rocksdb-js.RecordCompactionFilter"; }
 
 private:
-	const RecordCompactionRules rules;
+	decltype(rocksdb_js_record_filter_v1::decide) const decide;
+	void* const ctx;
+	const bool readBlobValues;
 	const double cutoffMs;
 };
 

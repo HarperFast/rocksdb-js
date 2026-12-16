@@ -3,7 +3,6 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
-#include <string_view>
 #include <sstream>
 #include "database/database.h"
 #include "database/db_handle.h"
@@ -2577,6 +2576,29 @@ napi_value Database::ListLogs(napi_env env, napi_callback_info info) {
 	return (*dbHandle)->descriptor->listTransactionLogStores(env);
 }
 
+static constexpr napi_type_tag RECORD_FILTER_TAG = {
+	ROCKSDB_JS_RECORD_FILTER_TAG_LOWER,
+	ROCKSDB_JS_RECORD_FILTER_TAG_UPPER
+};
+
+/**
+ * A database is process-global and its compaction threads outlive the env
+ * that supplied the filter, while Node unloads a worker's addons when the
+ * worker exits. Pinning keeps `decide` callable after that.
+ */
+static bool pinRecordFilterModule(const rocksdb_js_record_filter_v1* filter) {
+	static std::atomic<const void*> lastPinned{ nullptr };
+	const void* decide = reinterpret_cast<const void*>(filter->decide);
+	if (lastPinned.load(std::memory_order_relaxed) == decide) {
+		return true;
+	}
+	if (!rocksdb_js::pinModuleContaining(decide)) {
+		return false;
+	}
+	lastPinned.store(decide, std::memory_order_relaxed);
+	return true;
+}
+
 /**
  * Reads `transactionLogPolicies`, the array the TS layer builds from `transactionLogOptions`: one
  * `{ name, clear }` or `{ name, retentionMs?, maxSize?, maxAgeThreshold? }` per log. Every number is
@@ -2831,81 +2853,79 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
-	// Repeats the TypeScript layer's checks for a caller of the binding itself.
+	// Repeats the TypeScript layer's checks for a caller of the binding itself,
+	// and makes the ones only native code can: the type tag and the struct.
 	{
 		napi_value filter;
 		napi_valuetype filterType;
 		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "compactionFilter", &filter));
 		NAPI_STATUS_THROWS(::napi_typeof(env, filter, &filterType));
 		if (filterType == napi_object) {
-			RecordCompactionRules rules;
-			// A misspelled key would otherwise leave its rule at the default, which
-			// for an exclude mask means "exclude nothing".
-			static constexpr std::string_view knownKeys[] = {
-				"expiration", "expirationGraceMs", "expirationExcludeFlags",
-				"tombstone", "tombstoneRetentionMs", "tombstoneExcludeFlags", "readBlobValues"
-			};
 			bool isArray = false;
-			napi_value keys;
-			uint32_t keyCount = 0;
 			NAPI_STATUS_THROWS(::napi_is_array(env, filter, &isArray));
-			NAPI_STATUS_THROWS(::napi_get_property_names(env, filter, &keys));
-			NAPI_STATUS_THROWS(::napi_get_array_length(env, keys, &keyCount));
-			for (uint32_t i = 0; i < keyCount && !isArray; ++i) {
-				napi_value key;
-				std::string name;
-				NAPI_STATUS_THROWS(::napi_get_element(env, keys, i, &key));
-				NAPI_STATUS_THROWS(rocksdb_js::getString(env, key, name));
-				if (std::find(std::begin(knownKeys), std::end(knownKeys), name) == std::end(knownKeys)) {
-					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
-					return nullptr;
-				}
-			}
 			if (isArray) {
 				::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
 				return nullptr;
 			}
 
-			// Null is not read as the default.
-			bool numbersValid = true;
-			const auto readNumber = [&](const char* name, double& out) -> napi_status {
+			RecordCompactionRules rules;
+			napi_value keys;
+			uint32_t keyCount = 0;
+			// Own keys only: nothing a prototype carries can name a filter.
+			NAPI_STATUS_THROWS(::napi_get_all_property_names(
+				env,
+				filter,
+				napi_key_own_only,
+				static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
+				napi_key_numbers_to_strings,
+				&keys
+			));
+			NAPI_STATUS_THROWS(::napi_get_array_length(env, keys, &keyCount));
+			for (uint32_t i = 0; i < keyCount; ++i) {
+				napi_value key;
 				napi_value value;
 				napi_valuetype type;
-				NAPI_STATUS_RETURN(::napi_get_named_property(env, filter, name, &value));
-				NAPI_STATUS_RETURN(::napi_typeof(env, value, &type));
-				if (type == napi_number) {
-					return ::napi_get_value_double(env, value, &out);
+				std::string name;
+				NAPI_STATUS_THROWS(::napi_get_element(env, keys, i, &key));
+				NAPI_STATUS_THROWS(rocksdb_js::getString(env, key, name));
+				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));
+				NAPI_STATUS_THROWS(::napi_typeof(env, value, &type));
+				if (name != "native" && name != "readBlobValues") {
+					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
+					return nullptr;
 				}
-				numbersValid = numbersValid && type == napi_undefined;
-				return napi_ok;
-			};
-			double expirationExcludeFlags = 0;
-			double tombstoneExcludeFlags = 0;
-			// Has no default: a missing retention must not read as "remove at once".
-			double tombstoneRetentionMs = std::numeric_limits<double>::quiet_NaN();
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "expiration", rules.expiration));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "tombstone", rules.tombstone));
-			NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, filter, "readBlobValues", rules.readBlobValues));
-			NAPI_STATUS_THROWS(readNumber("expirationGraceMs", rules.expirationGraceMs));
-			NAPI_STATUS_THROWS(readNumber("expirationExcludeFlags", expirationExcludeFlags));
-			NAPI_STATUS_THROWS(readNumber("tombstoneRetentionMs", tombstoneRetentionMs));
-			NAPI_STATUS_THROWS(readNumber("tombstoneExcludeFlags", tombstoneExcludeFlags));
-			if (rules.tombstone) {
-				rules.tombstoneRetentionMs = tombstoneRetentionMs;
-			}
-			// Narrowing first would wrap an out-of-range or fractional mask into
-			// one that looks valid.
-			const auto isFlagMask = [](double mask) {
-				return mask >= 0 && mask <= RECORD_FLAGS_MASK && mask == std::floor(mask);
-			};
-			numbersValid = numbersValid && isFlagMask(expirationExcludeFlags) && isFlagMask(tombstoneExcludeFlags);
-			if (numbersValid) {
-				rules.expirationExcludeFlags = static_cast<uint32_t>(expirationExcludeFlags);
-				rules.tombstoneExcludeFlags = static_cast<uint32_t>(tombstoneExcludeFlags);
-			}
-			if (!numbersValid || !recordCompactionRulesAreValid(rules)) {
-				::napi_throw_range_error(env, nullptr, "compactionFilter has a missing, negative or non-finite duration, or an exclude mask outside the 24 flag bits");
-				return nullptr;
+				if (type == napi_undefined) {
+					continue;
+				}
+				if (name == "readBlobValues") {
+					if (type != napi_boolean) {
+						::napi_throw_type_error(env, nullptr, "compactionFilter.readBlobValues must be a boolean");
+						return nullptr;
+					}
+					NAPI_STATUS_THROWS(::napi_get_value_bool(env, value, &rules.readBlobValues));
+					continue;
+				}
+
+				bool tagged = false;
+				void* data = nullptr;
+				if (type == napi_external) {
+					NAPI_STATUS_THROWS(::napi_check_object_type_tag(env, value, &RECORD_FILTER_TAG, &tagged));
+				}
+				if (!tagged) {
+					::napi_throw_type_error(env, nullptr, "compactionFilter.native must be the record filter external its provider returned");
+					return nullptr;
+				}
+				NAPI_STATUS_THROWS(::napi_get_value_external(env, value, &data));
+				const auto* native = static_cast<const rocksdb_js_record_filter_v1*>(data);
+				if (const char* rejection = recordFilterRejection(native)) {
+					::napi_throw_type_error(env, nullptr, (std::string("compactionFilter.native ") + rejection).c_str());
+					return nullptr;
+				}
+				if (!pinRecordFilterModule(native)) {
+					::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
+					return nullptr;
+				}
+				rules.native = native;
 			}
 			dbHandleOptions.compactionFilter = rules;
 		} else if (filterType != napi_undefined && filterType != napi_null) {

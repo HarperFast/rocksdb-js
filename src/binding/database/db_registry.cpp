@@ -648,13 +648,13 @@ static bool throwIfCompactionFilterConflict(
 	const bool rulesDiffer = liveRules != *options.compactionFilter;
 	const bool columnInUse =
 		columnDescriptor->verifyingHandles.load() + columnDescriptor->nonVerifyingHandles.load() > 0;
-	// Rules that remove nothing are the same as none, so a handle that set
-	// them does not stop a later one from turning removal on.
+	// With no native filter nothing is removed, so a handle that opened that
+	// way does not stop a later one from turning removal on.
 	if (rulesDiffer && columnInUse && !liveRules.empty()) {
 		throw rocksdb_js::DBException(
 			"ERR_COMPACTION_FILTER_CONFLICT",
 			"Column family \"" + columnDescriptor->name + "\" is already open with a different compactionFilter; " +
-				"open it with the same rules or leave the option unset"
+				"pass the same native filter and readBlobValues, or leave the option unset"
 		);
 	}
 	return rulesDiffer;

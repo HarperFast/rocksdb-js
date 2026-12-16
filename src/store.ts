@@ -131,49 +131,19 @@ export type CompressionOption =
 	| { algorithm: CompressionAlgorithm; level?: number };
 
 /**
- * The `compactionFilter` open option: which records RocksDB may remove while
- * it compacts this column family. See `docs/compaction-filter.md` for the
- * value header a record must carry to be recognized.
+ * The `compactionFilter` open option: lets RocksDB remove records from this column family while
+ * it compacts, asking a native function supplied by another addon which ones. See
+ * `docs/compaction-filter.md`.
  */
 export interface CompactionFilterOptions {
 	/**
-	 * Remove records whose header carries an expiry (`constants.RECORD_EXPIRATION_FLAG`)
-	 * once `expiresAt + graceMs` has passed.
+	 * The record filter: a type-tagged external a provider addon returned, carrying a
+	 * `rocksdb_js_record_filter_v1` (`include/rocksdb_js_record_filter.h`). Its `decide` function is
+	 * asked about each value a compaction rewrites. Without it nothing is removed.
 	 */
-	expiration?: {
-		/**
-		 * Milliseconds a record is kept after it expires.
-		 *
-		 * @default 0
-		 */
-		graceMs?: number;
-		/**
-		 * Header flag bits that keep a record: one with any of them set is never removed by this
-		 * rule.
-		 *
-		 * @default 0
-		 */
-		excludeFlags?: number;
-	};
+	native?: object;
 	/**
-	 * Remove deletion records (`constants.RECORD_TOMBSTONE_FLAG`) once `version + retentionMs`
-	 * has passed. A deletion record is only ever judged by this rule, even when it also
-	 * carries an expiry.
-	 */
-	tombstone?: {
-		/**
-		 * Milliseconds a deletion record is kept, counted from its version.
-		 */
-		retentionMs: number;
-		/**
-		 * Header flag bits that keep a deletion record.
-		 *
-		 * @default 0
-		 */
-		excludeFlags?: number;
-	};
-	/**
-	 * Also judge values RocksDB stores in blob files (2 KB and larger). Each one costs a blob
+	 * Also ask about values RocksDB stores in blob files (2 KB and larger). Each one costs a blob
 	 * read during compaction; without this they are always kept.
 	 *
 	 * @default false
@@ -181,64 +151,10 @@ export interface CompactionFilterOptions {
 	readBlobValues?: boolean;
 }
 
-const MAX_RECORD_FLAGS = 0xffffff;
-
-function normalizeFilterDuration(value: unknown, name: string): number {
-	if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
-		throw new RangeError(
-			`compactionFilter ${name} must be a non-negative finite number of milliseconds, got ${String(value)}`
-		);
-	}
-	return value;
-}
-
-function normalizeFilterExcludeFlags(value: unknown, name: string, ruleFlag: number): number {
-	if (value === undefined) {
-		return 0;
-	}
-	if (
-		typeof value !== 'number' ||
-		!Number.isInteger(value) ||
-		value < 0 ||
-		value > MAX_RECORD_FLAGS
-	) {
-		throw new RangeError(
-			`compactionFilter ${name} must be an integer mask within the 24 header flag bits, got ${String(value)}`
-		);
-	}
-	if (value & ruleFlag) {
-		throw new RangeError(
-			`compactionFilter ${name} excludes the flag its own rule matches, so the rule could never apply`
-		);
-	}
-	return value;
-}
-
-function assertFilterObject(
-	value: unknown,
-	name: string
-): asserts value is Record<string, unknown> {
-	if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-		throw new TypeError(`${name} must be an object`);
-	}
-}
-
-function rejectUnknownFilterKeys(
-	value: Record<string, unknown>,
-	name: string,
-	known: string[]
-): void {
-	for (const key of Object.keys(value)) {
-		if (!known.includes(key)) {
-			throw new TypeError(`Unknown ${name} option "${key}"`);
-		}
-	}
-}
-
 /**
- * Validates the public `compactionFilter` option and flattens it into the
- * fields the native binding reads. A misspelled or malformed rule throws
- * rather than being ignored: these rules decide what a compaction deletes.
+ * Validates the shape of the public `compactionFilter` option. A misspelled key throws rather
+ * than being ignored, since this option decides what a compaction deletes. Only the binding can
+ * check that `native` is a provider's filter.
  */
 export function normalizeCompactionFilter(
 	option: CompactionFilterOptions | undefined
@@ -246,58 +162,28 @@ export function normalizeCompactionFilter(
 	if (option === undefined || option === null) {
 		return undefined;
 	}
-	assertFilterObject(option, 'compactionFilter');
-	rejectUnknownFilterKeys(option, 'compactionFilter', [
-		'expiration',
-		'tombstone',
-		'readBlobValues',
-	]);
-
-	const normalized: NativeCompactionFilterOptions = {
-		expiration: false,
-		expirationGraceMs: 0,
-		expirationExcludeFlags: 0,
-		tombstone: false,
-		tombstoneRetentionMs: 0,
-		tombstoneExcludeFlags: 0,
-		readBlobValues: false,
-	};
-
-	const { expiration, tombstone, readBlobValues } = option;
-	if (expiration !== undefined) {
-		assertFilterObject(expiration, 'compactionFilter.expiration');
-		rejectUnknownFilterKeys(expiration, 'compactionFilter.expiration', ['graceMs', 'excludeFlags']);
-		normalized.expiration = true;
-		normalized.expirationGraceMs =
-			expiration.graceMs === undefined
-				? 0
-				: normalizeFilterDuration(expiration.graceMs, 'expiration.graceMs');
-		normalized.expirationExcludeFlags = normalizeFilterExcludeFlags(
-			expiration.excludeFlags,
-			'expiration.excludeFlags',
-			constants.RECORD_EXPIRATION_FLAG
-		);
+	if (typeof option !== 'object' || Array.isArray(option)) {
+		throw new TypeError('compactionFilter must be an object');
 	}
-	if (tombstone !== undefined) {
-		assertFilterObject(tombstone, 'compactionFilter.tombstone');
-		rejectUnknownFilterKeys(tombstone, 'compactionFilter.tombstone', [
-			'retentionMs',
-			'excludeFlags',
-		]);
-		normalized.tombstone = true;
-		normalized.tombstoneRetentionMs = normalizeFilterDuration(
-			tombstone.retentionMs,
-			'tombstone.retentionMs'
-		);
-		normalized.tombstoneExcludeFlags = normalizeFilterExcludeFlags(
-			tombstone.excludeFlags,
-			'tombstone.excludeFlags',
-			constants.RECORD_TOMBSTONE_FLAG
-		);
+	for (const key of Object.keys(option)) {
+		if (key !== 'native' && key !== 'readBlobValues') {
+			throw new TypeError(`Unknown compactionFilter option "${key}"`);
+		}
+	}
+
+	const normalized: NativeCompactionFilterOptions = {};
+	const { native, readBlobValues } = option;
+	if (native !== undefined) {
+		if (typeof native !== 'object' || native === null) {
+			throw new TypeError(
+				'compactionFilter.native must be the record filter external its provider returned'
+			);
+		}
+		normalized.native = native;
 	}
 	if (readBlobValues !== undefined) {
 		if (typeof readBlobValues !== 'boolean') {
-			throw new TypeError('compactionFilter readBlobValues must be a boolean');
+			throw new TypeError('compactionFilter.readBlobValues must be a boolean');
 		}
 		normalized.readBlobValues = readBlobValues;
 	}
@@ -539,25 +425,24 @@ export interface StoreOptions extends Omit<
 	| 'transactionLogRetentionMs'
 > {
 	/**
-	 * Lets RocksDB remove expired records and old deletion records from this column family
-	 * while it compacts, instead of the application scanning for them. Off unless set. Records
-	 * must carry the value header described in `docs/compaction-filter.md`; anything else is
-	 * kept.
+	 * Lets RocksDB remove records from this column family while it compacts, instead of the
+	 * application scanning for them. Off unless set. `native` is a filter supplied by another
+	 * addon, which decides per record; rocksdb-js decides when a compaction may ask it.
 	 *
 	 * The open that first opens a database in the process must pass this option (an empty
 	 * object is enough) for any of its column families to use one, because RocksDB cannot add a
 	 * filter to a column family that is already open. A later open that asks for one on a
 	 * database opened without it throws `ERR_COMPACTION_FILTER_UNAVAILABLE`.
 	 *
-	 * The rules are not stored in the database: pass them on every open. They stay in effect
-	 * for the column family until the database closes, and an open that omits the option
-	 * inherits them. While another handle has the column family open with rules that remove
-	 * something, an open that passes different ones throws `ERR_COMPACTION_FILTER_CONFLICT`;
-	 * otherwise it replaces them.
+	 * The filter is not stored in the database: pass it on every open. It stays in effect for
+	 * the column family until the database closes, and an open that omits the option inherits
+	 * it. While another handle has the column family open with a filter, an open that passes a
+	 * different one throws `ERR_COMPACTION_FILTER_CONFLICT`; otherwise it replaces it.
 	 * Ignored by read-only and secondary opens, which never compact.
 	 *
-	 * A record that was live when the oldest open snapshot was taken is not removed while that
-	 * snapshot is open. One that had already expired before then can be.
+	 * The filter is given a cutoff time that is never later than the oldest open snapshot, so
+	 * a filter that removes only what was dead at the cutoff never removes a record that was
+	 * live when that snapshot was taken.
 	 *
 	 * `use()` does not pass this option on to the column family it opens.
 	 */
@@ -812,7 +697,7 @@ export class Store {
 	compression?: CompressionOption;
 
 	/**
-	 * The compaction filter rules requested for this store's column family.
+	 * The compaction filter requested for this store's column family.
 	 */
 	compactionFilter?: CompactionFilterOptions;
 
@@ -1194,8 +1079,8 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
-		// Removal rules describe one column family's records, so a view never
-		// inherits them.
+		// A filter describes one column family's records, so a view never
+		// inherits it.
 		const derived: StoreOptions = {
 			...this.#columnFamilyOptions,
 			compactionFilter: undefined,

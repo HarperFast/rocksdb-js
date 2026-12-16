@@ -22,3 +22,6 @@ benchmark/cli/.test-data-*
 
 # `rocksdb-js bench run` results, written to the current directory
 rocksdb-js-bench-*.json
+
+# test-only record filter provider addons, built by test/global-setup.ts
+/test/fixtures/record-filter-provider/build

@@ -1,87 +1,32 @@
 #include "core/record_compaction_filter.h"
 #include <algorithm>
 #include <chrono>
-#include <cmath>
-#include <cstring>
 #include <new>
 #include <utility>
-#include "core/verification_table.h"
 
 namespace rocksdb_js {
 
 namespace {
 
-constexpr size_t METADATA_OFFSET = 8;
-constexpr size_t EXPIRATION_OFFSET = 12;
-constexpr size_t HEADER_SIZE = EXPIRATION_OFFSET;
-constexpr size_t EXPIRATION_HEADER_SIZE = EXPIRATION_OFFSET + 8;
-
 // A subcompaction's filter calls and its listener callbacks share a thread.
 thread_local bool removedOnThisThread = false;
 
-double loadBigEndianDouble(const uint8_t* bytes) {
-	uint64_t bits = 0;
-	for (size_t i = 0; i < 8; ++i) {
-		bits = (bits << 8) | bytes[i];
-	}
-	double value;
-	std::memcpy(&value, &bits, sizeof(value));
-	return value;
-}
-
-bool durationIsValid(double ms) {
-	return std::isfinite(ms) && ms >= 0;
-}
-
 } // namespace
 
-bool recordCompactionRulesAreValid(const RecordCompactionRules& rules) {
-	return durationIsValid(rules.expirationGraceMs) &&
-		durationIsValid(rules.tombstoneRetentionMs) &&
-		(rules.expirationExcludeFlags & ~RECORD_FLAGS_MASK) == 0 &&
-		(rules.tombstoneExcludeFlags & ~RECORD_FLAGS_MASK) == 0;
-}
-
-bool recordIsRemovable(const RecordCompactionRules& rules, const rocksdb::Slice& value, double cutoffMs) {
-	if (value.size() < HEADER_SIZE) {
-		return false;
+const char* recordFilterRejection(const rocksdb_js_record_filter_v1* filter) {
+	if (filter == nullptr) {
+		return "carries no record filter";
 	}
-	const uint8_t* bytes = reinterpret_cast<const uint8_t*>(value.data());
-	const uint8_t* word = bytes + METADATA_OFFSET;
-	if (word[0] != VERSION_HEADER_TAG) {
-		return false;
+	if (filter->abi_version != ROCKSDB_JS_RECORD_FILTER_ABI_VERSION) {
+		return "has an abi_version this build does not support";
 	}
-	const uint32_t flags = (static_cast<uint32_t>(word[1]) << 16) | (static_cast<uint32_t>(word[2]) << 8) | word[3];
-
-	// A deletion record is judged by the tombstone rule alone, even when it
-	// also carries an expiry: removing it early would end its retention.
-	if (flags & RECORD_TOMBSTONE_FLAG) {
-		const size_t headerSize = (flags & RECORD_EXPIRATION_FLAG) ? EXPIRATION_HEADER_SIZE : HEADER_SIZE;
-		if (!rules.tombstone || (flags & rules.tombstoneExcludeFlags) != 0 ||
-			value.size() <= headerSize || bytes[value.size() - 1] != RECORD_TOMBSTONE_BODY) {
-			return false;
-		}
-		if (flags & RECORD_EXPIRATION_FLAG) {
-			const double expiresAt = loadBigEndianDouble(bytes + EXPIRATION_OFFSET);
-			if (!std::isfinite(expiresAt) || expiresAt < 0) {
-				return false;
-			}
-		}
-		const double version = loadBigEndianDouble(bytes);
-		return std::isfinite(version) && version > 0 && version + rules.tombstoneRetentionMs < cutoffMs;
+	if (filter->reserved != 0) {
+		return "has a non-zero reserved field";
 	}
-
-	if (flags & RECORD_EXPIRATION_FLAG) {
-		if (!rules.expiration || (flags & rules.expirationExcludeFlags) != 0 || value.size() < EXPIRATION_HEADER_SIZE) {
-			return false;
-		}
-		const double version = loadBigEndianDouble(bytes);
-		const double expiresAt = loadBigEndianDouble(bytes + EXPIRATION_OFFSET);
-		return std::isfinite(version) && version > 0 &&
-			std::isfinite(expiresAt) && expiresAt >= 0 && expiresAt + rules.expirationGraceMs < cutoffMs;
+	if (filter->decide == nullptr) {
+		return "has no decide function";
 	}
-
-	return false;
+	return nullptr;
 }
 
 std::optional<double> resolveCompactionCutoffMs(
@@ -103,7 +48,7 @@ std::optional<double> resolveCompactionCutoffMs(
 
 rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 	int,
-	const rocksdb::Slice&,
+	const rocksdb::Slice& key,
 	ValueType valueType,
 	const rocksdb::Slice* existingValue,
 	const rocksdb::WideColumns*,
@@ -114,7 +59,15 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 	if (valueType != ValueType::kValue || existingValue == nullptr) {
 		return Decision::kKeep;
 	}
-	if (!recordIsRemovable(this->rules, *existingValue, this->cutoffMs)) {
+	const int decision = this->decide(
+		this->ctx,
+		reinterpret_cast<const uint8_t*>(key.data()),
+		key.size(),
+		reinterpret_cast<const uint8_t*>(existingValue->data()),
+		existingValue->size(),
+		this->cutoffMs
+	);
+	if (decision != 1) {
 		return Decision::kKeep;
 	}
 	removedOnThisThread = true;
@@ -128,7 +81,7 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterBlobByKey(
 	std::string*
 ) const {
 	// kUndetermined makes RocksDB read the blob and call FilterV3 with it.
-	return this->rules.readBlobValues ? Decision::kUndetermined : Decision::kKeep;
+	return this->readBlobValues ? Decision::kUndetermined : Decision::kKeep;
 }
 
 void RecordCompactionFilterFactory::attach(rocksdb::DB* db) {

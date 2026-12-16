@@ -23,6 +23,7 @@ export default defineConfig({
 		environment: 'node',
 		fileParallelism: false,
 		globals: false,
+		globalSetup: ['./test/global-setup.ts'],
 		include: ['stress-test/**/*.stress.test.ts'],
 		pool: 'threads',
 		reporters: ['verbose'],
