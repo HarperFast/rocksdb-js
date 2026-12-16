@@ -393,8 +393,9 @@ describe('Compaction filter', () => {
 							createWorkerBootstrapScript('./test/workers/compaction-filter-worker.mts'),
 							{ eval: true, workerData: { path: dbPath, filterId, filterOptions: bothRules } }
 						);
+						const exited = once(worker, 'exit');
 						const [message] = await once(worker, 'message');
-						await once(worker, 'exit');
+						await exited;
 						return message;
 					};
 					expect(await openInWorker(id)).toEqual({ opened: true });
@@ -586,6 +587,19 @@ describe('Compaction filter', () => {
 					native.close();
 					expect(normalizeCompactionFilter(compactionFilter)).toEqual({});
 				}
+
+				// A getter that removes a later own key must not expose the prototype's.
+				const shifting = Object.create({ readBlobValues: 'inherited' });
+				Object.defineProperty(shifting, 'native', {
+					enumerable: true,
+					get() {
+						delete shifting.readBlobValues;
+						return undefined;
+					},
+				});
+				shifting.readBlobValues = true;
+				expect(Object.keys(shifting)).toEqual(['native', 'readBlobValues']);
+				expect(normalizeCompactionFilter(shifting)).toEqual({});
 			}));
 
 		it('rejects the filter passed as the option itself', () => {

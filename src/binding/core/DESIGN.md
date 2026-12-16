@@ -123,15 +123,15 @@ reports due during compaction. The user-facing contract, including what the prov
 is `docs/compaction-filter.md`; these are the constraints the code cannot state.
 
 - **The decision is a foreign function called with no JS environment.** `compactionFilter.native` is
-  a `rocksdb_js_record_filter_v1*` (`include/rocksdb_js_record_filter.h`, shared byte for byte with
-  providers) carried in a type-tagged external; `openDatabase` checks the tag and
-  `recordFilterRejection()`. `RecordCompactionRules` copies `removable_after` and `ctx` at that open
-  and keeps the struct pointer only as the filter's identity, so no compaction reads the struct. A
-  compaction can outlive every handle and the env that passed the filter, and Node unloads an addon
-  when the last env that loaded it exits, so a writable open pins the module containing the function
-  (`pinRecordFilterModule()`, `pinModuleContaining`) once the open mode is known. `ctx` is opaque,
-  so memory it points to in another module is the provider's to keep. The header is included in one
-  place because it has no include guard.
+  a `rocksdb_js_record_filter_v1*` (`include/rocksdb_js_record_filter.h`; a provider keeps its own
+  copy of the same declarations) carried in a type-tagged external; `openDatabase` checks the tag
+  and `recordFilterRejection()`. `RecordCompactionRules` copies `removable_after` and `ctx` at that
+  open and keeps the struct pointer only as the filter's identity, so no compaction reads the
+  struct. A compaction can outlive every handle and the env that passed the filter, and Node unloads
+  an addon when the last env that loaded it exits, so a writable open pins the module containing the
+  function (`pinRecordFilterModule()`, `pinModuleContaining`) once every option has been validated.
+  A registry refusal after that leaves the module pinned, which changes nothing a later open would
+  not. `ctx` is opaque, so memory it points to in another module is the provider's to keep.
 - **The provider returns a time and never sees the cutoff.** `FilterV3` removes only when the result
   is finite and less than the compaction's cutoff, so the comparison that protects snapshots is
   ours. A callback that took the cutoff and returned keep/remove would make every provider repeat

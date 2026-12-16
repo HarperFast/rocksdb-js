@@ -13,7 +13,6 @@
 #include "rocksdb/db.h"
 #include "rocksdb/slice.h"
 
-// The contract header has no include guard, so this is its only include.
 extern "C" {
 #include "rocksdb_js_record_filter.h"
 }
