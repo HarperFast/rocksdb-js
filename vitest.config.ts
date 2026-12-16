@@ -27,6 +27,7 @@ export default defineConfig({
 		fileParallelism: false,
 		exclude: ['stress-test/**/*.test.ts'],
 		globals: false,
+		globalSetup: ['./test/global-setup.ts'],
 		hookTimeout: 30000,
 		include: ['test/**/*.test.ts', 'benchmark/cli/test/**/*.test.ts'],
 		// forks runs each test file in its own child process, sidestepping Bun/Deno

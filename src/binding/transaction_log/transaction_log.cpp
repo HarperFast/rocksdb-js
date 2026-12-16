@@ -129,20 +129,7 @@ void NAPI_CDECL releaseSharedMemoryMap(void* data, void* hint) {
  * the backing store's deleter pointing at unmapped code.
  */
 bool pinAddon() {
-#ifdef _WIN32
-	HMODULE module = nullptr;
-	return ::GetModuleHandleExW(
-			   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-			   reinterpret_cast<LPCWSTR>(&pinAddon),
-			   &module
-		   ) != 0;
-#else
-	Dl_info info;
-	if (::dladdr(reinterpret_cast<void*>(&pinAddon), &info) == 0 || info.dli_fname == nullptr) {
-		return false;
-	}
-	return ::dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
-#endif
+	return pinModuleContaining(reinterpret_cast<const void*>(&pinAddon));
 }
 
 /**

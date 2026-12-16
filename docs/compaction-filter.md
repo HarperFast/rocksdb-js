@@ -1,91 +1,127 @@
 # Compaction filter
 
-The `compactionFilter` open option lets RocksDB remove two kinds of dead records while it compacts a
-column family: records whose expiry has passed, and deletion records ("tombstones" written by the
-application as ordinary values) older than a retention time. The application no longer has to scan
-for them and delete them one by one.
+The `compactionFilter` open option lets RocksDB remove dead records while it compacts a column
+family, so the application does not have to scan for them and delete them one by one.
 
-It is off unless the option is set, and it decides from a fixed value header. A value that does not
-carry that header, or that the header does not mark as expired or deleted, is always kept.
+rocksdb-js does not decide which records are dead. Another native addon in the same process (the
+_provider_) supplies a C function, and rocksdb-js calls it for each value a compaction rewrites. The
+provider owns the value format and the rules; rocksdb-js owns when the function is called, the time
+it is given, and what happens after a removal.
+
+It is off unless the option is set.
 
 ```typescript
 import { RocksDatabase } from '@harperfast/rocksdb-js';
+import { recordFilter } from 'my-provider-addon';
 
 const db = RocksDatabase.open('/path/to/db', {
 	name: 'sessions',
 	encoding: false,
-	compactionFilter: {
-		expiration: { graceMs: 60_000 },
-		tombstone: { retentionMs: 3 * 24 * 60 * 60 * 1000 },
-	},
+	compactionFilter: { native: recordFilter },
 });
 ```
 
-## The value header
-
-The filter reads the first bytes of each value. All fields are big-endian.
-
-| Bytes | Field       | Meaning                                                                                   |
-| ----- | ----------- | ----------------------------------------------------------------------------------------- |
-| 0–7   | version     | float64, milliseconds since the Unix epoch. Must be finite and greater than zero.         |
-| 8     | tag         | Must be `0x0E`. Any other value means "no header" and the value is kept.                  |
-| 9–11  | flags       | 24 flag bits. The filter reads the two below; the rest belong to the application.         |
-| 12–19 | `expiresAt` | float64, milliseconds since the Unix epoch. Present only when the expiration flag is set. |
-
-| Flag                               | Value     | Meaning                                              |
-| ---------------------------------- | --------- | ---------------------------------------------------- |
-| `constants.RECORD_EXPIRATION_FLAG` | `0x10`    | An `expiresAt` field follows the flags at offset 12. |
-| `constants.RECORD_TOMBSTONE_FLAG`  | `0x80000` | The value records a deletion.                        |
-
-A deletion record has a body after its header, and its last byte is `0xC0` (a MessagePack `nil`). A
-value with the tombstone flag that ends in any other byte is kept.
-
-This is the header the [verification table](../README.md#verification-table) already reads (version
-at offset 0, tag and flags at offset 8), and the one Harper writes for its primary records. The
-encoded key and anything after the header are never read.
-
-The application must write these values with a plain `put`. Merge operands and wide-column entities
-are always kept.
-
-## Rules
-
-A value is removed only when one of these holds. `cutoff` is described under
-[Snapshots](#snapshots-and-transactions); with no snapshot open it is the current time.
-
-| Value                                       | Rule         | Removed when                                                                               |
-| ------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------ |
-| Tombstone flag set                          | `tombstone`  | the rule is configured, no `excludeFlags` bit is set, and `version + retentionMs < cutoff` |
-| Expiration flag set, tombstone flag not set | `expiration` | the rule is configured, no `excludeFlags` bit is set, and `expiresAt + graceMs < cutoff`   |
-
-A value with the tombstone flag is judged by the tombstone rule only, even when it also carries an
-expiry, so an expiry can never end a deletion record's retention early.
-
-Everything else is kept: a value shorter than its header, a tag other than `0x0E`, a non-finite or
-negative time, a version of zero, a value with neither flag.
-
-### What the caller must guarantee
-
-The filter removes one key from one column family and nothing else. It does not know about entries
-the record owns elsewhere, so do not let a rule match a record whose removal the application has to
-follow up: one with secondary-index entries in another column family, files outside the database,
-or a deletion that peers still have to receive. Leave the rule off for that column family, or mark
-those records with a flag listed in `excludeFlags`.
-
 ### Options
 
-- `expiration?: { graceMs?: number; excludeFlags?: number }` Remove expired records. `graceMs`
-  (default `0`) keeps a record that long after `expiresAt`.
-- `tombstone?: { retentionMs: number; excludeFlags?: number }` Remove deletion records once their
-  version is older than `retentionMs`.
-- `excludeFlags` (default `0`) is a mask of header flag bits. A value with any of them set is never
-  removed by that rule. Use it for records the application has to clean up itself, for example ones
-  that own entries in another column family or files outside the database. It can only keep more.
-- `readBlobValues?: boolean` (default `false`) Values of 2 KB and more are stored in blob files, and
-  the filter does not read those unless this is set, so such values are kept. With it set, every
-  blob-stored value in a compaction is read to check its header.
+- `native?: object` The provider's record filter: the JavaScript value its addon returns for a
+  `rocksdb_js_record_filter_v1` (see [The provider interface](#the-provider-interface)). Without it
+  nothing is removed.
+- `readBlobValues?: boolean` (default `false`) Values of 2 KB and more are stored in blob files. The
+  provider is not asked about those unless this is set, so they are kept. With it set, every
+  blob-stored value in a compaction is read and passed to the provider.
 
-Durations must be finite and not negative. Unknown option names throw, since a misspelled rule would
-otherwise silently remove nothing.
+Unknown option names throw, since a misspelled option would otherwise silently remove nothing. A
+`native` value that is not a record filter throws a `TypeError` (see
+[What rocksdb-js checks](#what-rocksdb-js-checks)).
+
+## The provider interface
+
+The interface is one C header,
+[`include/rocksdb_js_record_filter.h`](../include/rocksdb_js_record_filter.h), which ships in the
+npm package. Neither addon links the other: the provider fills in a struct and hands its address to
+JavaScript, and the application passes that value to `open()`.
+
+```c
+typedef struct rocksdb_js_record_filter_v1 {
+  uint32_t abi_version;  /* = ROCKSDB_JS_RECORD_FILTER_ABI_VERSION (1) */
+  uint32_t reserved;     /* = 0 */
+  void* ctx;             /* the provider's rules */
+  int (*decide)(void* ctx, const uint8_t* key, size_t key_len,
+                const uint8_t* value, size_t value_len, double cutoff_ms);
+} rocksdb_js_record_filter_v1;
+```
+
+`decide` returns `1` to remove the value. Any other result keeps it.
+
+- `key` is the stored key and `value` the stored value, exactly as written. Both are valid only
+  during the call. When a length is `0` its pointer must not be read.
+- `cutoff_ms` is the time to judge the record against, in milliseconds since the Unix epoch. See
+  [Snapshots and transactions](#snapshots-and-transactions).
+- `ctx` is passed back unchanged.
+
+The provider returns the struct to JavaScript as a Node-API external whose data is the struct's
+address, tagged so that rocksdb-js can tell it from any other external:
+
+```c
+static const napi_type_tag RECORD_FILTER_TAG = {
+  ROCKSDB_JS_RECORD_FILTER_TAG_LOWER, ROCKSDB_JS_RECORD_FILTER_TAG_UPPER
+};
+
+napi_value filter;
+napi_create_external(env, &my_filter, NULL, NULL, &filter);
+napi_type_tag_object(env, filter, &RECORD_FILTER_TAG);
+```
+
+The header has no include guard and no `extern "C"` block. Include it once per translation unit, and
+from C++ wrap the include in `extern "C" { }`.
+
+### What rocksdb-js checks
+
+`open()` throws a `TypeError` unless `native` is an external carrying the tag above, and the struct
+it points to has `abi_version` equal to `1`, `reserved` equal to `0`, and a `decide` that is not
+null. Nothing else about the struct can be checked: a tagged external with a bad address, or a
+`decide` that breaks the rules below, is undefined behavior in the process.
+
+rocksdb-js identifies a filter by the address of its struct. Two opens that pass externals for the
+same struct pass the same filter.
+
+### What the provider must guarantee
+
+`decide` runs on RocksDB's compaction threads, on several of them at once, and outside any
+JavaScript environment.
+
+- It is thread-safe and has no side effects a caller could depend on. It can be called any number of
+  times for one value.
+- It does not call Node-API, V8 or any JavaScript, does not block, and does not throw or unwind into
+  its caller.
+- It judges time against `cutoff_ms` only. A provider that reads its own clock removes records that
+  an open snapshot can still see.
+- The struct, `ctx` and everything they point to stay valid and unchanged for the life of the
+  process. Do not free them from a finalizer, an environment cleanup hook or a static destructor,
+  and do not keep them per environment: a compaction can still be running after the worker thread
+  that passed the filter has exited. A provider that needs several rule sets creates one struct per
+  set and keeps each one for the life of the process.
+- A record it removes owns nothing elsewhere. The filter removes one key from one column family. It
+  does not know about secondary-index entries in another column family, files outside the database,
+  or a deletion that peers still have to receive. Return `0` for a record whose removal the
+  application has to follow up.
+
+rocksdb-js keeps the module that contains `decide` loaded for the life of the process. Node unloads
+an addon when the last environment that loaded it exits, which would otherwise happen when a worker
+thread is the only one to load the provider. `ctx` is opaque to rocksdb-js, so memory it points to
+in another module is the provider's to keep alive.
+
+### What rocksdb-js guarantees
+
+- `decide` is called only for plain values written with `put`. Merge operands and wide-column
+  entities are kept without asking, as are blob-stored values unless `readBlobValues` is set.
+- `cutoff_ms` never passes the time the oldest open snapshot was taken, and is the same for every
+  record in one compaction.
+- A value is removed only when `decide` returns `1` for it.
+- After a compaction that removed a record, the removed record's
+  [verification table](../README.md#verification-table) slot is invalidated.
+- `decide` is not called for a read-only or secondary open, for a column family with no filter, or
+  when the snapshot time cannot be read.
 
 ## Opening
 
@@ -94,39 +130,39 @@ of a database in a process opens all of its column families. So:
 
 - The open that first opens a database must pass `compactionFilter` for any of its column families
   to use one. An empty object (`compactionFilter: {}`) is enough: it makes the database capable and
-  sets no rules for that column family. An application that opens several column families should
+  sets no filter for that column family. An application that opens several column families should
   pass the option on every open.
 - A later open that asks for a filter on a database opened without one throws
   `ERR_COMPACTION_FILTER_UNAVAILABLE`.
-- The rules are not stored in the database. Pass them on every open; a compaction that runs before
-  a column family's rules are set removes nothing.
-- Rules stay in effect for a column family until the database is closed by every handle. An open
-  that omits the option inherits them. While any handle has the column family open, an open that
-  passes different rules throws `ERR_COMPACTION_FILTER_CONFLICT`, including `{}` against a column
-  family that has rules. Rules that remove nothing (`{}`, or none yet) are not a conflict: a later
-  open can turn removal on. Once no handle has it open, the next open that passes rules replaces
-  them.
-  A compaction that is already running keeps the rules it started with and can still remove records
-  under them after the replacement.
-- A column family opened with `db.use(name)` does not inherit the parent's rules. Pass them in the
+- The filter is not stored in the database. Pass it on every open; a compaction that runs before a
+  column family's filter is set removes nothing.
+- A filter stays in effect for a column family until the database is closed by every handle. An open
+  that omits the option inherits it. While any handle has the column family open, an open that
+  passes a different filter (another struct) or a different `readBlobValues` throws
+  `ERR_COMPACTION_FILTER_CONFLICT`, including `{}` against a column family that has a filter. An
+  option with no `native` (`{}`, or none yet) is not a conflict: a later open can turn removal on.
+  Once no handle has it open, the next open that passes the option replaces it. A compaction that is
+  already running keeps the filter it started with and can still remove records under it after the
+  replacement.
+- A column family opened with `db.use(name)` does not inherit the parent's filter. Pass it in the
   `use()` options. Those options apply only when `use()` creates the view: a second `use()` of the
-  same name returns the view that is already open and ignores them, so use `RocksDatabase.open()`
-  to set rules on a column family a view already has open.
+  same name returns the view that is already open and ignores them, so use `RocksDatabase.open()` to
+  set a filter on a column family a view already has open.
 - Read-only and secondary opens never compact and ignore the option.
 
 On a database opened with the option, a manual `compact()` can no longer move a file to the next
 level without rewriting it, on any column family. Automatic compactions are picked and scheduled as
-before (RocksDB's 30-day periodic compaction, which it would otherwise turn on for a database with
-a filter, stays off), but on a column family with rules they apply the filter to the records they
-rewrite. A database opened without the option behaves exactly as before.
+before (RocksDB's 30-day periodic compaction, which it would otherwise turn on for a database with a
+filter, stays off), but on a column family with a filter they apply it to the records they rewrite.
+A database opened without the option behaves exactly as before.
 
 ## When records are removed
 
-Records are removed only when the file that holds them is compacted. On a column family with rules,
-`db.compact()` also rewrites the bottommost level, so it applies the rules to all data in the range.
-Automatic compactions apply them to whatever files they pick. A cold file that is never compacted
-keeps its records, so an application that needs a bound on how long a dead record stays should call
-`db.compact()` on a schedule.
+Records are removed only when the file that holds them is compacted. On a column family with a
+filter, `db.compact()` also rewrites the bottommost level, so it asks the provider about all data in
+the range. Automatic compactions ask about whatever files they pick. A cold file that is never
+compacted keeps its records, so an application that needs a bound on how long a dead record stays
+should call `db.compact()` on a schedule.
 
 Removal turns the record into a RocksDB delete at the same sequence number. An older version of the
 key in a lower level therefore stays hidden, and optimistic transactions see no new write to
@@ -142,16 +178,17 @@ computes
 cutoff = min(current time, time the oldest open snapshot was taken)
 ```
 
-and uses `cutoff` in place of "now" for every record in that compaction.
+and passes it to the provider as `cutoff_ms` for every record in that compaction. The bullets below
+hold for a provider that judges time against `cutoff_ms` only, taking an expiring record as the
+example.
 
-- A record is removed only if it had already expired (or, for a tombstone, passed retention) when
-  the oldest open snapshot was taken. One that was still live at that time is not removed while the
-  snapshot is open, however long that is.
+- A record is removed only if it had already expired when the oldest open snapshot was taken. One
+  that was still live at that time is not removed while the snapshot is open, however long that is.
 - "Taken" is the moment RocksDB registers the snapshot. A snapshot that is being created while a
   compaction starts is not yet visible to it, and that compaction uses the current time; anything it
   removes had expired before the snapshot existed.
-- A record that had already expired before the snapshot was taken can be removed while it is open.
-  A read through the snapshot then returns nothing where it used to return the expired record.
+- A record that had already expired before the snapshot was taken can be removed while it is open. A
+  read through the snapshot then returns nothing where it used to return the expired record.
 - A transaction takes its snapshot at its first read, not when it is created.
 - A long-lived snapshot holds the cutoff back and delays removal.
 - If the snapshot time cannot be read, the compaction runs without filtering.
@@ -163,7 +200,7 @@ and uses `cutoff` in place of "now" for every record in that compaction.
 
 Reads and iterators that do not use a snapshot hold the files they started with and are not
 affected. The transaction log and the write-ahead log are never rewritten by compaction; a record
-replayed from either goes through the normal write path and meets the same rules at a later
+replayed from either goes through the normal write path and meets the same filter at a later
 compaction.
 
 A removed record's [verification table](../README.md#verification-table) slot is invalidated once

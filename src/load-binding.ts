@@ -401,13 +401,12 @@ export type NativeTransactionLogPolicy = {
 };
 
 export interface NativeCompactionFilterOptions {
-	expiration: boolean;
-	expirationGraceMs: number;
-	expirationExcludeFlags: number;
-	tombstone: boolean;
-	tombstoneRetentionMs: number;
-	tombstoneExcludeFlags: number;
-	readBlobValues: boolean;
+	/**
+	 * The type-tagged external a record filter provider returned. The binding checks the tag and
+	 * the struct behind it.
+	 */
+	native?: object;
+	readBlobValues?: boolean;
 }
 
 /**
@@ -454,7 +453,7 @@ export type NativeDatabaseOptions = {
 	 */
 	bloomFilterBitsPerKey?: number;
 	/**
-	 * The flattened form of `StoreOptions.compactionFilter`.
+	 * See `StoreOptions.compactionFilter`.
 	 */
 	compactionFilter?: NativeCompactionFilterOptions;
 	/**
@@ -1157,18 +1156,6 @@ export const constants: {
 	 * cannot enforce this flag.
 	 */
 	VERSION_NOT_UNIQUE_FLAG: number;
-	/**
-	 * Bit in the value header's metadata word (see `VERSION_NOT_UNIQUE_FLAG`) saying an expiry
-	 * follows the word: a big-endian float64 of epoch milliseconds at value offset 12. The
-	 * `compactionFilter` expiration rule reads it.
-	 */
-	RECORD_EXPIRATION_FLAG: number;
-	/**
-	 * Bit in the value header's metadata word marking a deletion record. The `compactionFilter`
-	 * tombstone rule removes such a value once its version (the float64 at offset 0) is older
-	 * than the retention time.
-	 */
-	RECORD_TOMBSTONE_FLAG: number;
 	/**
 	 * Sentinel value resolved (not rejected) by `commit()` when
 	 * `coordinatedRetry: true` and the transaction encountered an IsBusy

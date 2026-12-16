@@ -1,62 +1,37 @@
-import { constants, RocksDatabase, type RocksDatabaseOptions } from '../src/index.ts';
+import { RocksDatabase, type RocksDatabaseOptions } from '../src/index.ts';
 import { NativeDatabase } from '../src/load-binding.ts';
 import { normalizeCompactionFilter } from '../src/store.ts';
+import {
+	DAY,
+	expired,
+	HEADER_TOMBSTONE_FLAG,
+	live,
+	type MalformedKind,
+	newFilter,
+	provider,
+	record,
+	tombstone,
+	uniqueFilterId,
+} from './lib/record-filter-provider.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
+import { createWorkerBootstrapScript } from './lib/worker-bootstrap.ts';
+import { spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { Worker } from 'node:worker_threads';
 import { describe, expect, it, vi } from 'vitest';
 
-const { RECORD_EXPIRATION_FLAG, RECORD_TOMBSTONE_FLAG } = constants;
-const HEADER_TAG = 0x0e;
-const DAY = 24 * 60 * 60 * 1000;
 const INVALIDATED = 1;
-
-type RecordFields = {
-	version?: number;
-	flags?: number;
-	expiresAt?: number;
-	tag?: number;
-	bodySize?: number;
-	bodyByte?: number;
-};
-
-function record({
-	version = Date.now(),
-	flags = 0,
-	expiresAt,
-	tag = HEADER_TAG,
-	bodySize = 4,
-	bodyByte = 0xab,
-}: RecordFields = {}): Buffer {
-	const hasExpiry = expiresAt !== undefined;
-	const header = Buffer.alloc(hasExpiry ? 20 : 12);
-	header.writeDoubleBE(version, 0);
-	header.writeUInt32BE(
-		(((tag << 24) >>> 0) | flags | (hasExpiry ? RECORD_EXPIRATION_FLAG : 0)) >>> 0,
-		8
-	);
-	if (hasExpiry) {
-		header.writeDoubleBE(expiresAt, 12);
-	}
-	return Buffer.concat([header, Buffer.alloc(bodySize, bodyByte)]);
-}
-
-const expired = (fields: RecordFields = {}) => record({ expiresAt: Date.now() - DAY, ...fields });
-const live = (fields: RecordFields = {}) => record({ expiresAt: Date.now() + DAY, ...fields });
-const tombstone = (ageMs: number, fields: RecordFields = {}) =>
-	record({
-		version: Date.now() - ageMs,
-		flags: RECORD_TOMBSTONE_FLAG,
-		bodySize: 1,
-		bodyByte: 0xc0,
-		...fields,
-	});
-
 const raw = { encoding: false } as const;
-const bothRules = {
-	expiration: {},
-	tombstone: { retentionMs: DAY },
-};
+const bothRules = { expiration: true, tombstone: true, tombstoneRetentionMs: DAY } as const;
+
+const nodeExecutable =
+	process.env.NODE_BINARY ??
+	(process.versions.bun || process.versions.deno
+		? (process.env.npm_node_execpath ?? 'node')
+		: process.execPath);
 
 async function putAll(db: RocksDatabase, values: Record<string, Buffer>): Promise<void> {
 	for (const [key, value] of Object.entries(values)) {
@@ -77,89 +52,119 @@ describe('Compaction filter', () => {
 			expect(present(db, ['expired', 'tombstone'])).toEqual(['expired', 'tombstone']);
 		}));
 
-	it('removes expired records and old tombstones, and keeps everything else', () =>
-		dbRunner(
-			{
-				dbOptions: [
-					{
-						...raw,
-						compactionFilter: {
-							expiration: { graceMs: 60_000, excludeFlags: INVALIDATED },
-							tombstone: { retentionMs: DAY, excludeFlags: INVALIDATED },
-						},
-					},
-				],
-			},
-			async ({ db }) => {
-				const now = Date.now();
-				const removed = {
-					expired: expired(),
-					expiredAtEpoch: record({ expiresAt: 0 }),
-					oldTombstone: tombstone(2 * DAY),
-					oldTombstoneWithLaterExpiry: tombstone(2 * DAY, { expiresAt: now + DAY }),
-				};
-				const kept = {
-					live: live(),
-					noExpiry: record(),
-					withinGrace: record({ expiresAt: now - 30_000 }),
-					recentTombstone: tombstone(DAY / 2),
-					expiredTombstoneInRetention: tombstone(DAY / 2, { expiresAt: now - DAY }),
-					excludedExpired: expired({ flags: INVALIDATED }),
-					excludedTombstone: tombstone(2 * DAY, { flags: RECORD_TOMBSTONE_FLAG | INVALIDATED }),
-					tombstoneWithBody: tombstone(2 * DAY, { bodySize: 4, bodyByte: 0xab }),
-					otherTag: expired({ tag: 0x0d }),
-					noHeader: Buffer.from('plain value with no header at all'),
-					tooShort: expired().subarray(0, 11),
-					expiryCutOff: expired().subarray(0, 19),
-					nanExpiry: record({ expiresAt: NaN }),
-					negativeExpiry: record({ expiresAt: -1 }),
-					zeroVersion: expired({ version: 0 }),
-					empty: Buffer.alloc(0),
-				};
-				await putAll(db, { ...removed, ...kept });
-				await db.compact();
+	it("removes what the provider's decide returns 1 for, and keeps the rest", () => {
+		const native = newFilter({
+			...bothRules,
+			expirationGraceMs: 60_000,
+			excludeFlags: INVALIDATED,
+		});
+		return dbRunner({ dbOptions: [{ ...raw, compactionFilter: { native } }] }, async ({ db }) => {
+			const now = Date.now();
+			const removed = {
+				expired: expired(),
+				oldTombstone: tombstone(2 * DAY),
+			};
+			const kept = {
+				live: live(),
+				noExpiry: record(),
+				withinGrace: record({ expiresAt: now - 30_000 }),
+				recentTombstone: tombstone(DAY / 2),
+				excludedExpired: expired({ flags: INVALIDATED }),
+				excludedTombstone: tombstone(2 * DAY, { flags: HEADER_TOMBSTONE_FLAG | INVALIDATED }),
+				noHeader: Buffer.from('plain value with no header at all'),
+				empty: Buffer.alloc(0),
+			};
+			await putAll(db, { ...removed, ...kept });
+			await db.compact();
 
-				expect(present(db, Object.keys(removed))).toEqual([]);
-				expect(present(db, Object.keys(kept))).toEqual(Object.keys(kept));
-				expect(db.getSync('live')).toEqual(kept.live);
+			expect(present(db, Object.keys(removed))).toEqual([]);
+			expect(present(db, Object.keys(kept))).toEqual(Object.keys(kept));
+			expect(db.getSync('live')).toEqual(kept.live);
+
+			const stats = provider.stats(native);
+			expect(stats.removed).toBe(Object.keys(removed).length);
+			expect(stats.calls).toBeGreaterThanOrEqual(
+				Object.keys(removed).length + Object.keys(kept).length
+			);
+			expect(stats.emptyValues).toBeGreaterThanOrEqual(1);
+		});
+	});
+
+	it('keeps a value unless decide returns exactly 1', async () => {
+		for (const result of [0, 2, -1, 1]) {
+			const native = newFilter({ mode: 'constant', result });
+			await dbRunner({ dbOptions: [{ ...raw, compactionFilter: { native } }] }, async ({ db }) => {
+				await putAll(db, { a: expired(), b: live() });
+				await db.compact();
+				expect(present(db, ['a', 'b']), `decide returned ${result}`).toEqual(
+					result === 1 ? [] : ['a', 'b']
+				);
+				expect(provider.stats(native).calls).toBeGreaterThanOrEqual(2);
+				expect(provider.stats(native).removed).toBe(result === 1 ? 2 : 0);
+			});
+		}
+	});
+
+	it('gives decide the stored key', () => {
+		const native = newFilter({ mode: 'keyPrefix', keyPrefix: Buffer.from('dead') });
+		return dbRunner({ dbOptions: [{ ...raw, compactionFilter: { native } }] }, async ({ db }) => {
+			await putAll(db, { 'dead-1': live(), 'dead-2': live(), 'live-1': expired() });
+			await db.compact();
+			expect(present(db, ['dead-1', 'dead-2', 'live-1'])).toEqual(['live-1']);
+		});
+	});
+
+	it('filters through compactSync() and through a later compaction of the bottommost level', () =>
+		dbRunner(
+			{ dbOptions: [{ ...raw, compactionFilter: { native: newFilter(bothRules) } }] },
+			async ({ db }) => {
+				const soon = Date.now() + 3000;
+				await putAll(db, {
+					expired: expired(),
+					expiresSoon: record({ expiresAt: soon }),
+					live: live(),
+				});
+				db.compactSync();
+				expect(present(db, ['expired', 'expiresSoon', 'live'])).toEqual(['expiresSoon', 'live']);
+
+				await delay(soon - Date.now() + 50);
+				db.compactSync();
+				expect(present(db, ['expiresSoon', 'live'])).toEqual(['live']);
 			}
 		));
 
-	it('filters through compactSync() and through a later compaction of the bottommost level', () =>
-		dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db }) => {
-			const soon = Date.now() + 3000;
-			await putAll(db, {
-				expired: expired(),
-				expiresSoon: record({ expiresAt: soon }),
-				live: live(),
-			});
-			db.compactSync();
-			expect(present(db, ['expired', 'expiresSoon', 'live'])).toEqual(['expiresSoon', 'live']);
-
-			await delay(soon - Date.now() + 50);
-			db.compactSync();
-			expect(present(db, ['expiresSoon', 'live'])).toEqual(['live']);
-		}));
-
 	it('keeps an older version hidden when it removes the newest one', () =>
-		dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db }) => {
-			await putAll(db, { deleted: live(), expiredLater: live(), untouched: live() });
-			await db.compact();
-			await putAll(db, { deleted: tombstone(2 * DAY), expiredLater: expired() });
+		dbRunner(
+			{ dbOptions: [{ ...raw, compactionFilter: { native: newFilter(bothRules) } }] },
+			async ({ db }) => {
+				await putAll(db, { deleted: live(), expiredLater: live(), untouched: live() });
+				await db.compact();
+				await putAll(db, { deleted: tombstone(2 * DAY), expiredLater: expired() });
 
-			await db.compact();
-			expect(present(db, ['deleted', 'expiredLater', 'untouched'])).toEqual(['untouched']);
-			await db.compact({ bottommost: true });
-			expect(present(db, ['deleted', 'expiredLater', 'untouched'])).toEqual(['untouched']);
-		}));
+				await db.compact();
+				expect(present(db, ['deleted', 'expiredLater', 'untouched'])).toEqual(['untouched']);
+				await db.compact({ bottommost: true });
+				expect(present(db, ['deleted', 'expiredLater', 'untouched'])).toEqual(['untouched']);
+			}
+		));
 
-	it('applies each column family its own rules', () =>
+	it('asks each column family its own filter', () =>
 		dbRunner(
 			{
 				dbOptions: [
 					{ ...raw, compactionFilter: {} },
-					{ ...raw, name: 'expiring', compactionFilter: { expiration: {} } },
-					{ ...raw, name: 'deleting', compactionFilter: { tombstone: { retentionMs: DAY } } },
+					{
+						...raw,
+						name: 'expiring',
+						compactionFilter: { native: newFilter({ expiration: true }) },
+					},
+					{
+						...raw,
+						name: 'deleting',
+						compactionFilter: {
+							native: newFilter({ tombstone: true, tombstoneRetentionMs: DAY }),
+						},
+					},
 					{ ...raw, name: 'plain' },
 				],
 			},
@@ -176,10 +181,17 @@ describe('Compaction filter', () => {
 			}
 		));
 
-	it('judges blob-stored values only with readBlobValues', async () => {
+	it('asks about blob-stored values only with readBlobValues', async () => {
 		for (const readBlobValues of [false, true]) {
 			await dbRunner(
-				{ dbOptions: [{ ...raw, compactionFilter: { expiration: {}, readBlobValues } }] },
+				{
+					dbOptions: [
+						{
+							...raw,
+							compactionFilter: { native: newFilter({ expiration: true }), readBlobValues },
+						},
+					],
+				},
 				async ({ db }) => {
 					await putAll(db, {
 						largeExpired: expired({ bodySize: 8192 }),
@@ -197,7 +209,11 @@ describe('Compaction filter', () => {
 
 	it('stops the verification table answering for a record it removed', () =>
 		dbRunner(
-			{ dbOptions: [{ ...raw, verificationTable: true, compactionFilter: bothRules }] },
+			{
+				dbOptions: [
+					{ ...raw, verificationTable: true, compactionFilter: { native: newFilter(bothRules) } },
+				],
+			},
 			async ({ db }) => {
 				const version = Date.now() - 2 * DAY;
 				const liveVersion = version + 1;
@@ -219,11 +235,35 @@ describe('Compaction filter', () => {
 			}
 		));
 
+	it.skipIf(!globalThis.gc)('keeps asking a filter whose external was collected', async () => {
+		const id = uniqueFilterId();
+		const path = generateDBPath();
+		const db = RocksDatabase.open(path, {
+			...raw,
+			compactionFilter: { native: provider.filter(id, { expiration: true }) },
+		});
+		try {
+			db.store.compactionFilter = undefined;
+			for (let i = 0; i < 5; i++) {
+				globalThis.gc!();
+				await delay(10);
+			}
+			await putAll(db, { expired: expired(), live: live() });
+			await db.compact();
+			expect(present(db, ['expired', 'live'])).toEqual(['live']);
+			expect(provider.stats(provider.filter(id)).removed).toBe(1);
+		} finally {
+			db.close();
+			rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+		}
+	});
+
 	describe('snapshots', () => {
 		for (const pessimistic of [false, true]) {
-			it(`keeps a record that was live when a ${pessimistic ? 'pessimistic' : 'optimistic'} transaction's snapshot was taken`, () =>
-				dbRunner(
-					{ dbOptions: [{ ...raw, pessimistic, compactionFilter: bothRules }] },
+			it(`gives decide a cutoff no later than a ${pessimistic ? 'pessimistic' : 'optimistic'} transaction's snapshot`, () => {
+				const native = newFilter(bothRules);
+				return dbRunner(
+					{ dbOptions: [{ ...raw, pessimistic, compactionFilter: { native } }] },
 					async ({ db }) => {
 						const expiresAt = Date.now() + 3000;
 						await putAll(db, {
@@ -234,9 +274,11 @@ describe('Compaction filter', () => {
 						});
 
 						let afterFirstCompaction: string[] = [];
+						let snapshotTakenBy = 0;
 						await db.transaction(async (txn) => {
 							expect(txn.getSync('expiresDuringSnapshot')).toBeDefined();
-							expect(Date.now(), 'setup outran the expiry').toBeLessThan(expiresAt);
+							snapshotTakenBy = Date.now();
+							expect(snapshotTakenBy, 'setup outran the expiry').toBeLessThan(expiresAt);
 							await delay(expiresAt - Date.now() + 1100);
 
 							await db.compact();
@@ -255,13 +297,19 @@ describe('Compaction filter', () => {
 							'tombstoneAgesOutDuringSnapshot',
 							'live',
 						]);
+						const underSnapshot = provider.stats(native);
+						expect(underSnapshot.calls).toBeGreaterThan(0);
+						expect(underSnapshot.maxCutoff).toBeLessThanOrEqual(snapshotTakenBy);
+						expect(underSnapshot.minCutoff).toBeGreaterThan(snapshotTakenBy - 60_000);
 
 						await db.compact();
 						expect(
 							present(db, ['expiresDuringSnapshot', 'tombstoneAgesOutDuringSnapshot', 'live'])
 						).toEqual(['live']);
+						expect(provider.stats(native).maxCutoff).toBeGreaterThan(expiresAt);
 					}
-				));
+				);
+			});
 		}
 	});
 
@@ -272,54 +320,102 @@ describe('Compaction filter', () => {
 			dbRunner({ dbOptions: [raw] }, async ({ dbPath }) => {
 				for (const name of [undefined, 'other']) {
 					expect(() =>
-						RocksDatabase.open(dbPath, { ...raw, name, compactionFilter: bothRules })
+						RocksDatabase.open(dbPath, {
+							...raw,
+							name,
+							compactionFilter: { native: newFilter(bothRules) },
+						})
 					).toThrow(expect.objectContaining({ code: 'ERR_COMPACTION_FILTER_UNAVAILABLE' }));
 				}
 			}));
 
-		it('rejects different rules for an open column family and inherits when omitted', () =>
-			dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db, dbPath }) => {
-				expect(() =>
-					RocksDatabase.open(dbPath, { ...raw, compactionFilter: { expiration: { graceMs: 1 } } })
-				).toThrow(conflict);
-				expect(() => RocksDatabase.open(dbPath, { ...raw, compactionFilter: {} })).toThrow(
-					conflict
-				);
-				expect(() =>
-					RocksDatabase.open(dbPath, {
+		it('rejects a different struct for an open column family and inherits when omitted', () => {
+			const id = uniqueFilterId();
+			const native = provider.filter(id, bothRules);
+			return dbRunner(
+				{ dbOptions: [{ ...raw, compactionFilter: { native } }] },
+				async ({ db, dbPath }) => {
+					// The same rules in another struct are still another filter.
+					expect(() =>
+						RocksDatabase.open(dbPath, {
+							...raw,
+							compactionFilter: { native: newFilter(bothRules) },
+						})
+					).toThrow(conflict);
+					expect(() => RocksDatabase.open(dbPath, { ...raw, compactionFilter: {} })).toThrow(
+						conflict
+					);
+					expect(() =>
+						RocksDatabase.open(dbPath, {
+							...raw,
+							compactionFilter: { native, readBlobValues: true },
+						})
+					).toThrow(conflict);
+					expect(() =>
+						RocksDatabase.open(dbPath, {
+							...raw,
+							compactionFilter: {},
+							createColumnFamilies: ['sibling'],
+						})
+					).toThrow(conflict);
+					expect(db.columns).not.toContain('sibling');
+
+					// Another external for the same struct is the same filter.
+					const same = RocksDatabase.open(dbPath, {
 						...raw,
-						compactionFilter: {},
-						createColumnFamilies: ['sibling'],
-					})
-				).toThrow(conflict);
-				expect(db.columns).not.toContain('sibling');
-
-				const same = RocksDatabase.open(dbPath, { ...raw, compactionFilter: { ...bothRules } });
-				const inherits = RocksDatabase.open(dbPath, raw);
-				try {
-					await putAll(inherits, { expired: expired(), live: live() });
-					await inherits.compact();
-					expect(present(db, ['expired', 'live'])).toEqual(['live']);
-				} finally {
-					same.close();
-					inherits.close();
+						compactionFilter: { native: provider.filter(id) },
+					});
+					const inherits = RocksDatabase.open(dbPath, raw);
+					try {
+						await putAll(inherits, { expired: expired(), live: live() });
+						await inherits.compact();
+						expect(present(db, ['expired', 'live'])).toEqual(['live']);
+					} finally {
+						same.close();
+						inherits.close();
+					}
 				}
-			}));
+			);
+		});
 
-		it('lets an open column family with no rules, or empty ones, take them from a later open', () =>
+		it('accepts the same struct from another thread and rejects a different one', () => {
+			const id = uniqueFilterId();
+			return dbRunner(
+				{ dbOptions: [{ ...raw, compactionFilter: { native: provider.filter(id, bothRules) } }] },
+				async ({ dbPath }) => {
+					const openInWorker = async (filterId: string) => {
+						const worker = new Worker(
+							createWorkerBootstrapScript('./test/workers/compaction-filter-worker.mts'),
+							{ eval: true, workerData: { path: dbPath, filterId, filterOptions: bothRules } }
+						);
+						const [message] = await once(worker, 'message');
+						await once(worker, 'exit');
+						return message;
+					};
+					expect(await openInWorker(id)).toEqual({ opened: true });
+					expect(await openInWorker(uniqueFilterId())).toMatchObject({
+						code: 'ERR_COMPACTION_FILTER_CONFLICT',
+					});
+				}
+			);
+		});
+
+		it('lets an open column family with no filter take one from a later open', () =>
 			dbRunner(
 				{
 					dbOptions: [
 						{ ...raw, compactionFilter: {} },
 						{ ...raw, name: 'table' },
+						{ ...raw, name: 'blobsOnly', compactionFilter: { readBlobValues: true } },
 					],
 				},
-				async ({ db: root, dbPath }, { db: table }) => {
-					const opened = [undefined, 'table'].map((name) =>
-						RocksDatabase.open(dbPath, { ...raw, name, compactionFilter: bothRules })
+				async ({ db: root, dbPath }, { db: table }, { db: blobsOnly }) => {
+					const native = newFilter(bothRules);
+					const opened = [undefined, 'table', 'blobsOnly'].map((name) =>
+						RocksDatabase.open(dbPath, { ...raw, name, compactionFilter: { native } })
 					);
 					try {
-						for (const db of [root, table]) {
+						for (const db of [root, table, blobsOnly]) {
 							await putAll(db, { expired: expired(), live: live() });
 							await db.compact();
 							expect(present(db, ['expired', 'live'])).toEqual(['live']);
@@ -332,20 +428,19 @@ describe('Compaction filter', () => {
 				}
 			));
 
-		it('replaces the rules of a column family that no handle has open', () =>
+		it('replaces the filter of a column family that no handle has open', () =>
 			dbRunner({ dbOptions: [{ ...raw, compactionFilter: {} }] }, async ({ dbPath }) => {
-				const tombstonesOnly = { tombstone: { retentionMs: DAY } };
 				let table = RocksDatabase.open(dbPath, {
 					...raw,
 					name: 'table',
-					compactionFilter: tombstonesOnly,
+					compactionFilter: { native: newFilter({ tombstone: true, tombstoneRetentionMs: DAY }) },
 				});
 				table.close();
 
 				table = RocksDatabase.open(dbPath, {
 					...raw,
 					name: 'table',
-					compactionFilter: { expiration: {} },
+					compactionFilter: { native: newFilter({ expiration: true }) },
 				});
 				try {
 					await putAll(table, { expired: expired(), tombstone: tombstone(2 * DAY) });
@@ -356,64 +451,33 @@ describe('Compaction filter', () => {
 				}
 			}));
 
-		it('does not hand the rules to a column family opened with use()', () =>
-			dbRunner({ dbOptions: [{ ...raw, compactionFilter: bothRules }] }, async ({ db }) => {
-				const inherited = db.use('inherited');
-				const explicit = db.use('explicit', { compactionFilter: { expiration: {} } });
-				try {
-					for (const view of [inherited, explicit]) {
-						await putAll(view, { expired: expired(), tombstone: tombstone(2 * DAY) });
-						await view.compact({ bottommost: true });
+		it('does not hand the filter to a column family opened with use()', () =>
+			dbRunner(
+				{ dbOptions: [{ ...raw, compactionFilter: { native: newFilter(bothRules) } }] },
+				async ({ db }) => {
+					const inherited = db.use('inherited');
+					const explicit = db.use('explicit', {
+						compactionFilter: { native: newFilter({ expiration: true }) },
+					});
+					try {
+						for (const view of [inherited, explicit]) {
+							await putAll(view, { expired: expired(), tombstone: tombstone(2 * DAY) });
+							await view.compact({ bottommost: true });
+						}
+						expect(present(inherited, ['expired', 'tombstone'])).toEqual(['expired', 'tombstone']);
+						expect(present(explicit, ['expired', 'tombstone'])).toEqual(['tombstone']);
+					} finally {
+						inherited.close();
+						explicit.close();
 					}
-					expect(present(inherited, ['expired', 'tombstone'])).toEqual(['expired', 'tombstone']);
-					expect(present(explicit, ['expired', 'tombstone'])).toEqual(['tombstone']);
-				} finally {
-					inherited.close();
-					explicit.close();
 				}
-			}));
+			));
 
-		it('rejects rules the native layer would otherwise wrap or default', () => {
+		it('reopens with or without the option, and forgets the filter once closed', async () => {
 			const path = generateDBPath();
-			const rules = {
-				expiration: true,
-				expirationGraceMs: 0,
-				expirationExcludeFlags: 0,
-				tombstone: false,
-				tombstoneRetentionMs: 0,
-				tombstoneExcludeFlags: 0,
-				readBlobValues: false,
-			};
+			const native = newFilter(bothRules);
 			try {
-				const bad: Record<string, unknown>[] = [
-					...[2 ** 32 + 1, 1.5, -1, NaN].map((mask) => ({ expirationExcludeFlags: mask })),
-					{ tombstone: true, tombstoneRetentionMs: undefined },
-					{ tombstone: true, tombstoneRetentionMs: null },
-					{ expirationGraceMs: null },
-					{ expirationGraceMs: '5' },
-					{ expirationExcludeFlags: null },
-					{ tombstoneExcludeFlags: null },
-					{ expirationExcludeFlag: 1 },
-				];
-				for (const fields of bad) {
-					const native = new NativeDatabase();
-					expect(
-						() => native.open(path, { compactionFilter: { ...rules, ...fields } as never }),
-						JSON.stringify(fields)
-					).toThrow(/compactionFilter/);
-				}
-				expect(() => new NativeDatabase().open(path, { compactionFilter: [] as never })).toThrow(
-					TypeError
-				);
-			} finally {
-				rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
-			}
-		});
-
-		it('reopens with or without the option, and forgets the rules once closed', async () => {
-			const path = generateDBPath();
-			try {
-				let db = RocksDatabase.open(path, { ...raw, compactionFilter: bothRules });
+				let db = RocksDatabase.open(path, { ...raw, compactionFilter: { native } });
 				await putAll(db, { live: live() });
 				db.close();
 
@@ -423,11 +487,11 @@ describe('Compaction filter', () => {
 				expect(present(db, ['expired', 'live'])).toEqual(['expired', 'live']);
 				db.close();
 
-				db = RocksDatabase.open(path, { ...raw, readOnly: true, compactionFilter: bothRules });
+				db = RocksDatabase.open(path, { ...raw, readOnly: true, compactionFilter: { native } });
 				expect(present(db, ['expired', 'live'])).toEqual(['expired', 'live']);
 				db.close();
 
-				db = RocksDatabase.open(path, { ...raw, compactionFilter: bothRules });
+				db = RocksDatabase.open(path, { ...raw, compactionFilter: { native } });
 				await db.compact();
 				expect(present(db, ['expired', 'live'])).toEqual(['live']);
 				db.close();
@@ -436,33 +500,100 @@ describe('Compaction filter', () => {
 			}
 		});
 
-		it('rejects malformed rules', () => {
-			const bad: [unknown, typeof TypeError | typeof RangeError][] = [
-				['expired', TypeError],
-				[[], TypeError],
-				[{ expire: {} }, TypeError],
-				[{ expiration: true }, TypeError],
-				[{ expiration: { flag: 1 } }, TypeError],
-				[{ expiration: { graceMs: -1 } }, RangeError],
-				[{ expiration: { graceMs: Infinity } }, RangeError],
-				[{ expiration: { graceMs: '5' } }, RangeError],
-				[{ expiration: { excludeFlags: 0x1000000 } }, RangeError],
-				[{ expiration: { excludeFlags: 1.5 } }, RangeError],
-				[{ expiration: { excludeFlags: RECORD_EXPIRATION_FLAG } }, RangeError],
-				[{ tombstone: {} }, RangeError],
-				[{ tombstone: { retentionMs: NaN } }, RangeError],
-				[{ tombstone: { retentionMs: DAY, excludeFlags: RECORD_TOMBSTONE_FLAG } }, RangeError],
-				[{ readBlobValues: 1 }, TypeError],
+		it('rejects anything that is not a provider filter of this ABI version', () => {
+			const path = generateDBPath();
+			const kinds: MalformedKind[] = [
+				'untagged',
+				'wrongTag',
+				'taggedObject',
+				'nullPointer',
+				'abiVersion',
+				'reserved',
+				'noDecide',
 			];
-			for (const [compactionFilter, errorType] of bad) {
-				expect(
-					() =>
-						normalizeCompactionFilter(compactionFilter as RocksDatabaseOptions['compactionFilter']),
-					JSON.stringify(compactionFilter)
-				).toThrow(errorType);
+			const notFilters: unknown[] = [
+				...kinds.map((kind) => provider.malformed(kind)),
+				{},
+				Buffer.alloc(32),
+				() => 1,
+				1,
+				'filter',
+				true,
+				null,
+			];
+			try {
+				for (const native of notFilters) {
+					const label = kinds[notFilters.indexOf(native)] ?? String(native);
+					expect(
+						() =>
+							new NativeDatabase().open(path, { compactionFilter: { native: native as never } }),
+						`native binding: ${label}`
+					).toThrow(TypeError);
+					expect(
+						() =>
+							RocksDatabase.open(path, { ...raw, compactionFilter: { native: native as never } }),
+						`open: ${label}`
+					).toThrow(TypeError);
+				}
+				const bad: unknown[] = [
+					[],
+					'filter',
+					1,
+					{ nativ: newFilter() },
+					{ expiration: {} },
+					{ readBlobValues: 1 },
+					{ readBlobValues: null },
+				];
+				for (const compactionFilter of bad) {
+					expect(
+						() => new NativeDatabase().open(path, { compactionFilter: compactionFilter as never }),
+						`native binding: ${JSON.stringify(compactionFilter)}`
+					).toThrow(TypeError);
+					expect(
+						() =>
+							normalizeCompactionFilter(
+								compactionFilter as RocksDatabaseOptions['compactionFilter']
+							),
+						JSON.stringify(compactionFilter)
+					).toThrow(TypeError);
+				}
+			} finally {
+				rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
 			}
+
 			expect(normalizeCompactionFilter(undefined)).toBeUndefined();
-			expect(normalizeCompactionFilter({})).toMatchObject({ expiration: false, tombstone: false });
+			expect(normalizeCompactionFilter({})).toEqual({});
+			expect(normalizeCompactionFilter({ native: undefined, readBlobValues: undefined })).toEqual(
+				{}
+			);
 		});
+
+		it('reads only own keys of the option', () =>
+			dbRunner({ skipOpen: true }, async ({ dbPath }) => {
+				const inherited = Object.create({ native: provider.malformed('untagged'), typo: 1 });
+				const native = new NativeDatabase();
+				native.open(dbPath, { compactionFilter: inherited });
+				native.close();
+			}));
+	});
+
+	it('keeps calling a provider that only an exited worker loaded', () => {
+		const dbPath = generateDBPath();
+		try {
+			const result = spawnSync(
+				nodeExecutable,
+				[
+					join(import.meta.dirname, 'fixtures', 'fork-compaction-filter-worker-provider.mts'),
+					dbPath,
+				],
+				{ encoding: 'utf8', timeout: 60_000 }
+			);
+			expect(result.status, `${result.signal ?? ''}\n${result.stderr}`).toBe(0);
+			expect(JSON.parse(result.stdout.trim().split('\n').pop()!)).toEqual({ dead: 0, live: 100 });
+		} finally {
+			if (!process.env.KEEP_FILES) {
+				rmSync(dbPath, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+			}
+		}
 	});
 });

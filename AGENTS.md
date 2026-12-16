@@ -1889,9 +1889,11 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     syncs the segments that open found past the recorded position. See
     [an explicit flush reports its position](src/binding/transaction_log/DESIGN.md#an-explicit-flush-reports-its-position).
 
-43. **The compaction filter removes only what its fixed header contract proves dead, as of the
-    oldest snapshot**: `compactionFilter` rules are durations and keep-more masks; the expiry and
-    deletion bits are constants. The cutoff is `min(now, oldest snapshot time)`, and the factory
+43. **The compaction filter removes only what another addon's `decide` function reports dead, as of
+    the oldest snapshot**: `compactionFilter.native` is a `rocksdb_js_record_filter_v1`
+    (`include/rocksdb_js_record_filter.h`) that compaction threads call with no JS environment, so
+    the module holding `decide` is pinned for the life of the process and nothing about the struct
+    may be freed. The cutoff passed to it is `min(now, oldest snapshot time)`, and the factory
     reaches the database through the root `DB*` only, never a `DBDescriptor` reference. See
     [record compaction filter](src/binding/core/DESIGN.md#record-compaction-filter).
 

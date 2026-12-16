@@ -14,6 +14,7 @@
 #ifdef _WIN32
 #include <windows.h>
 #else
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
 #endif
@@ -193,6 +194,23 @@ std::filesystem::path resolveIdentityPath(const std::string& path) {
 		return std::filesystem::path(path).lexically_normal();
 	}
 	return absolute.lexically_normal();
+}
+
+bool pinModuleContaining(const void* address) {
+#ifdef _WIN32
+	HMODULE module = nullptr;
+	return ::GetModuleHandleExW(
+			   GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+			   reinterpret_cast<LPCWSTR>(address),
+			   &module
+		   ) != 0;
+#else
+	Dl_info info;
+	if (::dladdr(address, &info) == 0 || info.dli_fname == nullptr) {
+		return false;
+	}
+	return ::dlopen(info.dli_fname, RTLD_LAZY | RTLD_NOLOAD | RTLD_NODELETE) != nullptr;
+#endif
 }
 
 bool isPathWithin(const std::filesystem::path& parent, const std::filesystem::path& child) {

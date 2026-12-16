@@ -156,7 +156,7 @@ struct DBOptions final {
 	// Present when the caller passed `compactionFilter`. The open that creates
 	// the database installs the filter factory on every column family only when
 	// this is present, because a factory cannot be added to an open family; the
-	// rules themselves apply to the column family named by `name`.
+	// native filter itself applies to the column family named by `name`.
 	std::optional<RecordCompactionRules> compactionFilter;
 };
 
