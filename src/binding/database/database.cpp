@@ -4,7 +4,6 @@
 #include <cmath>
 #include <limits>
 #include <mutex>
-#include <set>
 #include <sstream>
 #include "database/database.h"
 #include "database/db_handle.h"
@@ -2584,35 +2583,6 @@ static constexpr napi_type_tag RECORD_FILTER_TAG = {
 };
 
 /**
- * A database is process-global and its compaction threads outlive the env
- * that supplied the filter, while Node unloads a worker's addons when the
- * worker exits. Pinning keeps `removable_after` callable after that.
- */
-static bool pinRecordFilterModule(const RecordCompactionRules& rules) {
-	struct Pinned final {
-		std::mutex mutex;
-		std::set<const void*> callbacks;
-	};
-	const void* callback = reinterpret_cast<const void*>(rules.removableAfter);
-	try {
-		// Never destroyed: a worker can still open a database while the process
-		// runs static destructors (invariant 26).
-		static Pinned* pinned = new Pinned();
-		std::lock_guard<std::mutex> lock(pinned->mutex);
-		// Each pin takes a loader reference, so a function is pinned once, and
-		// recorded first so that a pin taken is never one the set forgot.
-		auto [entry, inserted] = pinned->callbacks.insert(callback);
-		if (inserted && !rocksdb_js::pinModuleContaining(callback)) {
-			pinned->callbacks.erase(entry);
-			return false;
-		}
-		return true;
-	} catch (const std::exception&) {
-		return false;
-	}
-}
-
-/**
  * Reads `transactionLogPolicies`, the array the TS layer builds from `transactionLogOptions`: one
  * `{ name, clear }` or `{ name, retentionMs?, maxSize?, maxAgeThreshold? }` per log. Every number is
  * range-checked as a double before it is narrowed. Returns false with an exception pending.
@@ -2905,6 +2875,13 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 				if (name != "native" && name != "readBlobValues") {
 					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
 					return nullptr;
+				}
+				// A getter read earlier in this loop can have removed this key, and the
+				// read below would then find a prototype's.
+				bool own = false;
+				NAPI_STATUS_THROWS(::napi_has_own_property(env, filter, key, &own));
+				if (!own) {
+					continue;
 				}
 				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));
 				NAPI_STATUS_THROWS(::napi_typeof(env, value, &type));
@@ -3257,14 +3234,6 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			dbHandleOptions.transactionLogMaxSize,
 			dbHandleOptions.transactionLogMaxAgeThreshold,
 		};
-	}
-
-	// After every option is validated, so an open refused for its options pins
-	// nothing. A read-only or secondary open never compacts.
-	if (dbHandleOptions.compactionFilter && !dbHandleOptions.compactionFilter->empty() && !dbHandleOptions.readOnly &&
-		!pinRecordFilterModule(*dbHandleOptions.compactionFilter)) {
-		::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
-		return nullptr;
 	}
 
 	try {

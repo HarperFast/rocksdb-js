@@ -1,8 +1,10 @@
 #include "core/record_compaction_filter.h"
+#include "core/platform.h"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <new>
+#include <set>
 #include <utility>
 
 namespace rocksdb_js {
@@ -28,6 +30,30 @@ const char* recordFilterRejection(const rocksdb_js_record_filter_v1* filter) {
 		return "has no removable_after function";
 	}
 	return nullptr;
+}
+
+bool pinRecordFilterModule(const RecordCompactionRules& rules) noexcept {
+	struct Pinned final {
+		std::mutex mutex;
+		std::set<const void*> callbacks;
+	};
+	const void* callback = reinterpret_cast<const void*>(rules.removableAfter);
+	try {
+		// Never destroyed: a worker can still open a database while the process
+		// runs static destructors (invariant 26).
+		static Pinned* pinned = new Pinned();
+		std::lock_guard<std::mutex> lock(pinned->mutex);
+		// Each pin takes a loader reference, so a function is pinned once, and
+		// recorded first so that a pin taken is never one the set forgot.
+		auto [entry, inserted] = pinned->callbacks.insert(callback);
+		if (inserted && !pinModuleContaining(callback)) {
+			pinned->callbacks.erase(entry);
+			return false;
+		}
+		return true;
+	} catch (const std::exception&) {
+		return false;
+	}
 }
 
 std::optional<double> resolveCompactionCutoffMs(
