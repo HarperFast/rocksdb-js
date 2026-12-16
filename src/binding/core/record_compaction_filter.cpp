@@ -1,6 +1,7 @@
 #include "core/record_compaction_filter.h"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <new>
 #include <utility>
 
@@ -23,8 +24,8 @@ const char* recordFilterRejection(const rocksdb_js_record_filter_v1* filter) {
 	if (filter->reserved != 0) {
 		return "has a non-zero reserved field";
 	}
-	if (filter->decide == nullptr) {
-		return "has no decide function";
+	if (filter->removable_after == nullptr) {
+		return "has no removable_after function";
 	}
 	return nullptr;
 }
@@ -59,15 +60,15 @@ rocksdb::CompactionFilter::Decision RecordCompactionFilter::FilterV3(
 	if (valueType != ValueType::kValue || existingValue == nullptr) {
 		return Decision::kKeep;
 	}
-	const int decision = this->decide(
+	const double removableAfter = this->removableAfter(
 		this->ctx,
 		reinterpret_cast<const uint8_t*>(key.data()),
 		key.size(),
 		reinterpret_cast<const uint8_t*>(existingValue->data()),
-		existingValue->size(),
-		this->cutoffMs
+		existingValue->size()
 	);
-	if (decision != 1) {
+	// The provider never sees the cutoff, so it cannot remove past a snapshot.
+	if (!std::isfinite(removableAfter) || !(removableAfter < this->cutoffMs)) {
 		return Decision::kKeep;
 	}
 	removedOnThisThread = true;

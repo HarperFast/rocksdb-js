@@ -58,8 +58,8 @@ describe('Compaction filter stress', () => {
 				}
 
 				const stats = provider.stats(native);
-				expect(stats.removed).toBeGreaterThanOrEqual(
-					(DATABASES * ROUNDS * FILES_PER_ROUND * KEYS_PER_FILE) / 2
+				expect(stats.calls).toBeGreaterThanOrEqual(
+					DATABASES * ROUNDS * FILES_PER_ROUND * KEYS_PER_FILE
 				);
 				expect(stats.threads).toBeGreaterThan(1);
 				expect(stats.maxConcurrent).toBeGreaterThan(1);

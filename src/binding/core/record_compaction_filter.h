@@ -21,7 +21,7 @@ extern "C" {
 namespace rocksdb_js {
 
 static_assert(offsetof(rocksdb_js_record_filter_v1, ctx) == 8);
-static_assert(offsetof(rocksdb_js_record_filter_v1, decide) == 8 + sizeof(void*));
+static_assert(offsetof(rocksdb_js_record_filter_v1, removable_after) == 8 + sizeof(void*));
 static_assert(sizeof(rocksdb_js_record_filter_v1) == 8 + 2 * sizeof(void*));
 
 /**
@@ -57,11 +57,11 @@ std::optional<double> resolveCompactionCutoffMs(
 class RecordCompactionFilter final : public rocksdb::CompactionFilter {
 public:
 	/**
-	 * `rules.native` must be non-null. Its `decide` and `ctx` are read once,
-	 * so one compaction asks one function throughout.
+	 * `rules.native` must be non-null. Its `removable_after` and `ctx` are
+	 * read once, so one compaction asks one function throughout.
 	 */
 	RecordCompactionFilter(const RecordCompactionRules& rules, double cutoffMs) :
-		decide(rules.native->decide),
+		removableAfter(rules.native->removable_after),
 		ctx(rules.native->ctx),
 		readBlobValues(rules.readBlobValues),
 		cutoffMs(cutoffMs) {}
@@ -90,7 +90,7 @@ public:
 	const char* Name() const override { return "rocksdb-js.RecordCompactionFilter"; }
 
 private:
-	decltype(rocksdb_js_record_filter_v1::decide) const decide;
+	decltype(rocksdb_js_record_filter_v1::removable_after) const removableAfter;
 	void* const ctx;
 	const bool readBlobValues;
 	const double cutoffMs;

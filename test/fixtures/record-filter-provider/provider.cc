@@ -30,28 +30,19 @@ struct ProviderFilter {
 	rocksdb_js_record_filter_v1 filter{};
 	Mode mode = Mode::Header;
 	header_rules rules{};
-	int constantResult = 0;
+	// What Constant returns for every value, and KeyPrefix for a key with the prefix.
+	double deadline = 0;
 	std::string keyPrefix;
 
 	std::atomic<uint64_t> calls{ 0 };
-	std::atomic<uint64_t> removed{ 0 };
 	std::atomic<uint64_t> emptyValues{ 0 };
 	std::atomic<int> inFlight{ 0 };
 	std::atomic<int> maxConcurrent{ 0 };
-	std::atomic<double> minCutoff{ std::numeric_limits<double>::infinity() };
-	std::atomic<double> maxCutoff{ -std::numeric_limits<double>::infinity() };
 	std::mutex threadsMutex;
 	std::set<std::thread::id> threads;
 };
 
-template <typename T, typename Better>
-void raise(std::atomic<T>& target, T value, Better better) {
-	T current = target.load(std::memory_order_relaxed);
-	while (better(value, current) && !target.compare_exchange_weak(current, value, std::memory_order_relaxed)) {
-	}
-}
-
-int decide(void* ctx, const uint8_t* key, size_t keyLength, const uint8_t* value, size_t valueLength, double cutoffMs) {
+double removableAfter(void* ctx, const uint8_t* key, size_t keyLength, const uint8_t* value, size_t valueLength) {
 	auto* filter = static_cast<ProviderFilter*>(ctx);
 
 	thread_local const ProviderFilter* countedFor = nullptr;
@@ -64,32 +55,32 @@ int decide(void* ctx, const uint8_t* key, size_t keyLength, const uint8_t* value
 	if (valueLength == 0) {
 		filter->emptyValues.fetch_add(1, std::memory_order_relaxed);
 	}
-	raise(filter->maxConcurrent, filter->inFlight.fetch_add(1) + 1, [](int a, int b) { return a > b; });
-	raise(filter->minCutoff, cutoffMs, [](double a, double b) { return a < b; });
-	raise(filter->maxCutoff, cutoffMs, [](double a, double b) { return a > b; });
+	const int concurrent = filter->inFlight.fetch_add(1) + 1;
+	int seen = filter->maxConcurrent.load(std::memory_order_relaxed);
+	while (concurrent > seen && !filter->maxConcurrent.compare_exchange_weak(seen, concurrent, std::memory_order_relaxed)) {
+	}
 
-	int result = 0;
+	double result = std::numeric_limits<double>::infinity();
 	switch (filter->mode) {
 		case Mode::Header:
-			result = header_rules_decide(&filter->rules, value, valueLength, cutoffMs);
+			result = header_rules_removable_after(&filter->rules, value, valueLength);
 			break;
 		case Mode::Constant:
-			result = filter->constantResult;
+			result = filter->deadline;
 			break;
 		case Mode::KeyPrefix:
-			result = keyLength >= filter->keyPrefix.size() &&
-				std::memcmp(key, filter->keyPrefix.data(), filter->keyPrefix.size()) == 0;
+			if (keyLength >= filter->keyPrefix.size() &&
+				std::memcmp(key, filter->keyPrefix.data(), filter->keyPrefix.size()) == 0) {
+				result = filter->deadline;
+			}
 			break;
 	}
 
-	if (result == 1) {
-		filter->removed.fetch_add(1, std::memory_order_relaxed);
-	}
 	filter->inFlight.fetch_sub(1);
 	return result;
 }
 
-// Never destroyed: a compaction thread can still be calling decide() while the process exits.
+// Never destroyed: a compaction thread can still be calling removableAfter() while the process exits.
 std::mutex& registryMutex() {
 	static auto* mutex = new std::mutex();
 	return *mutex;
@@ -143,9 +134,7 @@ void applyOptions(napi_env env, napi_value options, ProviderFilter& filter) {
 	double number = 0;
 	readNumber(env, options, "excludeFlags", number);
 	filter.rules.exclude_flags = static_cast<uint32_t>(number);
-	number = 0;
-	readNumber(env, options, "result", number);
-	filter.constantResult = static_cast<int>(number);
+	readNumber(env, options, "deadline", filter.deadline);
 	if (readProperty(env, options, "keyPrefix", value)) {
 		void* data = nullptr;
 		size_t length = 0;
@@ -187,7 +176,7 @@ napi_value filter(napi_env env, napi_callback_info info) {
 			slot->filter.abi_version = ROCKSDB_JS_RECORD_FILTER_ABI_VERSION;
 			slot->filter.reserved = 0;
 			slot->filter.ctx = slot;
-			slot->filter.decide = decide;
+			slot->filter.removable_after = removableAfter;
 			napi_valuetype type = napi_undefined;
 			if (argc > 1 && napi_typeof(env, argv[1], &type) == napi_ok && type == napi_object) {
 				applyOptions(env, argv[1], *slot);
@@ -234,12 +223,9 @@ napi_value stats(napi_env env, napi_callback_info info) {
 		threads = filter->threads.size();
 	}
 	setNumber(env, result, "calls", static_cast<double>(filter->calls.load()));
-	setNumber(env, result, "removed", static_cast<double>(filter->removed.load()));
 	setNumber(env, result, "emptyValues", static_cast<double>(filter->emptyValues.load()));
 	setNumber(env, result, "maxConcurrent", filter->maxConcurrent.load());
 	setNumber(env, result, "threads", static_cast<double>(threads));
-	setNumber(env, result, "minCutoff", filter->minCutoff.load());
-	setNumber(env, result, "maxCutoff", filter->maxCutoff.load());
 	return result;
 }
 
@@ -255,10 +241,9 @@ napi_value malformed(napi_env env, napi_callback_info info) {
 		return nullptr;
 	}
 
-	auto* record = new rocksdb_js_record_filter_v1{ ROCKSDB_JS_RECORD_FILTER_ABI_VERSION, 0, nullptr, decide };
+	auto* record = new rocksdb_js_record_filter_v1{ ROCKSDB_JS_RECORD_FILTER_ABI_VERSION, 0, nullptr, removableAfter };
 	record->ctx = new ProviderFilter();
 	static_cast<ProviderFilter*>(record->ctx)->mode = Mode::Constant;
-	static_cast<ProviderFilter*>(record->ctx)->constantResult = 1;
 
 	if (kind == "untagged") {
 		return taggedExternal(env, record, nullptr);
@@ -282,8 +267,8 @@ napi_value malformed(napi_env env, napi_callback_info info) {
 		record->abi_version = ROCKSDB_JS_RECORD_FILTER_ABI_VERSION + 1;
 	} else if (kind == "reserved") {
 		record->reserved = 1;
-	} else if (kind == "noDecide") {
-		record->decide = nullptr;
+	} else if (kind == "noRemovableAfter") {
+		record->removable_after = nullptr;
 	} else {
 		napi_throw_type_error(env, nullptr, "Unknown malformed() kind");
 		return nullptr;

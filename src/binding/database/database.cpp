@@ -2584,18 +2584,18 @@ static constexpr napi_type_tag RECORD_FILTER_TAG = {
 /**
  * A database is process-global and its compaction threads outlive the env
  * that supplied the filter, while Node unloads a worker's addons when the
- * worker exits. Pinning keeps `decide` callable after that.
+ * worker exits. Pinning keeps `removable_after` callable after that.
  */
 static bool pinRecordFilterModule(const rocksdb_js_record_filter_v1* filter) {
 	static std::atomic<const void*> lastPinned{ nullptr };
-	const void* decide = reinterpret_cast<const void*>(filter->decide);
-	if (lastPinned.load(std::memory_order_relaxed) == decide) {
+	const void* callback = reinterpret_cast<const void*>(filter->removable_after);
+	if (lastPinned.load(std::memory_order_relaxed) == callback) {
 		return true;
 	}
-	if (!rocksdb_js::pinModuleContaining(decide)) {
+	if (!rocksdb_js::pinModuleContaining(callback)) {
 		return false;
 	}
-	lastPinned.store(decide, std::memory_order_relaxed);
+	lastPinned.store(callback, std::memory_order_relaxed);
 	return true;
 }
 

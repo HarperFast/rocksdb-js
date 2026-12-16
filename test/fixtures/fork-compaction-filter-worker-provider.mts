@@ -1,7 +1,7 @@
 /**
  * The main thread never loads the record filter provider: a worker does, publishes its filter for
  * a column family the main thread keeps open, and exits. Node unloads a worker's addons when it
- * exits, so the compaction the main thread then runs calls `decide` in a module that only
+ * exits, so the compaction the main thread then runs calls `removable_after` in a module that only
  * rocksdb-js's pin keeps mapped.
  */
 import { RocksDatabase } from '../../src/index.ts';

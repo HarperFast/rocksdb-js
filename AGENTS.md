@@ -1889,12 +1889,13 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     syncs the segments that open found past the recorded position. See
     [an explicit flush reports its position](src/binding/transaction_log/DESIGN.md#an-explicit-flush-reports-its-position).
 
-43. **The compaction filter removes only what another addon's `decide` function reports dead, as of
-    the oldest snapshot**: `compactionFilter.native` is a `rocksdb_js_record_filter_v1`
-    (`include/rocksdb_js_record_filter.h`) that compaction threads call with no JS environment, so
-    the module holding `decide` is pinned for the life of the process and nothing about the struct
-    may be freed. The cutoff passed to it is `min(now, oldest snapshot time)`, and the factory
-    reaches the database through the root `DB*` only, never a `DBDescriptor` reference. See
+43. **The compaction filter removes only what another addon reports removable before the oldest
+    snapshot was taken**: `compactionFilter.native` is a `rocksdb_js_record_filter_v1`
+    (`include/rocksdb_js_record_filter.h`) whose `removable_after` compaction threads call with no
+    JS environment, so the module holding it is pinned for the life of the process and nothing about
+    the struct may be freed. It returns a time and rocksdb-js alone compares it with the cutoff,
+    `min(now, oldest snapshot time)`, which never crosses to the provider. The factory reaches the
+    database through the root `DB*` only, never a `DBDescriptor` reference. See
     [record compaction filter](src/binding/core/DESIGN.md#record-compaction-filter).
 
 ## Debugging native heap corruption

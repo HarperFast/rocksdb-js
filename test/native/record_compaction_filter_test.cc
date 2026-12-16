@@ -1,10 +1,12 @@
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cfloat>
 #include <chrono>
-#include <climits>
+#include <cmath>
 #include <condition_variable>
 #include <cstdlib>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -33,48 +35,38 @@ double wallClockMs() {
 	return std::chrono::duration<double, std::milli>(std::chrono::system_clock::now().time_since_epoch()).count();
 }
 
+constexpr double KEEP = std::numeric_limits<double>::infinity();
+
 struct Recorded {
-	int result = 0;
+	double removableAfter = KEEP;
 	int calls = 0;
 	std::string key;
 	std::string value;
-	double cutoffMs = 0;
 };
 
-extern "C" int recordingDecide(
+extern "C" double recordingRemovableAfter(
 	void* ctx,
 	const uint8_t* key,
 	size_t keyLength,
 	const uint8_t* value,
-	size_t valueLength,
-	double cutoffMs
+	size_t valueLength
 ) {
 	auto* recorded = static_cast<Recorded*>(ctx);
 	++recorded->calls;
 	recorded->key.assign(reinterpret_cast<const char*>(key), keyLength);
 	recorded->value.assign(reinterpret_cast<const char*>(value), valueLength);
-	recorded->cutoffMs = cutoffMs;
-	return recorded->result;
+	return recorded->removableAfter;
 }
 
 // A value is the decimal time, in epoch milliseconds, after which it may go.
-struct DeadlineRules {
-	std::atomic<uint64_t> calls{ 0 };
-	std::atomic<double> maxCutoffMs{ 0 };
-};
-
-extern "C" int deadlineDecide(void* ctx, const uint8_t*, size_t, const uint8_t* value, size_t valueLength, double cutoffMs) {
-	auto* rules = static_cast<DeadlineRules*>(ctx);
-	rules->calls.fetch_add(1);
-	double seen = rules->maxCutoffMs.load();
-	while (cutoffMs > seen && !rules->maxCutoffMs.compare_exchange_weak(seen, cutoffMs)) {
-	}
+extern "C" double storedRemovableAfter(void* ctx, const uint8_t*, size_t, const uint8_t* value, size_t valueLength) {
+	static_cast<std::atomic<uint64_t>*>(ctx)->fetch_add(1);
 	const std::string text(reinterpret_cast<const char*>(value), valueLength);
-	return std::strtod(text.c_str(), nullptr) < cutoffMs ? 1 : 0;
+	return std::strtod(text.c_str(), nullptr);
 }
 
-rocksdb_js_record_filter_v1 filterFor(void* ctx, decltype(rocksdb_js_record_filter_v1::decide) decide) {
-	return { ROCKSDB_JS_RECORD_FILTER_ABI_VERSION, 0, ctx, decide };
+rocksdb_js_record_filter_v1 filterFor(void* ctx, decltype(rocksdb_js_record_filter_v1::removable_after) removableAfter) {
+	return { ROCKSDB_JS_RECORD_FILTER_ABI_VERSION, 0, ctx, removableAfter };
 }
 
 Decision filterValue(const RecordCompactionFilter& filter, const std::string& key, const std::string& value, ValueType type = ValueType::kValue) {
@@ -92,7 +84,7 @@ std::filesystem::path freshDirectory(const char* name) {
 
 TEST(RecordCompactionFilter, RejectsAStructItCannotCall) {
 	Recorded recorded;
-	rocksdb_js_record_filter_v1 filter = filterFor(&recorded, recordingDecide);
+	rocksdb_js_record_filter_v1 filter = filterFor(&recorded, recordingRemovableAfter);
 	EXPECT_EQ(recordFilterRejection(&filter), nullptr);
 	EXPECT_NE(recordFilterRejection(nullptr), nullptr);
 
@@ -101,7 +93,7 @@ TEST(RecordCompactionFilter, RejectsAStructItCannotCall) {
 	filter.abi_version = 0;
 	EXPECT_NE(recordFilterRejection(&filter), nullptr);
 
-	filter = filterFor(&recorded, recordingDecide);
+	filter = filterFor(&recorded, recordingRemovableAfter);
 	filter.reserved = 1;
 	EXPECT_NE(recordFilterRejection(&filter), nullptr);
 
@@ -109,43 +101,55 @@ TEST(RecordCompactionFilter, RejectsAStructItCannotCall) {
 	EXPECT_NE(recordFilterRejection(&filter), nullptr);
 
 	// The rules themselves are the provider's: a null ctx is its business.
-	filter = filterFor(nullptr, recordingDecide);
+	filter = filterFor(nullptr, recordingRemovableAfter);
 	EXPECT_EQ(recordFilterRejection(&filter), nullptr);
 }
 
-TEST(RecordCompactionFilter, AsksDecideWithTheRawBytesAndTheCutoff) {
+TEST(RecordCompactionFilter, AsksWithTheRawBytesAndRemovesWhatWasDueBeforeTheCutoff) {
 	Recorded recorded;
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
 	const std::string key("k\0ey", 4);
 	const std::string value("va\0lue", 6);
 
-	recorded.result = 1;
+	recorded.removableAfter = NOW - 1;
 	EXPECT_EQ(filterValue(filter, key, value), Decision::kRemove);
 	EXPECT_EQ(recorded.calls, 1);
 	EXPECT_EQ(recorded.key, key);
 	EXPECT_EQ(recorded.value, value);
-	EXPECT_EQ(recorded.cutoffMs, NOW);
 
-	recorded.result = 0;
+	recorded.removableAfter = NOW + 1;
 	EXPECT_EQ(filterValue(filter, key, value), Decision::kKeep);
 	EXPECT_EQ(recorded.calls, 2);
 }
 
-TEST(RecordCompactionFilter, OnlyOneRemoves) {
+TEST(RecordCompactionFilter, RemovesOnlyForAFiniteTimeBeforeTheCutoff) {
 	Recorded recorded;
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
-	for (const int result : { 0, -1, 2, 255, INT_MIN, INT_MAX }) {
-		recorded.result = result;
-		EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kKeep) << result;
+	const double kept[] = {
+		NOW,
+		std::nextafter(NOW, KEEP),
+		DBL_MAX,
+		KEEP,
+		-KEEP,
+		std::numeric_limits<double>::quiet_NaN(),
+		-std::numeric_limits<double>::quiet_NaN(),
+	};
+	for (const double removableAfter : kept) {
+		recorded.removableAfter = removableAfter;
+		EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kKeep) << removableAfter;
+	}
+	for (const double removableAfter : { std::nextafter(NOW, 0.0), 0.0, -0.0, -1.0, -DBL_MAX }) {
+		recorded.removableAfter = removableAfter;
+		EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kRemove) << removableAfter;
 	}
 }
 
 TEST(RecordCompactionFilter, PassesEmptyKeysAndValuesWithALengthOfZero) {
 	Recorded recorded;
 	recorded.key = recorded.value = "stale";
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
 	EXPECT_EQ(filterValue(filter, "", ""), Decision::kKeep);
 	EXPECT_EQ(recorded.calls, 1);
@@ -155,8 +159,8 @@ TEST(RecordCompactionFilter, PassesEmptyKeysAndValuesWithALengthOfZero) {
 
 TEST(RecordCompactionFilter, KeepsWhatIsNotAPlainValueWithoutAsking) {
 	Recorded recorded;
-	recorded.result = 1;
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	recorded.removableAfter = 0;
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
 
 	EXPECT_EQ(filterValue(filter, "key", "value", ValueType::kMergeOperand), Decision::kKeep);
@@ -170,7 +174,7 @@ TEST(RecordCompactionFilter, KeepsWhatIsNotAPlainValueWithoutAsking) {
 
 TEST(RecordCompactionFilter, ReadsBlobValuesOnlyOnRequest) {
 	Recorded recorded;
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	EXPECT_EQ(RecordCompactionFilter({ &native, false }, NOW).FilterBlobByKey(0, "key", nullptr, nullptr), Decision::kKeep);
 	EXPECT_EQ(
 		RecordCompactionFilter({ &native, true }, NOW).FilterBlobByKey(0, "key", nullptr, nullptr),
@@ -183,11 +187,11 @@ TEST(RecordCompactionFilter, ReadsBlobValuesOnlyOnRequest) {
 TEST(RecordCompactionFilter, ACompactionKeepsTheFunctionItStartedWith) {
 	Recorded first;
 	Recorded second;
-	first.result = 1;
-	rocksdb_js_record_filter_v1 native = filterFor(&first, recordingDecide);
+	first.removableAfter = 0;
+	rocksdb_js_record_filter_v1 native = filterFor(&first, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
 	native.ctx = &second;
-	native.decide = nullptr;
+	native.removable_after = nullptr;
 	EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kRemove);
 	EXPECT_EQ(first.calls, 1);
 	EXPECT_EQ(second.calls, 0);
@@ -195,7 +199,7 @@ TEST(RecordCompactionFilter, ACompactionKeepsTheFunctionItStartedWith) {
 
 TEST(RecordCompactionFilter, RulesAreTheSameWhenTheyNameTheSameStruct) {
 	Recorded recorded;
-	const rocksdb_js_record_filter_v1 one = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 one = filterFor(&recorded, recordingRemovableAfter);
 	const rocksdb_js_record_filter_v1 identicalCopy = one;
 	EXPECT_EQ((RecordCompactionRules{ &one, false }), (RecordCompactionRules{ &one, false }));
 	EXPECT_NE((RecordCompactionRules{ &one, false }), (RecordCompactionRules{ &identicalCopy, false }));
@@ -221,20 +225,20 @@ TEST(RecordCompactionFilter, CutoffFailsClosed) {
 TEST(RecordCompactionFilter, RemovalIsReportedOnceForTheJobThatMadeIt) {
 	RecordCompactionFilterFactory factory;
 	Recorded recorded;
-	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&recorded, recordingRemovableAfter);
 	const RecordCompactionFilter filter({ &native, false }, NOW);
 
 	RecordCompactionFilterFactory::subcompactionBegan();
-	recorded.result = 0;
-	EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kKeep);
-	// Anything but 1 is a keep, and a keep is not a removal to sweep for.
-	recorded.result = 2;
-	EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kKeep);
+	// A keep is not a removal to sweep for, whichever answer produced it.
+	for (const double removableAfter : { KEEP, NOW, std::numeric_limits<double>::quiet_NaN() }) {
+		recorded.removableAfter = removableAfter;
+		EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kKeep);
+	}
 	factory.subcompactionEnded(1);
 	EXPECT_FALSE(factory.compactionEnded(1));
 
 	RecordCompactionFilterFactory::subcompactionBegan();
-	recorded.result = 1;
+	recorded.removableAfter = 0;
 	EXPECT_EQ(filterValue(filter, "key", "value"), Decision::kRemove);
 	factory.subcompactionEnded(2);
 	// A job that ends while the removing one is still running sees nothing.
@@ -259,8 +263,8 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	std::unique_ptr<rocksdb::DB> db;
 	ASSERT_TRUE(rocksdb::DB::Open(options, dir.string(), &db).ok());
 
-	DeadlineRules deadlines;
-	const rocksdb_js_record_filter_v1 native = filterFor(&deadlines, deadlineDecide);
+	std::atomic<uint64_t> calls{ 0 };
+	const rocksdb_js_record_filter_v1 native = filterFor(&calls, storedRemovableAfter);
 	const RecordCompactionRules rules{ &native, false };
 	const double nowMs = wallClockMs();
 	const auto write = [&](const std::string& key, double deadlineMs) {
@@ -294,14 +298,13 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	factory->setRules(columnFamilyId, RecordCompactionRules{ nullptr, true });
 	compact();
 	EXPECT_TRUE(exists("a"));
-	EXPECT_EQ(deadlines.calls.load(), 0u);
+	EXPECT_EQ(calls.load(), 0u);
 
 	// A snapshot taken now holds nothing that was due a day ago, and holds
 	// what comes due while it is open.
 	factory->setRules(columnFamilyId, rules);
 	write("live", nowMs + DAY);
 	write("dueDuringSnapshot", wallClockMs() + 1200);
-	const double beforeSnapshotMs = wallClockMs();
 	const rocksdb::Snapshot* snapshot = db->GetSnapshot();
 	std::this_thread::sleep_for(std::chrono::milliseconds(2300));
 	compact();
@@ -309,10 +312,7 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 	EXPECT_FALSE(exists("b"));
 	EXPECT_TRUE(exists("live"));
 	EXPECT_TRUE(exists("dueDuringSnapshot"));
-	EXPECT_GT(deadlines.calls.load(), 0u);
-	EXPECT_GT(deadlines.maxCutoffMs.load(), nowMs - 1000);
-	// Whole seconds can only round the snapshot's time down.
-	EXPECT_LE(deadlines.maxCutoffMs.load(), beforeSnapshotMs + 1000);
+	EXPECT_GT(calls.load(), 0u);
 
 	db->ReleaseSnapshot(snapshot);
 	compact();
@@ -331,7 +331,7 @@ TEST(RecordCompactionFilter, FactoryFiltersOnlyAnAttachedDatabaseWithRules) {
 namespace {
 
 // The first caller waits for a second one, so the test fails (after the wait)
-// rather than passing when decide was never entered from two threads at once.
+// rather than passing when the function was never entered from two threads at once.
 struct OverlapRules {
 	std::atomic<uint64_t> calls{ 0 };
 	std::atomic<int> inFlight{ 0 };
@@ -341,7 +341,7 @@ struct OverlapRules {
 	std::set<std::thread::id> threads;
 };
 
-extern "C" int overlapDecide(void* ctx, const uint8_t*, size_t, const uint8_t* value, size_t valueLength, double) {
+extern "C" double overlapRemovableAfter(void* ctx, const uint8_t*, size_t, const uint8_t* value, size_t valueLength) {
 	auto* rules = static_cast<OverlapRules*>(ctx);
 	rules->calls.fetch_add(1);
 	const int entered = rules->inFlight.fetch_add(1) + 1;
@@ -356,12 +356,12 @@ extern "C" int overlapDecide(void* ctx, const uint8_t*, size_t, const uint8_t* v
 		}
 	}
 	rules->inFlight.fetch_sub(1);
-	return valueLength > 0 && value[0] == 'd' ? 1 : 0;
+	return valueLength > 0 && value[0] == 'd' ? 0 : KEEP;
 }
 
 } // namespace
 
-TEST(RecordCompactionFilter, ConcurrentCompactionsShareOneDecide) {
+TEST(RecordCompactionFilter, ConcurrentCompactionsShareOneFunction) {
 	constexpr int FAMILIES = 4;
 	constexpr int FILES = 4;
 	constexpr int KEYS_PER_FILE = 500;
@@ -379,7 +379,7 @@ TEST(RecordCompactionFilter, ConcurrentCompactionsShareOneDecide) {
 	factory->attach(db->GetRootDB());
 
 	OverlapRules overlap;
-	const rocksdb_js_record_filter_v1 native = filterFor(&overlap, overlapDecide);
+	const rocksdb_js_record_filter_v1 native = filterFor(&overlap, overlapRemovableAfter);
 	std::vector<rocksdb::ColumnFamilyHandle*> families(FAMILIES);
 	const auto keyFor = [](int file, int index) {
 		return "key-" + std::to_string(file) + "-" + std::to_string(1000 + index);
