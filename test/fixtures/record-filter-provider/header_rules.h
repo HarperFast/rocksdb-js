@@ -25,7 +25,8 @@ typedef struct header_rules {
 	uint32_t exclude_flags;
 } header_rules;
 
-int header_rules_decide(const header_rules* rules, const uint8_t* value, size_t value_len, double cutoff_ms);
+/* The time after which the rules let the value go, or +INFINITY when they never do. */
+double header_rules_removable_after(const header_rules* rules, const uint8_t* value, size_t value_len);
 
 #ifdef __cplusplus
 }

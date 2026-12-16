@@ -138,8 +138,9 @@ export type CompressionOption =
 export interface CompactionFilterOptions {
 	/**
 	 * The record filter: a type-tagged external a provider addon returned, carrying a
-	 * `rocksdb_js_record_filter_v1` (`include/rocksdb_js_record_filter.h`). Its `decide` function is
-	 * asked about each value a compaction rewrites. Without it nothing is removed.
+	 * `rocksdb_js_record_filter_v1` (`include/rocksdb_js_record_filter.h`). Its `removable_after`
+	 * function is asked, for each value a compaction rewrites, when that value may be removed.
+	 * Without it nothing is removed.
 	 */
 	native?: object;
 	/**
@@ -427,7 +428,7 @@ export interface StoreOptions extends Omit<
 	/**
 	 * Lets RocksDB remove records from this column family while it compacts, instead of the
 	 * application scanning for them. Off unless set. `native` is a filter supplied by another
-	 * addon, which decides per record; rocksdb-js decides when a compaction may ask it.
+	 * addon, which says when each record may be removed; rocksdb-js compares that with the time.
 	 *
 	 * The open that first opens a database in the process must pass this option (an empty
 	 * object is enough) for any of its column families to use one, because RocksDB cannot add a
@@ -440,9 +441,9 @@ export interface StoreOptions extends Omit<
 	 * different one throws `ERR_COMPACTION_FILTER_CONFLICT`; otherwise it replaces it.
 	 * Ignored by read-only and secondary opens, which never compact.
 	 *
-	 * The filter is given a cutoff time that is never later than the oldest open snapshot, so
-	 * a filter that removes only what was dead at the cutoff never removes a record that was
-	 * live when that snapshot was taken.
+	 * A record is removed only when the filter's time for it is earlier than a cutoff that is
+	 * never later than the oldest open snapshot, so a record that was live when that snapshot
+	 * was taken is not removed while it is open.
 	 *
 	 * `use()` does not pass this option on to the column family it opens.
 	 */

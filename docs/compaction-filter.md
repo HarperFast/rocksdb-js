@@ -3,10 +3,10 @@
 The `compactionFilter` open option lets RocksDB remove dead records while it compacts a column
 family, so the application does not have to scan for them and delete them one by one.
 
-rocksdb-js does not decide which records are dead. Another native addon in the same process (the
-_provider_) supplies a C function, and rocksdb-js calls it for each value a compaction rewrites. The
-provider owns the value format and the rules; rocksdb-js owns when the function is called, the time
-it is given, and what happens after a removal.
+rocksdb-js does not know which records are dead. Another native addon in the same process (the
+_provider_) supplies a C function that says when a value may be removed, and rocksdb-js calls it for
+each value a compaction rewrites. The provider owns the value format and the rules; rocksdb-js owns
+the clock, the comparison against it, and what happens after a removal.
 
 It is off unless the option is set.
 
@@ -46,18 +46,21 @@ typedef struct rocksdb_js_record_filter_v1 {
   uint32_t abi_version;  /* = ROCKSDB_JS_RECORD_FILTER_ABI_VERSION (1) */
   uint32_t reserved;     /* = 0 */
   void* ctx;             /* the provider's rules */
-  int (*decide)(void* ctx, const uint8_t* key, size_t key_len,
-                const uint8_t* value, size_t value_len, double cutoff_ms);
+  double (*removable_after)(void* ctx, const uint8_t* key, size_t key_len,
+                            const uint8_t* value, size_t value_len);
 } rocksdb_js_record_filter_v1;
 ```
 
-`decide` returns `1` to remove the value. Any other result keeps it.
+`removable_after` returns the time after which the value may be removed, in milliseconds since the
+Unix epoch. rocksdb-js removes the value only when that time is finite and earlier than the
+compaction's cutoff (see [Snapshots and transactions](#snapshots-and-transactions)). Return
+`INFINITY` to keep a value; `NaN` and `-INFINITY` keep it too. For a record with an expiry, the
+answer is the expiry plus any grace period; for a deletion record, its time plus the retention.
 
 - `key` is the stored key and `value` the stored value, exactly as written. Both are valid only
   during the call. When a length is `0` its pointer must not be read.
-- `cutoff_ms` is the time to judge the record against, in milliseconds since the Unix epoch. See
-  [Snapshots and transactions](#snapshots-and-transactions).
 - `ctx` is passed back unchanged.
+- The function is not given the current time or the cutoff, and does not need a clock.
 
 The provider returns the struct to JavaScript as a Node-API external whose data is the struct's
 address, tagged so that rocksdb-js can tell it from any other external:
@@ -78,24 +81,25 @@ from C++ wrap the include in `extern "C" { }`.
 ### What rocksdb-js checks
 
 `open()` throws a `TypeError` unless `native` is an external carrying the tag above, and the struct
-it points to has `abi_version` equal to `1`, `reserved` equal to `0`, and a `decide` that is not
-null. Nothing else about the struct can be checked: a tagged external with a bad address, or a
-`decide` that breaks the rules below, is undefined behavior in the process.
+it points to has `abi_version` equal to `1`, `reserved` equal to `0`, and a `removable_after` that
+is not null. Nothing else about the struct can be checked: a tagged external with a bad address, or
+a `removable_after` that breaks the rules below, is undefined behavior in the process.
 
 rocksdb-js identifies a filter by the address of its struct. Two opens that pass externals for the
 same struct pass the same filter.
 
 ### What the provider must guarantee
 
-`decide` runs on RocksDB's compaction threads, on several of them at once, and outside any
+`removable_after` runs on RocksDB's compaction threads, on several of them at once, and outside any
 JavaScript environment.
 
 - It is thread-safe and has no side effects a caller could depend on. It can be called any number of
   times for one value.
 - It does not call Node-API, V8 or any JavaScript, does not block, and does not throw or unwind into
   its caller.
-- It judges time against `cutoff_ms` only. A provider that reads its own clock removes records that
-  an open snapshot can still see.
+- Its answer for a value depends only on the bytes it is given and on `ctx`. A provider that reads a
+  clock and answers "already removable" for a record that is not yet due removes records that an
+  open snapshot can still see.
 - The struct, `ctx` and everything they point to stay valid and unchanged for the life of the
   process. Do not free them from a finalizer, an environment cleanup hook or a static destructor,
   and do not keep them per environment: a compaction can still be running after the worker thread
@@ -103,25 +107,27 @@ JavaScript environment.
   set and keeps each one for the life of the process.
 - A record it removes owns nothing elsewhere. The filter removes one key from one column family. It
   does not know about secondary-index entries in another column family, files outside the database,
-  or a deletion that peers still have to receive. Return `0` for a record whose removal the
+  or a deletion that peers still have to receive. Return `INFINITY` for a record whose removal the
   application has to follow up.
 
-rocksdb-js keeps the module that contains `decide` loaded for the life of the process. Node unloads
-an addon when the last environment that loaded it exits, which would otherwise happen when a worker
-thread is the only one to load the provider. `ctx` is opaque to rocksdb-js, so memory it points to
-in another module is the provider's to keep alive.
+rocksdb-js keeps the module that contains `removable_after` loaded for the life of the process. Node
+unloads an addon when the last environment that loaded it exits, which would otherwise happen when a
+worker thread is the only one to load the provider. `ctx` is opaque to rocksdb-js, so memory it
+points to in another module is the provider's to keep alive.
 
 ### What rocksdb-js guarantees
 
-- `decide` is called only for plain values written with `put`. Merge operands and wide-column
-  entities are kept without asking, as are blob-stored values unless `readBlobValues` is set.
-- `cutoff_ms` never passes the time the oldest open snapshot was taken, and is the same for every
+- `removable_after` is called only for plain values written with `put`. Merge operands and
+  wide-column entities are kept without asking, as are blob-stored values unless `readBlobValues` is
+  set.
+- A value is removed only when the time `removable_after` returned for it is finite and earlier than
+  the cutoff.
+- The cutoff never passes the time the oldest open snapshot was taken, and is the same for every
   record in one compaction.
-- A value is removed only when `decide` returns `1` for it.
 - After a compaction that removed a record, the removed record's
   [verification table](../README.md#verification-table) slot is invalidated.
-- `decide` is not called for a read-only or secondary open, for a column family with no filter, or
-  when the snapshot time cannot be read.
+- `removable_after` is not called for a read-only or secondary open, for a column family with no
+  filter, or when the snapshot time cannot be read.
 
 ## Opening
 
@@ -178,9 +184,9 @@ computes
 cutoff = min(current time, time the oldest open snapshot was taken)
 ```
 
-and passes it to the provider as `cutoff_ms` for every record in that compaction. The bullets below
-hold for a provider that judges time against `cutoff_ms` only, taking an expiring record as the
-example.
+and removes a record only when the provider's `removable_after` time for it is earlier than
+`cutoff`. The bullets below take a record with an expiry as the example: "expired" means its
+`removable_after` time has passed.
 
 - A record is removed only if it had already expired when the oldest open snapshot was taken. One
   that was still live at that time is not removed while the snapshot is open, however long that is.

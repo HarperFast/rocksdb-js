@@ -118,19 +118,22 @@ keeps it on `ColumnFamilyDescriptor`:
 
 ## Record compaction filter
 
-`record_compaction_filter.{h,cpp}` removes the records another addon's `decide` function reports
-dead during compaction. The user-facing contract, including what the provider must guarantee, is
-`docs/compaction-filter.md`; these are the constraints the code cannot state.
+`record_compaction_filter.{h,cpp}` removes the records another addon's `removable_after` function
+reports due during compaction. The user-facing contract, including what the provider must guarantee,
+is `docs/compaction-filter.md`; these are the constraints the code cannot state.
 
 - **The decision is a foreign function called with no JS environment.** `compactionFilter.native` is
   a `rocksdb_js_record_filter_v1*` (`include/rocksdb_js_record_filter.h`, shared byte for byte with
   providers) carried in a type-tagged external; `openDatabase` checks the tag and
-  `recordFilterRejection()` before the pointer is stored. A compaction copies `decide` and `ctx`
-  when it starts and can outlive every handle and the env that passed them, and Node unloads an
-  addon when the last env that loaded it exits, so `pinRecordFilterModule()` pins the module
-  containing `decide` (`pinModuleContaining`). `ctx` is opaque, so memory it points to in another
-  module is the provider's to keep. `FilterV3` removes only on a result of exactly 1, and the header
-  is included in one place because it has no include guard.
+  `recordFilterRejection()` before the pointer is stored. A compaction copies `removable_after` and
+  `ctx` when it starts and can outlive every handle and the env that passed them, and Node unloads
+  an addon when the last env that loaded it exits, so `pinRecordFilterModule()` pins the module
+  containing it (`pinModuleContaining`). `ctx` is opaque, so memory it points to in another module
+  is the provider's to keep. The header is included in one place because it has no include guard.
+- **The provider returns a time and never sees the cutoff.** `FilterV3` removes only when the result
+  is finite and less than the compaction's cutoff, so the comparison that protects snapshots is
+  ours. A callback that took the cutoff and returned keep/remove would make every provider repeat
+  that comparison correctly.
 - **A filter's identity is its struct address** (`RecordCompactionRules::operator==`), which is what
   the open-conflict check compares; a null `native` is the empty rules that remove nothing.
 - **The cutoff is bounded by the oldest snapshot.** RocksDB calls a filter on the newest version of
@@ -172,7 +175,8 @@ dead during compaction. The user-facing contract, including what the provider mu
   RocksDB skips the callbacks during shutdown, when the database's slots stop matching anyway (a
   reopen has a new `vtEpoch`).
 
-`test/native/record_compaction_filter_test.cc` covers the dispatch to `decide` and the cutoff;
-`test/compaction-filter.test.ts` covers the option checks, the open rules, real compactions under a
-snapshot and a provider loaded only by a worker that has exited, against the provider addons in
-`test/fixtures/record-filter-provider/` (built by `test/global-setup.ts`).
+`test/native/record_compaction_filter_test.cc` covers the dispatch to `removable_after`, the
+comparison and the cutoff; `test/compaction-filter.test.ts` covers the option checks, the open
+rules, real compactions under a snapshot and a provider loaded only by a worker that has exited,
+against the provider addons in `test/fixtures/record-filter-provider/` (built by
+`test/global-setup.ts`).

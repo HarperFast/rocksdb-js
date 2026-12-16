@@ -16,17 +16,14 @@ export type ProviderFilterOptions =
 			tombstoneRetentionMs?: number;
 			excludeFlags?: number;
 	  }
-	| { mode: 'constant'; result: number }
-	| { mode: 'keyPrefix'; keyPrefix: Buffer };
+	| { mode: 'constant'; deadline: number }
+	| { mode: 'keyPrefix'; keyPrefix: Buffer; deadline?: number };
 
 export type ProviderStats = {
 	calls: number;
-	removed: number;
 	emptyValues: number;
 	maxConcurrent: number;
 	threads: number;
-	minCutoff: number;
-	maxCutoff: number;
 };
 
 export type MalformedKind =
@@ -36,7 +33,7 @@ export type MalformedKind =
 	| 'nullPointer'
 	| 'abiVersion'
 	| 'reserved'
-	| 'noDecide';
+	| 'noRemovableAfter';
 
 export interface RecordFilterProvider {
 	/**

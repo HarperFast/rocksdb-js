@@ -88,8 +88,8 @@ Creates a new database instance.
     process and to column families created later; a column family that is already open keeps its
     setting.
   - `compactionFilter: { native?, readBlobValues? }` Lets RocksDB remove the records that another
-    native addon's decision function reports dead, while it compacts this column family. Off unless
-    set. See [Compaction Filter](#compaction-filter).
+    native addon reports removable, while it compacts this column family. Off unless set. See
+    [Compaction Filter](#compaction-filter).
   - `compression: string | { algorithm: string, level?: number }` The block/blob compression
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
     `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an `algorithm` and an
@@ -2243,10 +2243,11 @@ if (supportedCompression.includes('zstd')) {
 ## Compaction Filter
 
 The `compactionFilter` option lets RocksDB remove dead records during compaction, so the application
-does not have to scan for them. It is off by default. rocksdb-js does not decide which records are
-dead: another native addon in the process supplies a C decision function, and rocksdb-js calls it
-for each value a compaction rewrites. The interface, what each side must guarantee, and how
-snapshots are handled are described in [docs/compaction-filter.md](docs/compaction-filter.md).
+does not have to scan for them. It is off by default. rocksdb-js does not know which records are
+dead: another native addon in the process supplies a C function that returns the time after which a
+value may be removed, and rocksdb-js calls it for each value a compaction rewrites. The interface,
+what each side must guarantee, and how snapshots are handled are described in
+[docs/compaction-filter.md](docs/compaction-filter.md).
 
 ```typescript
 import { recordFilter } from 'my-provider-addon';
@@ -2270,9 +2271,9 @@ open. An open with a different filter or `readBlobValues` for a column family th
 has open with a filter throws `ERR_COMPACTION_FILTER_CONFLICT`. Read-only and secondary opens ignore
 the option.
 
-The decision function is given a time that never passes the moment the oldest open snapshot was
-taken, so a provider that judges expiry against it does not remove a record that was live when the
-snapshot was taken. A column family opened with `db.use()` does not inherit the filter.
+rocksdb-js compares that time with a cutoff that never passes the moment the oldest open snapshot
+was taken, so a record that was live when the snapshot was taken is not removed while it is open. A
+column family opened with `db.use()` does not inherit the filter.
 
 ## Exclusive Locking
 

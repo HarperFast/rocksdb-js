@@ -52,7 +52,7 @@ describe('Compaction filter', () => {
 			expect(present(db, ['expired', 'tombstone'])).toEqual(['expired', 'tombstone']);
 		}));
 
-	it("removes what the provider's decide returns 1 for, and keeps the rest", () => {
+	it('removes what the provider says was removable before now, and keeps the rest', () => {
 		const native = newFilter({
 			...bothRules,
 			expirationGraceMs: 60_000,
@@ -82,7 +82,6 @@ describe('Compaction filter', () => {
 			expect(db.getSync('live')).toEqual(kept.live);
 
 			const stats = provider.stats(native);
-			expect(stats.removed).toBe(Object.keys(removed).length);
 			expect(stats.calls).toBeGreaterThanOrEqual(
 				Object.keys(removed).length + Object.keys(kept).length
 			);
@@ -90,22 +89,31 @@ describe('Compaction filter', () => {
 		});
 	});
 
-	it('keeps a value unless decide returns exactly 1', async () => {
-		for (const result of [0, 2, -1, 1]) {
-			const native = newFilter({ mode: 'constant', result });
+	it('removes a value only for a finite time that has passed', async () => {
+		const answers: [removableAfter: number, removed: boolean][] = [
+			[0, true],
+			[-1, true],
+			[Date.now() - DAY, true],
+			[Date.now() + DAY, false],
+			[Number.MAX_VALUE, false],
+			[Infinity, false],
+			[-Infinity, false],
+			[NaN, false],
+		];
+		for (const [deadline, removed] of answers) {
+			const native = newFilter({ mode: 'constant', deadline });
 			await dbRunner({ dbOptions: [{ ...raw, compactionFilter: { native } }] }, async ({ db }) => {
 				await putAll(db, { a: expired(), b: live() });
 				await db.compact();
-				expect(present(db, ['a', 'b']), `decide returned ${result}`).toEqual(
-					result === 1 ? [] : ['a', 'b']
+				expect(present(db, ['a', 'b']), `removable after ${deadline}`).toEqual(
+					removed ? [] : ['a', 'b']
 				);
 				expect(provider.stats(native).calls).toBeGreaterThanOrEqual(2);
-				expect(provider.stats(native).removed).toBe(result === 1 ? 2 : 0);
 			});
 		}
 	});
 
-	it('gives decide the stored key', () => {
+	it('gives the provider the stored key', () => {
 		const native = newFilter({ mode: 'keyPrefix', keyPrefix: Buffer.from('dead') });
 		return dbRunner({ dbOptions: [{ ...raw, compactionFilter: { native } }] }, async ({ db }) => {
 			await putAll(db, { 'dead-1': live(), 'dead-2': live(), 'live-1': expired() });
@@ -251,7 +259,7 @@ describe('Compaction filter', () => {
 			await putAll(db, { expired: expired(), live: live() });
 			await db.compact();
 			expect(present(db, ['expired', 'live'])).toEqual(['live']);
-			expect(provider.stats(provider.filter(id)).removed).toBe(1);
+			expect(provider.stats(provider.filter(id)).calls).toBeGreaterThanOrEqual(2);
 		} finally {
 			db.close();
 			rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
@@ -260,7 +268,7 @@ describe('Compaction filter', () => {
 
 	describe('snapshots', () => {
 		for (const pessimistic of [false, true]) {
-			it(`gives decide a cutoff no later than a ${pessimistic ? 'pessimistic' : 'optimistic'} transaction's snapshot`, () => {
+			it(`keeps what became removable after ${pessimistic ? 'a pessimistic' : 'an optimistic'} transaction's snapshot was taken`, () => {
 				const native = newFilter(bothRules);
 				return dbRunner(
 					{ dbOptions: [{ ...raw, pessimistic, compactionFilter: { native } }] },
@@ -274,11 +282,9 @@ describe('Compaction filter', () => {
 						});
 
 						let afterFirstCompaction: string[] = [];
-						let snapshotTakenBy = 0;
 						await db.transaction(async (txn) => {
 							expect(txn.getSync('expiresDuringSnapshot')).toBeDefined();
-							snapshotTakenBy = Date.now();
-							expect(snapshotTakenBy, 'setup outran the expiry').toBeLessThan(expiresAt);
+							expect(Date.now(), 'setup outran the expiry').toBeLessThan(expiresAt);
 							await delay(expiresAt - Date.now() + 1100);
 
 							await db.compact();
@@ -297,16 +303,12 @@ describe('Compaction filter', () => {
 							'tombstoneAgesOutDuringSnapshot',
 							'live',
 						]);
-						const underSnapshot = provider.stats(native);
-						expect(underSnapshot.calls).toBeGreaterThan(0);
-						expect(underSnapshot.maxCutoff).toBeLessThanOrEqual(snapshotTakenBy);
-						expect(underSnapshot.minCutoff).toBeGreaterThan(snapshotTakenBy - 60_000);
+						expect(provider.stats(native).calls).toBeGreaterThan(0);
 
 						await db.compact();
 						expect(
 							present(db, ['expiresDuringSnapshot', 'tombstoneAgesOutDuringSnapshot', 'live'])
 						).toEqual(['live']);
-						expect(provider.stats(native).maxCutoff).toBeGreaterThan(expiresAt);
 					}
 				);
 			});
@@ -509,7 +511,7 @@ describe('Compaction filter', () => {
 				'nullPointer',
 				'abiVersion',
 				'reserved',
-				'noDecide',
+				'noRemovableAfter',
 			];
 			const notFilters: unknown[] = [
 				...kinds.map((kind) => provider.malformed(kind)),
