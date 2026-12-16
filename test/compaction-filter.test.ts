@@ -243,27 +243,30 @@ describe('Compaction filter', () => {
 			}
 		));
 
-	it.skipIf(!globalThis.gc)('keeps asking a filter whose external was collected', async () => {
+	it.skipIf(!globalThis.gc)('keeps asking a filter whose external was collected', () => {
 		const id = uniqueFilterId();
-		const path = generateDBPath();
-		const db = RocksDatabase.open(path, {
-			...raw,
-			compactionFilter: { native: provider.filter(id, { expiration: true }) },
-		});
-		try {
-			db.store.compactionFilter = undefined;
-			for (let i = 0; i < 5; i++) {
-				globalThis.gc!();
-				await delay(10);
-			}
+		return dbRunner({ dbOptions: [{ ...raw, compactionFilter: {} }] }, async ({ db, dbPath }) => {
+			// A raw open, so that no Store keeps the option, and in a scope that keeps no local.
+			(() => {
+				const handle = new NativeDatabase();
+				handle.open(dbPath, {
+					compactionFilter: { native: provider.filter(id, { expiration: true }) },
+				});
+				handle.close();
+			})();
+			await vi.waitFor(
+				() => {
+					globalThis.gc!();
+					expect(provider.stats(id).collected).toBe(1);
+				},
+				{ timeout: 10_000, interval: 20 }
+			);
+
 			await putAll(db, { expired: expired(), live: live() });
 			await db.compact();
 			expect(present(db, ['expired', 'live'])).toEqual(['live']);
-			expect(provider.stats(provider.filter(id)).calls).toBeGreaterThanOrEqual(2);
-		} finally {
-			db.close();
-			rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
-		}
+			expect(provider.stats(id).calls).toBeGreaterThanOrEqual(2);
+		});
 	});
 
 	describe('snapshots', () => {
@@ -570,12 +573,58 @@ describe('Compaction filter', () => {
 			);
 		});
 
-		it('reads only own keys of the option', () =>
+		it('reads only own enumerable keys of the option', () =>
 			dbRunner({ skipOpen: true }, async ({ dbPath }) => {
 				const inherited = Object.create({ native: provider.malformed('untagged'), typo: 1 });
-				const native = new NativeDatabase();
-				native.open(dbPath, { compactionFilter: inherited });
-				native.close();
+				const hidden = Object.defineProperty({}, 'native', {
+					value: provider.malformed('untagged'),
+					enumerable: false,
+				});
+				for (const compactionFilter of [inherited, hidden]) {
+					const native = new NativeDatabase();
+					native.open(dbPath, { compactionFilter });
+					native.close();
+					expect(normalizeCompactionFilter(compactionFilter)).toEqual({});
+				}
+			}));
+
+		it('rejects the filter passed as the option itself', () => {
+			const path = generateDBPath();
+			const native = newFilter(bothRules);
+			try {
+				expect(() => normalizeCompactionFilter(native as never)).toThrow(TypeError);
+				expect(() =>
+					RocksDatabase.open(path, { ...raw, compactionFilter: native as never })
+				).toThrow(TypeError);
+				expect(() =>
+					new NativeDatabase().open(path, { compactionFilter: native as never })
+				).toThrow(TypeError);
+			} finally {
+				rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
+			}
+		});
+
+		it('validates the option on a read-only open and then ignores it', () =>
+			dbRunner({ dbOptions: [raw] }, async ({ db, dbPath }) => {
+				await putAll(db, { expired: expired() });
+				db.close();
+				expect(() =>
+					RocksDatabase.open(dbPath, {
+						...raw,
+						readOnly: true,
+						compactionFilter: { native: provider.malformed('abiVersion') },
+					})
+				).toThrow(TypeError);
+				const reader = RocksDatabase.open(dbPath, {
+					...raw,
+					readOnly: true,
+					compactionFilter: { native: newFilter(bothRules) },
+				});
+				try {
+					expect(present(reader, ['expired'])).toEqual(['expired']);
+				} finally {
+					reader.close();
+				}
 			}));
 	});
 

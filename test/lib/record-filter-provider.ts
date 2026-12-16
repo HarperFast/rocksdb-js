@@ -21,6 +21,8 @@ export type ProviderFilterOptions =
 
 export type ProviderStats = {
 	calls: number;
+	/** Externals for this filter that have been garbage collected. */
+	collected: number;
 	emptyValues: number;
 	maxConcurrent: number;
 	threads: number;
@@ -41,7 +43,8 @@ export interface RecordFilterProvider {
 	 * Each call returns a new external for that one struct.
 	 */
 	filter(id: string, options?: ProviderFilterOptions): object;
-	stats(filter: object): ProviderStats;
+	/** By external, or by id, which creates no external. */
+	stats(filter: object | string): ProviderStats;
 	malformed(kind: MalformedKind): object;
 }
 

@@ -46,6 +46,12 @@ double header_rules_removable_after(const header_rules* rules, const uint8_t* va
 		if (!rules->tombstone || value_len <= header_size || value[value_len - 1] != TOMBSTONE_BODY) {
 			return INFINITY;
 		}
+		if (flags & HEADER_EXPIRATION_FLAG) {
+			const double expires_at = load_big_endian_double(value + EXPIRATION_OFFSET);
+			if (!isfinite(expires_at) || expires_at < 0) {
+				return INFINITY;
+			}
+		}
 		return version + rules->tombstone_retention_ms;
 	}
 

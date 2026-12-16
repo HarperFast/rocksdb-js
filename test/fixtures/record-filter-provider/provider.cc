@@ -35,6 +35,7 @@ struct ProviderFilter {
 	std::string keyPrefix;
 
 	std::atomic<uint64_t> calls{ 0 };
+	std::atomic<uint64_t> collected{ 0 };
 	std::atomic<uint64_t> emptyValues{ 0 };
 	std::atomic<int> inFlight{ 0 };
 	std::atomic<int> maxConcurrent{ 0 };
@@ -144,9 +145,13 @@ void applyOptions(napi_env env, napi_value options, ProviderFilter& filter) {
 	}
 }
 
-napi_value taggedExternal(napi_env env, void* data, const napi_type_tag* tag) {
+void countCollected(napi_env, void*, void* hint) {
+	static_cast<ProviderFilter*>(hint)->collected.fetch_add(1);
+}
+
+napi_value taggedExternal(napi_env env, void* data, const napi_type_tag* tag, ProviderFilter* counted = nullptr) {
 	napi_value result;
-	if (napi_create_external(env, data, nullptr, nullptr, &result) != napi_ok ||
+	if (napi_create_external(env, data, counted ? countCollected : nullptr, counted, &result) != napi_ok ||
 		(tag != nullptr && napi_type_tag_object(env, result, tag) != napi_ok)) {
 		napi_throw_error(env, nullptr, "Could not create the record filter external");
 		return nullptr;
@@ -184,18 +189,31 @@ napi_value filter(napi_env env, napi_callback_info info) {
 		}
 		interned = slot;
 	}
-	return taggedExternal(env, &interned->filter, &RECORD_FILTER_TAG);
+	return taggedExternal(env, &interned->filter, &RECORD_FILTER_TAG, interned);
 }
 
+/**
+ * The filter behind an external from filter(), or behind an id, which creates no external.
+ */
 ProviderFilter* unwrap(napi_env env, napi_callback_info info) {
 	size_t argc = 1;
 	napi_value argv[1];
 	void* data = nullptr;
 	bool tagged = false;
-	if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) != napi_ok || argc < 1 ||
+	napi_valuetype type = napi_undefined;
+	std::string id;
+	if (napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr) == napi_ok && argc > 0 &&
+		napi_typeof(env, argv[0], &type) == napi_ok && type == napi_string && readString(env, argv[0], id)) {
+		std::lock_guard<std::mutex> lock(registryMutex());
+		const auto found = registry().find(id);
+		if (found != registry().end()) {
+			return found->second;
+		}
+	}
+	if (type != napi_external ||
 		napi_check_object_type_tag(env, argv[0], &RECORD_FILTER_TAG, &tagged) != napi_ok || !tagged ||
 		napi_get_value_external(env, argv[0], &data) != napi_ok || data == nullptr) {
-		napi_throw_type_error(env, nullptr, "Expected a record filter from filter()");
+		napi_throw_type_error(env, nullptr, "Expected a record filter from filter(), or its id");
 		return nullptr;
 	}
 	return static_cast<ProviderFilter*>(static_cast<rocksdb_js_record_filter_v1*>(data)->ctx);
@@ -223,6 +241,7 @@ napi_value stats(napi_env env, napi_callback_info info) {
 		threads = filter->threads.size();
 	}
 	setNumber(env, result, "calls", static_cast<double>(filter->calls.load()));
+	setNumber(env, result, "collected", static_cast<double>(filter->collected.load()));
 	setNumber(env, result, "emptyValues", static_cast<double>(filter->emptyValues.load()));
 	setNumber(env, result, "maxConcurrent", filter->maxConcurrent.load());
 	setNumber(env, result, "threads", static_cast<double>(threads));

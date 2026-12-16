@@ -3,6 +3,8 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <mutex>
+#include <set>
 #include <sstream>
 #include "database/database.h"
 #include "database/db_handle.h"
@@ -2586,16 +2588,19 @@ static constexpr napi_type_tag RECORD_FILTER_TAG = {
  * that supplied the filter, while Node unloads a worker's addons when the
  * worker exits. Pinning keeps `removable_after` callable after that.
  */
-static bool pinRecordFilterModule(const rocksdb_js_record_filter_v1* filter) {
-	static std::atomic<const void*> lastPinned{ nullptr };
-	const void* callback = reinterpret_cast<const void*>(filter->removable_after);
-	if (lastPinned.load(std::memory_order_relaxed) == callback) {
+static bool pinRecordFilterModule(const RecordCompactionRules& rules) {
+	// Each pin takes a loader reference, so a function is pinned once.
+	static std::mutex mutex;
+	static std::set<const void*> pinned;
+	const void* callback = reinterpret_cast<const void*>(rules.removableAfter);
+	std::lock_guard<std::mutex> lock(mutex);
+	if (pinned.contains(callback)) {
 		return true;
 	}
 	if (!rocksdb_js::pinModuleContaining(callback)) {
 		return false;
 	}
-	lastPinned.store(callback, std::memory_order_relaxed);
+	pinned.insert(callback);
 	return true;
 }
 
@@ -2868,7 +2873,8 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 				return nullptr;
 			}
 
-			RecordCompactionRules rules;
+			const rocksdb_js_record_filter_v1* native = nullptr;
+			bool readBlobValues = false;
 			napi_value keys;
 			uint32_t keyCount = 0;
 			// Own keys only: nothing a prototype carries can name a filter.
@@ -2888,12 +2894,12 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 				std::string name;
 				NAPI_STATUS_THROWS(::napi_get_element(env, keys, i, &key));
 				NAPI_STATUS_THROWS(rocksdb_js::getString(env, key, name));
-				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));
-				NAPI_STATUS_THROWS(::napi_typeof(env, value, &type));
 				if (name != "native" && name != "readBlobValues") {
 					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
 					return nullptr;
 				}
+				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));
+				NAPI_STATUS_THROWS(::napi_typeof(env, value, &type));
 				if (type == napi_undefined) {
 					continue;
 				}
@@ -2902,7 +2908,7 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 						::napi_throw_type_error(env, nullptr, "compactionFilter.readBlobValues must be a boolean");
 						return nullptr;
 					}
-					NAPI_STATUS_THROWS(::napi_get_value_bool(env, value, &rules.readBlobValues));
+					NAPI_STATUS_THROWS(::napi_get_value_bool(env, value, &readBlobValues));
 					continue;
 				}
 
@@ -2916,18 +2922,13 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 					return nullptr;
 				}
 				NAPI_STATUS_THROWS(::napi_get_value_external(env, value, &data));
-				const auto* native = static_cast<const rocksdb_js_record_filter_v1*>(data);
+				native = static_cast<const rocksdb_js_record_filter_v1*>(data);
 				if (const char* rejection = recordFilterRejection(native)) {
 					::napi_throw_type_error(env, nullptr, (std::string("compactionFilter.native ") + rejection).c_str());
 					return nullptr;
 				}
-				if (!pinRecordFilterModule(native)) {
-					::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
-					return nullptr;
-				}
-				rules.native = native;
 			}
-			dbHandleOptions.compactionFilter = rules;
+			dbHandleOptions.compactionFilter = RecordCompactionRules(native, readBlobValues);
 		} else if (filterType != napi_undefined && filterType != napi_null) {
 			::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
 			return nullptr;
@@ -3053,6 +3054,13 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			}
 			dbHandleOptions.readOnly = true;
 		}
+	}
+
+	// A read-only or secondary open never compacts, so it pins nothing.
+	if (dbHandleOptions.compactionFilter && !dbHandleOptions.compactionFilter->empty() && !dbHandleOptions.readOnly &&
+		!pinRecordFilterModule(*dbHandleOptions.compactionFilter)) {
+		::napi_throw_error(env, nullptr, "Could not keep the module that provides compactionFilter.native loaded");
+		return nullptr;
 	}
 
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "parallelismThreads", dbHandleOptions.parallelismThreads));

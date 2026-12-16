@@ -168,7 +168,8 @@ Records are removed only when the file that holds them is compacted. On a column
 filter, `db.compact()` also rewrites the bottommost level, so it asks the provider about all data in
 the range. Automatic compactions ask about whatever files they pick. A cold file that is never
 compacted keeps its records, so an application that needs a bound on how long a dead record stays
-should call `db.compact()` on a schedule.
+should call `db.compact()` on a schedule. The compaction that `compactOnClose` runs does not rewrite
+the bottommost level.
 
 Removal turns the record into a RocksDB delete at the same sequence number. An older version of the
 key in a lower level therefore stays hidden, and optimistic transactions see no new write to

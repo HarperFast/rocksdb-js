@@ -35,6 +35,7 @@ import {
 import { type MaybePromise, parseDuration, when } from './util.ts';
 import { ExtendedIterable } from '@harperfast/extended-iterable';
 import { Encoder as MsgpackEncoder } from 'msgpackr';
+import { types } from 'node:util';
 
 const {
 	ONLY_IF_IN_MEMORY_CACHE_FLAG,
@@ -163,30 +164,35 @@ export function normalizeCompactionFilter(
 	if (option === undefined || option === null) {
 		return undefined;
 	}
-	if (typeof option !== 'object' || Array.isArray(option)) {
+	// A provider's filter passed as the option itself has no keys, and would read as `{}`.
+	if (typeof option !== 'object' || Array.isArray(option) || types.isExternal(option)) {
 		throw new TypeError('compactionFilter must be an object');
 	}
+
+	// Own enumerable keys only, as the binding reads them: nothing a prototype carries can
+	// name a filter.
+	const normalized: NativeCompactionFilterOptions = {};
 	for (const key of Object.keys(option)) {
+		const value: unknown = option[key as keyof CompactionFilterOptions];
 		if (key !== 'native' && key !== 'readBlobValues') {
 			throw new TypeError(`Unknown compactionFilter option "${key}"`);
 		}
-	}
-
-	const normalized: NativeCompactionFilterOptions = {};
-	const { native, readBlobValues } = option;
-	if (native !== undefined) {
-		if (typeof native !== 'object' || native === null) {
-			throw new TypeError(
-				'compactionFilter.native must be the record filter external its provider returned'
-			);
+		if (value === undefined) {
+			continue;
 		}
-		normalized.native = native;
-	}
-	if (readBlobValues !== undefined) {
-		if (typeof readBlobValues !== 'boolean') {
-			throw new TypeError('compactionFilter.readBlobValues must be a boolean');
+		if (key === 'native') {
+			if (typeof value !== 'object' || value === null) {
+				throw new TypeError(
+					'compactionFilter.native must be the record filter external its provider returned'
+				);
+			}
+			normalized.native = value;
+		} else {
+			if (typeof value !== 'boolean') {
+				throw new TypeError('compactionFilter.readBlobValues must be a boolean');
+			}
+			normalized.readBlobValues = value;
 		}
-		normalized.readBlobValues = readBlobValues;
 	}
 	return normalized;
 }

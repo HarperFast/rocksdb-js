@@ -40,7 +40,7 @@ export default function setup(): void {
 			'rebuild',
 			`--directory=${providerDir}`,
 		],
-		{ cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+		{ cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 10 * 60_000 }
 	);
 	if (result.status !== 0 || !providerBinaries.every((binary) => existsSync(binary))) {
 		throw new Error(
