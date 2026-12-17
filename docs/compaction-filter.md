@@ -126,7 +126,9 @@ JavaScript environment.
     accept that window changes rules only in the direction that removes more, each change still
     published as one value, so that whatever the old rules allowed, the new ones allow too.
   - A change that makes a value's time earlier has the same effect as the clock read above: a record
-    that the old rules kept when a snapshot was taken can be removed while that snapshot is open.
+    that the old rules kept when a snapshot was taken can be removed while that snapshot is open. A
+    provider keeps the snapshot bound across such a change by storing in the new rule set a time no
+    earlier than the moment the set is published, and never returning a time before it.
 - A record it removes owns nothing elsewhere. The filter removes one key from one column family. It
   does not know about secondary-index entries in another column family, files outside the database,
   or a deletion that peers still have to receive. Return `INFINITY` for a record whose removal the
