@@ -19,8 +19,8 @@ typedef struct rocksdb_js_record_filter_v1 {
      rocksdb-js removes the value if and only if the result is finite and less than its cutoff,
      min(now, oldest snapshot time), which it fixes each time RocksDB creates a compaction filter.
      NaN and +/-infinity keep the value; return +INFINITY to keep. Called on RocksDB compaction
-     threads, concurrently: it must be pure and thread-safe, and must not call Node-API, V8 or any
-     JS. */
+     threads, concurrently: it must be thread-safe and free of side effects, and must not block or
+     call Node-API, V8 or any JS. */
   double (*removable_after)(void* ctx, const uint8_t* key, size_t key_len, const uint8_t* value,
                             size_t value_len);
 } rocksdb_js_record_filter_v1;
@@ -28,8 +28,9 @@ typedef struct rocksdb_js_record_filter_v1 {
 /* Node-API type tag on the JS external that carries a rocksdb_js_record_filter_v1*
    (napi_type_tag_object). The struct is immutable once created, and it and its ctx stay valid for
    the life of the process: the provider never frees them, from a finalizer or a cleanup hook either.
-   rocksdb-js keeps the provider's module loaded, since Node can unload an addon when the thread that
-   loaded it exits. */
+   The rule values ctx points to may change, read and written as atomics; a change applies only to
+   later removable_after calls. rocksdb-js keeps the provider's module loaded, since Node can unload
+   an addon when the thread that loaded it exits. */
 #define ROCKSDB_JS_RECORD_FILTER_TAG_LOWER 0xc5b4cc2dfb36d72dULL
 #define ROCKSDB_JS_RECORD_FILTER_TAG_UPPER 0x6f28493c71883458ULL
 

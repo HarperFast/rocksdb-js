@@ -97,14 +97,29 @@ JavaScript environment.
   times for one value.
 - It does not call Node-API, V8 or any JavaScript, does not block, and does not throw or unwind into
   its caller.
-- Its answer for a value depends only on the bytes it is given and on `ctx`. A provider that reads a
-  clock and answers "already removable" for a record that is not yet due removes records that an
-  open snapshot can still see.
-- The struct, `ctx` and everything they point to stay valid and unchanged for the life of the
-  process. Do not free them from a finalizer, an environment cleanup hook or a static destructor,
-  and do not keep them per environment: a compaction can still be running after the worker thread
-  that passed the filter has exited. A provider that needs several rule sets creates one struct per
-  set and keeps each one for the life of the process.
+- Its answer for a value depends only on the bytes it is given and on the rules `ctx` points to. A
+  provider that reads a clock and answers "already removable" for a record that is not yet due
+  removes records that an open snapshot can still see.
+- The struct's fields, the `ctx` pointer among them, never change once the filter has been passed to
+  `open()`. The struct and the memory `ctx` points to stay valid for the life of the process. Do not
+  free them from a finalizer, an environment cleanup hook or a static destructor, and do not keep
+  them per environment: a compaction can still be running after the worker thread that passed the
+  filter has exited. A provider with several independent rule sets, for example one per store,
+  creates one struct per set and keeps each one for the life of the process. Each set's values can
+  change as the next rule describes.
+- The rule values `ctx` points to may change at any time, for example a retention period, or whether
+  expiry applies at all. The provider reads and writes them with atomics: `removable_after` runs
+  while another thread writes them, and it may not take a lock or block.
+  - A change applies only to `removable_after` calls made after it. One compaction can ask about
+    some values under the old rules and others under the new ones. A call can also read one value
+    from before a change and another from after it, unless the provider publishes them as a single
+    atomic value.
+  - rocksdb-js does not fence a change. A compaction that was told a value is removable can still
+    install that removal after the rules have changed to keep the value. A provider that cannot
+    accept that window changes rules only in the direction that removes more, so that whatever the
+    old rules allowed, the new ones allow too.
+  - A change that makes a value's time earlier has the same effect as the clock read above: a record
+    that the old rules kept when a snapshot was taken can be removed while that snapshot is open.
 - A record it removes owns nothing elsewhere. The filter removes one key from one column family. It
   does not know about secondary-index entries in another column family, files outside the database,
   or a deletion that peers still have to receive. Return `INFINITY` for a record whose removal the
