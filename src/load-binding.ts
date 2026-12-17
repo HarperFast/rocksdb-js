@@ -315,8 +315,9 @@ export type TransactionLogStats = {
 		 */
 		policyRecorded: boolean;
 		/**
-		 * Automatic retention is off for this log: its recorded policy cannot be read, or it has one
-		 * and the database was opened with `transactionLogRetention` off.
+		 * Automatic retention is off for this log: its recorded policy cannot be read, it has one and
+		 * the database was opened with `transactionLogRetention` off, or a read-only or secondary open
+		 * loaded it while a writable handle's `transactionLogOptions` entry for it is not applied yet.
 		 */
 		retentionHold: boolean;
 	};

@@ -88,6 +88,11 @@ struct TransactionLogPolicyRequest final {
 		}
 		if (!this->databasePolicy) {
 			this->databasePolicy = other.databasePolicy;
+		} else if (other.databasePolicy && other.databasePolicy->retentionMs == 0) {
+			// Either open asking for no automatic deletion holds the log. Two opens that differ here
+			// agree only on a retention one of them names, or on a clear, which then returns the
+			// log to no automatic deletion.
+			this->databasePolicy->retentionMs = 0;
 		}
 	}
 };

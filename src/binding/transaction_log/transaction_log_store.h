@@ -374,8 +374,9 @@ struct TransactionLogStore final {
 
 	/**
 	 * No automatic retention for this store, whatever `retentionMs` says: its record cannot be
-	 * read, or it has one and its first opener's database retention is off. `retentionMs` still
-	 * drives age rotation. Written before the store is published.
+	 * read, it has one and the database retention of the open it answers to is off, or it was
+	 * loaded read-only while a writer's entry for it waits. `retentionMs` still drives age
+	 * rotation. Written before the store is published.
 	 */
 	bool retentionHold = false;
 

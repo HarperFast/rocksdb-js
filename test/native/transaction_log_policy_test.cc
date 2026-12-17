@@ -6,6 +6,7 @@
 #include <fstream>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 #include <cerrno>
 #include "core/exception.h"
@@ -334,6 +335,20 @@ TEST(TransactionLogPolicy, AnEntryAnswersToItsOwnOpenersRetentionNotTheFirstRegi
 	auto fromOffOpener = rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Valid, year, &size, databasePolicy);
 	EXPECT_TRUE(fromOffOpener.hold);
 	EXPECT_EQ(fromOffOpener.policy.retentionMs, YEAR_MS);
+
+	// Two opens name one retention for a log neither created: either one's retention being off holds it.
+	TransactionLogPolicyRequest on;
+	on.retentionMs = YEAR_MS;
+	on.databasePolicy = thirtyDays;
+	TransactionLogPolicyRequest offOpen = on;
+	offOpen.databasePolicy->retentionMs = 0;
+	ASSERT_TRUE(on.agreesWith(offOpen));
+	for (auto [kept, later] : { std::pair{ on, offOpen }, std::pair{ offOpen, on } }) {
+		kept.adopt(later);
+		auto created = rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Absent, {}, &kept, databasePolicy);
+		EXPECT_TRUE(created.hold);
+		EXPECT_EQ(created.policy.retentionMs, YEAR_MS);
+	}
 }
 
 TEST(TransactionLogPolicy, ClearRemovesTheRecord) {

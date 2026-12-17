@@ -1180,6 +1180,7 @@ describe('transactionLogOptions', () => {
 				dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
 					db.open();
 					await logOnly(db, 'tier');
+					const kept = open(dbPath, { transactionLogOptions: { kept: null } });
 					const root = join(dbPath, 'transaction_logs');
 					chmodSync(root, 0o000);
 					try {
@@ -1189,8 +1190,12 @@ describe('transactionLogOptions', () => {
 								/could not be inspected/
 							);
 						}
+						expect(() => open(dbPath, { transactionLogOptions: { kept: null } })).toThrow(
+							/could not be inspected/
+						);
 					} finally {
 						chmodSync(root, 0o700);
+						kept.close();
 					}
 					open(dbPath, { transactionLogOptions: { other: null } }).close();
 				})
@@ -1421,6 +1426,33 @@ describe('transactionLogOptions', () => {
 					second.close();
 				}
 			}));
+
+		it.each([
+			['first', ['0ms', '7d']],
+			['second', ['7d', '0ms']],
+		])('holds a log two opens name when the %s has retention off', (_which, retentions) =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				const handles = retentions.map((transactionLogRetention) =>
+					open(dbPath, {
+						transactionLogRetention,
+						transactionLogOptions: { later: { retention: '30d' } },
+					})
+				);
+				try {
+					await logOnly(db, 'later');
+					expect(config(db, 'later')).toMatchObject({
+						retentionMs: 30 * DAY,
+						policyRecorded: true,
+						retentionHold: true,
+					});
+				} finally {
+					for (const handle of handles) {
+						handle.close();
+					}
+				}
+			})
+		);
 
 		it("fills what an entry leaves out from its own open's database options, not the first handle's", () =>
 			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {

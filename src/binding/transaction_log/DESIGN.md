@@ -509,7 +509,10 @@ open's retention run delete what its own retention keeps. For a loaded log with 
 settings cannot change, an entry that leaves out a field its open sets differently is refused, and
 so is a second entry for a log not yet created that leaves the same field to different database
 options. Two `null`s for such a log agree whatever their opens' options, and the log is created with
-the first one's. A log with no entry still runs with the first registrant's options, as on `main`.
+the first one's. Entries that agree can still come from one open with retention off and one with it
+on, when a retention is named; `TransactionLogPolicyRequest::adopt()` keeps the off, so the log is
+created held whichever open came first. A log with no entry still runs with the first registrant's
+options, as on `main`.
 
 The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
 a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic

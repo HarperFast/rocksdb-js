@@ -369,6 +369,7 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		}
 
 		TransactionLogPolicyRequest merged = request;
+		bool alreadyKept = false;
 		auto kept = entry->requestedPolicies.find(name);
 		if (kept != entry->requestedPolicies.end()) {
 			if (!kept->second.agreesWith(request)) {
@@ -379,9 +380,7 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 			}
 			merged = kept->second;
 			merged.adopt(request);
-			if (merged == kept->second) {
-				continue;
-			}
+			alreadyKept = merged == kept->second;
 		}
 		if (!TransactionLogStore::isDiscoverableName(name)) {
 			throw rocksdb_js::DBException("transactionLogOptions names \"" + name +
@@ -403,6 +402,10 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 				throw rocksdb_js::DBException("transactionLogOptions names \"" + name + "\", which opens an existing "
 																						"transaction log directory under a different spelling; use the log's own name");
 			}
+		}
+		if (alreadyKept) {
+			// Nothing to add, once the directory has been inspected like any other entry's.
+			continue;
 		}
 		TransactionLogPolicy recorded;
 		auto state = readTransactionLogPolicyRecord(logDirectory, recorded);

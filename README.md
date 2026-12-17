@@ -2606,9 +2606,11 @@ for such a log and its files were never purged.
 
 [`db.flush()`](#dbflushoptions-promisevoid) and [`db.flushSync()`](#dbflushsyncoptions-void) now
 report the position themselves: when the flush succeeds, every log's flushed position advances to
-the entries committed before the call, whether or not there was a memtable to write. The database's
-own close does the same, as before. So a log-only log is purged by age as long as something flushes
-the database: call `flush()` periodically, or before `purgeLogs()`.
+the entries committed before the call, whether or not there was a memtable to write. While other
+transactions commit during the flush, the position can stop short of the last of those entries and
+the next flush moves it on; it never passes an entry the flush did not cover. The database's own
+close does the same, as before. So a log-only log is purged by age as long as something flushes the
+database: call `flush()` periodically, or before `purgeLogs()`.
 
 Durability follows the same call. A committed log entry is written to its file but not synced until
 a flush: RocksDB's own flushes sync the log files before they write, and `flush()` / `flushSync()`
