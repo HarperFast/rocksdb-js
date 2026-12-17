@@ -28,9 +28,11 @@ typedef struct rocksdb_js_record_filter_v1 {
 /* Node-API type tag on the JS external that carries a rocksdb_js_record_filter_v1*
    (napi_type_tag_object). The struct is immutable once created, and it and its ctx stay valid for
    the life of the process: the provider never frees them, from a finalizer or a cleanup hook either.
-   The rule values ctx points to may change, read and written as atomics; a change applies only to
-   later removable_after calls. rocksdb-js keeps the provider's module loaded, since Node can unload
-   an addon when the thread that loaded it exits. */
+   The rule values ctx points to may change at any time, read and written as atomics and published
+   so that no call can combine old and new values into an answer neither set gives. A change reaches
+   only calls that read the rules after it, and nothing fences a compaction that already has an
+   answer. rocksdb-js keeps the provider's module loaded, since Node can unload an addon when the
+   thread that loaded it exits. */
 #define ROCKSDB_JS_RECORD_FILTER_TAG_LOWER 0xc5b4cc2dfb36d72dULL
 #define ROCKSDB_JS_RECORD_FILTER_TAG_UPPER 0x6f28493c71883458ULL
 

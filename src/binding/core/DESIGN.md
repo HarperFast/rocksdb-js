@@ -145,7 +145,8 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was registered after
   `now`, though RocksDB sampled its recorded time before registering it. A removed value had
   therefore already expired when every snapshot that can read the output was taken, provided the
-  wall clock did not step backward in between. `rocksdb.oldest-snapshot-time` is 0 both for "no
+  wall clock did not step backward in between and the provider did not change the rule values behind
+  `ctx` to make that value's time earlier. `rocksdb.oldest-snapshot-time` is 0 both for "no
   snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
   `rocksdb.num-snapshots` at 0; otherwise the compaction runs unfiltered.
 - **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
@@ -166,7 +167,9 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
   because `retireColumnFamily` forgets a dropped family's rules under the same mutex. Rules that
   remove something can change only while no handle has the column family open; each subcompaction
-  copies its rules and fixes its cutoff when RocksDB creates its filter.
+  copies its rules and fixes its cutoff when RocksDB creates its filter. That is the registered
+  filter (`RecordCompactionRules`); the values a provider keeps behind `ctx` are its own and can
+  change at any time, with no fence from us.
 - **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
   slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
   `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed

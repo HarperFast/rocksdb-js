@@ -110,10 +110,14 @@ JavaScript environment.
 - The rule values `ctx` points to may change at any time, for example a retention period, or whether
   expiry applies at all. The provider reads and writes them with atomics: `removable_after` runs
   while another thread writes them, and it may not take a lock or block.
-  - A change applies only to `removable_after` calls made after it. One compaction can ask about
-    some values under the old rules and others under the new ones. A call can also read one value
-    from before a change and another from after it, unless the provider publishes them as a single
-    atomic value.
+  - A change applies only to calls that read the rules after it, and an answer already given is not
+    asked for again. One compaction can ask about some values under the old rules and others under
+    the new ones.
+  - Values that are written one at a time can be read half-changed: a call can combine a value from
+    before a change with one from after it, and so remove a record that neither rule set removes.
+    Turning expiry on while a longer grace period is not yet written is an example. Publish a rule
+    set as one atomic value, or order the writes so that no combination a call can read removes a
+    record that both sets keep.
   - rocksdb-js does not fence a change. A compaction that was told a value is removable can still
     install that removal after the rules have changed to keep the value. A provider that cannot
     accept that window changes rules only in the direction that removes more, so that whatever the
@@ -204,7 +208,10 @@ cutoff = min(current time, time the oldest open snapshot was taken)
 
 and removes a record only when the provider's `removable_after` time for it is earlier than
 `cutoff`. The bullets below take a record with an expiry as the example: "expired" means its
-`removable_after` time has passed.
+`removable_after` time has passed. They assume the provider's rules stay as they were when the
+snapshot was taken: a rule change that makes a record's time earlier can remove it under a snapshot
+that still sees it as live (see
+[What the provider must guarantee](#what-the-provider-must-guarantee)).
 
 - A record is removed only if it had already expired when the oldest open snapshot was taken. One
   that was still live at that time is not removed while the snapshot is open, however long that is.
