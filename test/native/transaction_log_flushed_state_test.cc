@@ -716,10 +716,13 @@ TEST(TransactionLogFlushedState, OnlyAnUnsupportedDirectorySyncIsToleratedWhereA
 	}
 	for (int failure : { EIO, ENOSPC }) {
 		ForcedDirectorySyncErrno forced(failure);
-		bool denied = true;
-		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true, &denied)) << failure;
-		EXPECT_FALSE(denied) << failure;
+		int openErrno = failure;
+		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true, &openErrno)) << failure;
+		EXPECT_EQ(openErrno, 0) << failure;
 	}
+	int openErrno = 0;
+	EXPECT_FALSE(rocksdb_js::syncDirectory(directory / "missing", /*allowUnsupported=*/true, &openErrno));
+	EXPECT_EQ(openErrno, ENOENT);
 	std::filesystem::remove_all(directory);
 }
 
@@ -730,6 +733,29 @@ TEST(TransactionLogFlushedState, ADirectorySyncThatFailsFreezesThePosition) {
 	log.store->explicitFlushCompleted(10);
 	EXPECT_TRUE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
 	EXPECT_EQ(log.flushedOffset(), 0u);
+}
+
+// Nothing was synced, so unlike a failed sync there is no lost error report to freeze for.
+TEST(TransactionLogFlushedState, ADirectoryThatCannotBeOpenedIsRetriedByTheNextFlush) {
+	FlushReportingStore log;
+	log.commit(10);
+	// Write and search only: the segment stays reachable while its directory cannot be opened.
+	std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_write | std::filesystem::perms::owner_exec);
+	int openErrno = 0;
+	if (rocksdb_js::syncDirectory(log.storePath, /*allowUnsupported=*/true, &openErrno)) {
+		std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_all);
+		GTEST_SKIP() << "directory permissions are not enforced for this user";
+	}
+	EXPECT_EQ(openErrno, EACCES);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.flushedOffset(), 0u);
+
+	std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_all);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GT(log.flushedOffset(), 0u);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
 }
 #endif
 

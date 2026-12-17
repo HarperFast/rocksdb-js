@@ -684,6 +684,13 @@ file, so the mark advances only to a segment whose file exists; a file whose sta
 counts as a failed sync, as does a directory that cannot be synced unless a destroy removed it
 meanwhile. Either freezes the position like a failed segment sync.
 
+A directory that cannot be opened is not a failed sync. The latch exists because a failed `fsync`
+can consume the kernel's error report, so a later success proves nothing; an `open()` that fails
+(`EMFILE`, `ENFILE`, `ENOMEM`) synced nothing and consumed nothing. `syncSegments()` then sets
+`unsyncedAppends` again and returns the errno, `recordFlushedPosition()` publishes nothing and warns
+once, and the next walk retries the directory. Latching there would stop retention until reopen over
+a descriptor shortage that passes, at a sync `main` never made.
+
 The directories above a store are synced where they are created: `ResolveStore()` syncs the parent
 of a store directory it creates and of every directory that had to be created above it, before the
 store exists. A sync that fails removes what was created and fails the log's creation. Leaving the
@@ -694,9 +701,9 @@ not back. A loaded store's first directory sync also syncs its parent once
 creation of a log under an existing root also sync the root's own name into its parent, for a root
 whose creation an earlier process was killed in: nothing on disk says which case this is. A sync
 that fails there is a failure like any other (the creation throws, the walk freezes the position). A
-parent the process may not open (`EACCES`/`EPERM`, reported by `syncDirectory()`'s `denied`) is not:
-a root this process did not create can sit in a directory it has no read access to, and freezing
-retention for every log there would turn a layout that works on `main` into one that never purges. A
+parent the process may not open (`EACCES`/`EPERM` in `syncDirectory()`'s `openErrno`) is not: a root
+this process did not create can sit in a directory it has no read access to, and freezing retention
+for every log there would turn a layout that works on `main` into one that never purges. A
 filesystem with no directory `fsync` (`EINVAL`, `ENOTSUP`, `EOPNOTSUPP`, as some network and FUSE
 mounts answer) is not a failure either, at any of these syncs: every one passes `allowUnsupported`,
 so a log on such a mount creates, reports and purges as it does on `main`. That set is the one

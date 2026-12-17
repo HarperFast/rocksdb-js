@@ -1077,9 +1077,10 @@ std::shared_ptr<TransactionLogStore> TransactionLogStoreRegistry::ResolveStore(
 			// name unsynced with nothing to say so. A root this process did not create may sit
 			// in a directory it cannot open, which is not a failed sync.
 			auto root = logDirectory.parent_path();
-			bool denied = false;
+			int openErrno = 0;
 			if (!root.parent_path().empty() && root.parent_path() != root &&
-				!rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &denied) && !denied) {
+				!rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &openErrno) &&
+				openErrno != EACCES && openErrno != EPERM) {
 				throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() + " could not be created durably: " +
 					root.parent_path().string() + " could not be synced");
 			}

@@ -4,6 +4,7 @@
 #include <exception>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <vector>
 #include "transaction_log_store.h"
 #include "core/debug.h"
@@ -2233,11 +2234,11 @@ void TransactionLogStore::databaseFlushBegin(rocksdb::SequenceNumber rocksSequen
 	this->syncSegments(/*onlyIfAppended=*/false);
 }
 
-void TransactionLogStore::syncSegments(bool onlyIfAppended) {
+int TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	std::lock_guard<std::mutex> walkLock(this->syncWalkMutex);
 	// Taken before the sync: an append that lands during it sets the flag again for the next walk.
 	if (!this->unsyncedAppends.exchange(false, std::memory_order_acq_rel) && onlyIfAppended) {
-		return;
+		return 0;
 	}
 
 	// A walk that throws anywhere below has not synced everything it took the flag for, so the
@@ -2299,7 +2300,7 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	}
 
 	if (this->readOnly || logFilesToFlush.empty() || logFilesToFlush.back()->sequenceNumber <= this->directorySyncedThrough) {
-		return;
+		return 0;
 	}
 	// A segment is registered before its first write creates the file, and a directory synced in
 	// between does not hold the name yet.
@@ -2317,18 +2318,19 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		break;
 	}
 	if (named <= this->directorySyncedThrough) {
-		return;
+		return 0;
 	}
-	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true);
+	int openErrno = 0;
+	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true, &openErrno);
 	if (synced && !this->parentDirectorySynced) {
 		// A directory created by a release that did not sync its name, or by a process killed
 		// before it did. The same for the log root's own name, except that a root this process
-		// did not create may sit in a directory it cannot open, which is not a failed sync.
+		// did not create may sit in a directory it may not open, which is not a failed sync.
 		const auto root = this->path.parent_path();
-		synced = rocksdb_js::syncDirectory(root, /*allowUnsupported=*/true);
+		synced = rocksdb_js::syncDirectory(root, /*allowUnsupported=*/true, &openErrno);
 		if (synced && !root.parent_path().empty() && root.parent_path() != root) {
-			bool denied = false;
-			synced = rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &denied) || denied;
+			synced = rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &openErrno) ||
+				openErrno == EACCES || openErrno == EPERM;
 		}
 		this->parentDirectorySynced = synced;
 	}
@@ -2337,15 +2339,22 @@ void TransactionLogStore::syncSegments(bool onlyIfAppended) {
 #ifdef ROCKSDB_JS_NATIVE_TESTS
 		this->directorySyncsForTests++;
 #endif
-		return;
+		return 0;
 	}
-	// A directory a destroy removed meanwhile has no entries left to make durable. Anything else,
-	// a status that cannot be read included, is a failed sync.
+	// A directory a destroy removed meanwhile has no entries left to make durable.
 	std::error_code statusError;
-	if (std::filesystem::status(this->path, statusError).type() != std::filesystem::file_type::not_found) {
-		this->unsyncedAppends.store(true, std::memory_order_release);
-		this->noteLogSyncFailure(named, "its directory could not be synced");
+	if (std::filesystem::status(this->path, statusError).type() == std::filesystem::file_type::not_found) {
+		return 0;
 	}
+	this->unsyncedAppends.store(true, std::memory_order_release);
+	if (openErrno != 0) {
+		// No sync ran, so no error report was consumed and the next walk can still prove these
+		// entries durable. Latching would stop retention until reopen over a passing EMFILE.
+		return openErrno;
+	}
+	// Anything else, a status that cannot be read included, is a failed sync.
+	this->noteLogSyncFailure(named, "its directory could not be synced");
+	return 0;
 }
 
 void TransactionLogStore::noteLogSyncFailure(uint32_t sequenceNumber, const char* detail) noexcept {
@@ -2425,8 +2434,13 @@ void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSeq
 	// takes none of its own) and would otherwise be recorded as flushed while a crash could lose it.
 	// With nothing appended this only waits for a walk another thread has in progress, so a flush
 	// never returns ahead of the sync that covers an entry committed before it.
-	this->syncSegments(/*onlyIfAppended=*/true);
+	int unopened = this->syncSegments(/*onlyIfAppended=*/true);
 	if (current || this->logSyncFailed.load(std::memory_order_acquire)) {
+		return;
+	}
+	if (unopened != 0) {
+		this->warnFlushedStateFailure("could not be updated",
+			("a log directory could not be opened to sync it: " + std::generic_category().message(unopened)).c_str());
 		return;
 	}
 

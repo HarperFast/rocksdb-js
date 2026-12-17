@@ -1032,7 +1032,11 @@ private:
 	uint32_t directorySyncsForTests = 0;
 #endif
 
-	void syncSegments(bool onlyIfAppended);
+	/**
+	 * Returns 0, or the errno of a directory open that kept the walk from syncing segment names.
+	 * Nothing is latched then and the next walk retries; the caller must not publish a position.
+	 */
+	int syncSegments(bool onlyIfAppended);
 
 	struct FailedCancellation {
 		LogPosition firstEntry;

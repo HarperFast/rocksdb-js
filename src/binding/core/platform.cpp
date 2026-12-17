@@ -348,15 +348,15 @@ bool syncFile(const std::filesystem::path& path) {
 
 std::atomic<int> directorySyncErrnoForTesting{ 0 };
 
-bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, bool* denied) {
-	if (denied) {
-		*denied = false;
+bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, int* openErrno) {
+	if (openErrno) {
+		*openErrno = 0;
 	}
 #ifndef _WIN32
 	int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
-		if (denied) {
-			*denied = errno == EACCES || errno == EPERM;
+		if (openErrno) {
+			*openErrno = errno;
 		}
 		return false;
 	}
