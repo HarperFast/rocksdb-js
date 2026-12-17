@@ -2553,7 +2553,8 @@ log from a later open throws. For a log with no record, a field an entry leaves 
 database-level options of the open that gave the entry. When those differ from what a loaded log
 runs with, or from the options behind an entry already kept for the same log, the open throws; name
 the field in the entry. A recorded log takes the field from its record, whatever those options are.
-A log that `null` clears runs with the database-level options of the open that gave the `null`.
+A log that `null` clears runs with the database-level options of the open that gave the `null`, so a
+`null` for a loaded log with no record throws when those options differ from what the log runs with.
 
 Read-only and secondary opens check each entry's own values and otherwise ignore the option: they
 use each log's record and never write one.
@@ -2608,9 +2609,9 @@ for such a log and its files were never purged.
 [`db.flush()`](#dbflushoptions-promisevoid) and [`db.flushSync()`](#dbflushsyncoptions-void) now
 report the position themselves: when the flush succeeds, every log's flushed position advances to
 the entries committed before the call, whether or not there was a memtable to write. While other
-transactions commit during the flush, the position can stop short of the last of those entries and
-the next flush moves it on; it never passes an entry the flush did not cover. The database's own
-close does the same, as before. So a log-only log is purged by age as long as something flushes the
+transactions commit during the flush, the position can stop short of the last of those entries and a
+later flush moves it on; it never passes an entry the flush did not cover. The database's own close
+does the same, as before. So a log-only log is purged by age as long as something flushes the
 database: call `flush()` periodically, or before `purgeLogs()`.
 
 Durability follows the same call. A committed log entry is written to its file but not synced until

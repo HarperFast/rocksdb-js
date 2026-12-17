@@ -337,6 +337,12 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 																				"with a recorded policy (" +
 						describePolicy(inForce) + "); transactionLogOptions cannot clear it now." + REOPEN_TO_CHANGE_POLICY);
 				}
+				// A null returns the log to this open's database settings, and it runs with the first opener's.
+				if (const char* setting = request.databaseSettingUnlike(inForce)) {
+					throw rocksdb_js::DBException("Transaction log \"" + name + "\" is already open in this process with " +
+						describePolicy(inForce) + ", and a null in transactionLogOptions would return it to this open's " + setting +
+						", which differs." + REOPEN_TO_CHANGE_POLICY);
+				}
 				if (!synced) {
 					toConfirm.push_back(store);
 				}
@@ -403,14 +409,12 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 																						"transaction log directory under a different spelling; use the log's own name");
 			}
 		}
-		if (alreadyKept) {
-			// Nothing to add, once the directory has been inspected like any other entry's.
-			continue;
-		}
 		TransactionLogPolicy recorded;
 		auto state = readTransactionLogPolicyRecord(logDirectory, recorded);
 		resolveTransactionLogPolicy(name, state, recorded, &merged, config.databasePolicy());
-		toKeep.push_back(&named);
+		if (!alreadyKept) {
+			toKeep.push_back(&named);
+		}
 	}
 	if (admission == TransactionLogPolicyAdmission::CheckOnly) {
 		return added;

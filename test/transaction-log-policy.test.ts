@@ -1503,6 +1503,38 @@ describe('transactionLogOptions', () => {
 					second.close();
 				}
 			}));
+
+		it("refuses a null for an open log with no record when its open's database options differ", () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				await logOnly(db, 'resident');
+				for (const transactionLogRetention of ['0ms', '30d']) {
+					expect(
+						() =>
+							open(dbPath, { transactionLogRetention, transactionLogOptions: { resident: null } }),
+						transactionLogRetention
+					).toThrow(/would return it to this open's transactionLogRetention, which differs/);
+				}
+				expect(config(db, 'resident')).toMatchObject({
+					retentionMs: DEFAULT_RETENTION,
+					policyRecorded: false,
+				});
+				open(dbPath, { transactionLogOptions: { resident: null } }).close();
+			}));
+
+		it('checks a repeated entry against a record that appeared since the entry was kept', () =>
+			dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+				db.open();
+				const options = { transactionLogOptions: { later: { maxSize: 4096 } } };
+				const second = open(dbPath, options);
+				try {
+					// A directory where the record goes: unreadable, which a partial entry cannot replace.
+					mkdirSync(join(storePath(dbPath, 'later'), 'txn.policy'), { recursive: true });
+					expect(() => open(dbPath, options)).toThrow(/names only some settings/);
+				} finally {
+					second.close();
+				}
+			}));
 	});
 
 	describe("an opener with transactionLogRetention: '0ms'", () => {

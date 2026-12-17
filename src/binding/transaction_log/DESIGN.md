@@ -506,13 +506,14 @@ registrant's: for the fields it leaves out, for what a `null` returns the log to
 retention is off (the hold below). A record made from the first registrant's values would outlast
 the process with a retention the opener never asked for, and a clear resolved against them lets that
 open's retention run delete what its own retention keeps. For a loaded log with no record, whose
-settings cannot change, an entry that leaves out a field its open sets differently is refused, and
-so is a second entry for a log not yet created that leaves the same field to different database
-options. Two `null`s for such a log agree whatever their opens' options, and the log is created with
-the first one's. Entries that agree can still come from one open with retention off and one with it
-on, when a retention is named; `TransactionLogPolicyRequest::adopt()` keeps the off, so the log is
-created held whichever open came first. A log with no entry still runs with the first registrant's
-options, as on `main`.
+settings cannot change, an entry that leaves out a field its open sets differently is refused (a
+`null` leaves out all three), and so is a second entry for a log not yet created that leaves the
+same field to different database options. Two `null`s for a log not yet created agree whatever their
+opens' options, and the log is created with the first one's, retention excepted: entries that agree
+can come from one open with retention off and one with it on, when a retention is named or both are
+`null`, and `TransactionLogPolicyRequest::adopt()` keeps the off whichever open came first. A log
+whose entries name a retention is then created held, and a log both opens clear is created with
+retention off. A log with no entry still runs with the first registrant's options, as on `main`.
 
 The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
 a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic
