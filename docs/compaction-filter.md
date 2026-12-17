@@ -120,7 +120,9 @@ JavaScript environment.
     expiry were on with no grace. No order of writes prevents this, because a call can be paused
     between two reads for any length of time. Publish each change as one atomic value instead: pack
     the values into one atomic word, or swap an atomic pointer, which each call loads once, to a
-    rule set that is never modified and stays valid for the life of the process.
+    rule set that is complete before the swap, never modified afterwards, and valid for the life of
+    the process. Store and load that pointer with release and acquire ordering or stronger, so that
+    a call that sees the new pointer also sees the set's values.
   - rocksdb-js does not fence a change. A compaction that was told a value is removable can still
     install that removal after the rules have changed to keep the value. A provider that cannot
     accept that window changes rules only in the direction that removes more, each change still
@@ -249,6 +251,8 @@ the compaction's output is visible: the whole table is swept, as `clear()` and `
 any compaction that removed a record. Between the two, `verifyVersion()` can still confirm the
 removed record's version, as it did just before the removal. The sweep empties the table for every
 database in the process, so a workload that removes records in most compactions gets less from it.
+If rocksdb-js cannot record which compaction removed a record, which takes a failed memory
+allocation, it sweeps after every later compaction of that database until the database is closed.
 
 ## Counting removals
 

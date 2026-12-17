@@ -454,7 +454,9 @@ export interface StoreOptions extends Omit<
 	 *
 	 * A record is removed only when the filter's time for it is earlier than a cutoff that is
 	 * never later than the oldest open snapshot. So, while the provider's rules do not change, a
-	 * record that was live when that snapshot was taken is not removed while it is open.
+	 * record that was live when that snapshot was taken is not removed while it is open. A rule
+	 * change, or a compaction that got its answers before one, can remove such a record
+	 * (`docs/compaction-filter.md`).
 	 *
 	 * `use()` does not pass this option on to the column family it opens.
 	 */
