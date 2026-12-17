@@ -874,9 +874,10 @@ db.close();
 ### `db.flush(options?): Promise<void>`
 
 Flushes all in-memory data to disk asynchronously. When it succeeds it also syncs every transaction
-log file appended to since the last sync and advances each log's flushed position to the entries
+log file appended to since the last sync and advances each log's flushed position over the entries
 committed before the call, including those of transactions that wrote nothing to the database (see
-[Logs whose transactions write nothing to the database](#logs-whose-transactions-write-nothing-to-the-database)).
+[Logs whose transactions write nothing to the database](#logs-whose-transactions-write-nothing-to-the-database),
+which also says when the position can stop short of the newest of them).
 
 - `options: object`
   - `allowWriteStall?: boolean` Whether the flush may proceed even though it will stall writes for
