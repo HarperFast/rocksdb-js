@@ -2234,11 +2234,11 @@ void TransactionLogStore::databaseFlushBegin(rocksdb::SequenceNumber rocksSequen
 	this->syncSegments(/*onlyIfAppended=*/false);
 }
 
-int TransactionLogStore::syncSegments(bool onlyIfAppended) {
+std::string TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	std::lock_guard<std::mutex> walkLock(this->syncWalkMutex);
 	// Taken before the sync: an append that lands during it sets the flag again for the next walk.
 	if (!this->unsyncedAppends.exchange(false, std::memory_order_acq_rel) && onlyIfAppended) {
-		return 0;
+		return {};
 	}
 
 	// A walk that throws anywhere below has not synced everything it took the flag for, so the
@@ -2273,23 +2273,31 @@ int TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	}
 #endif
 
-	auto syncFailed = [this](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
-		{
-			// A purge unlinks a segment and forgets it under this mutex. One it removed since the
-			// snapshot has nothing left to sync, and its failed reopen is not a failed sync.
-			std::lock_guard<std::mutex> lock(this->dataSetsMutex);
-			auto registered = this->sequenceFiles.find(logFile->sequenceNumber);
-			if (registered == this->sequenceFiles.end() || registered->second != logFile) {
-				return;
-			}
-		}
-		this->unsyncedAppends.store(true, std::memory_order_release);
-		this->noteLogSyncFailure(logFile->sequenceNumber, detail);
+	// A purge unlinks a segment and forgets it under this mutex. One it removed since the snapshot
+	// has nothing left to sync, and its failed reopen is not a failed sync.
+	auto stillRegistered = [this](const std::shared_ptr<TransactionLogFile>& logFile) {
+		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+		auto registered = this->sequenceFiles.find(logFile->sequenceNumber);
+		return registered != this->sequenceFiles.end() && registered->second == logFile;
 	};
+	auto syncFailed = [&](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
+		if (stillRegistered(logFile)) {
+			this->unsyncedAppends.store(true, std::memory_order_release);
+			this->noteLogSyncFailure(logFile->sequenceNumber, detail);
+		}
+	};
+	// No sync ran for what could not be opened, so no error report was consumed and the next walk
+	// can still prove it durable. Latching would stop retention until reopen over a passing EMFILE.
+	std::string unopened;
 	// Flush all log files to ensure data is synced to disk (without holding the lock)
 	for (const auto& logFile : logFilesToFlush) {
 		try {
 			logFile->flush();
+		} catch (const TransactionLogSyncNotAttempted& e) {
+			if (stillRegistered(logFile)) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
+				unopened = e.what();
+			}
 		} catch (const std::exception& e) {
 			DEBUG_LOG("%p TransactionLogStore::syncSegments ERROR: Failed to flush log file %u: %s\n",
 				this, logFile->sequenceNumber, e.what());
@@ -2300,7 +2308,7 @@ int TransactionLogStore::syncSegments(bool onlyIfAppended) {
 	}
 
 	if (this->readOnly || logFilesToFlush.empty() || logFilesToFlush.back()->sequenceNumber <= this->directorySyncedThrough) {
-		return 0;
+		return unopened;
 	}
 	// A segment is registered before its first write creates the file, and a directory synced in
 	// between does not hold the name yet.
@@ -2318,7 +2326,7 @@ int TransactionLogStore::syncSegments(bool onlyIfAppended) {
 		break;
 	}
 	if (named <= this->directorySyncedThrough) {
-		return 0;
+		return unopened;
 	}
 	int openErrno = 0;
 	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true, &openErrno);
@@ -2339,22 +2347,20 @@ int TransactionLogStore::syncSegments(bool onlyIfAppended) {
 #ifdef ROCKSDB_JS_NATIVE_TESTS
 		this->directorySyncsForTests++;
 #endif
-		return 0;
+		return unopened;
 	}
 	// A directory a destroy removed meanwhile has no entries left to make durable.
 	std::error_code statusError;
 	if (std::filesystem::status(this->path, statusError).type() == std::filesystem::file_type::not_found) {
-		return 0;
+		return unopened;
 	}
 	this->unsyncedAppends.store(true, std::memory_order_release);
 	if (openErrno != 0) {
-		// No sync ran, so no error report was consumed and the next walk can still prove these
-		// entries durable. Latching would stop retention until reopen over a passing EMFILE.
-		return openErrno;
+		return "a log directory could not be opened to sync it: " + std::generic_category().message(openErrno);
 	}
 	// Anything else, a status that cannot be read included, is a failed sync.
 	this->noteLogSyncFailure(named, "its directory could not be synced");
-	return 0;
+	return unopened;
 }
 
 void TransactionLogStore::noteLogSyncFailure(uint32_t sequenceNumber, const char* detail) noexcept {
@@ -2434,13 +2440,16 @@ void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSeq
 	// takes none of its own) and would otherwise be recorded as flushed while a crash could lose it.
 	// With nothing appended this only waits for a walk another thread has in progress, so a flush
 	// never returns ahead of the sync that covers an entry committed before it.
-	int unopened = this->syncSegments(/*onlyIfAppended=*/true);
-	if (current || this->logSyncFailed.load(std::memory_order_acquire)) {
+	std::string unopened = this->syncSegments(/*onlyIfAppended=*/true);
+	if (this->logSyncFailed.load(std::memory_order_acquire)) {
 		return;
 	}
-	if (unopened != 0) {
-		this->warnFlushedStateFailure("could not be updated",
-			("a log directory could not be opened to sync it: " + std::generic_category().message(unopened)).c_str());
+	if (!unopened.empty()) {
+		// Reported even when the position is current: a new segment's name may not be durable yet.
+		this->warnFlushedStateFailure("could not be updated", unopened.c_str());
+		return;
+	}
+	if (current) {
 		return;
 	}
 

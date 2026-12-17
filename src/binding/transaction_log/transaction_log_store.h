@@ -1033,10 +1033,10 @@ private:
 #endif
 
 	/**
-	 * Returns 0, or the errno of a directory open that kept the walk from syncing segment names.
-	 * Nothing is latched then and the next walk retries; the caller must not publish a position.
+	 * Returns what the walk could not open to sync (a closed segment, a directory), or empty.
+	 * Nothing is latched for that and the next walk retries; the caller must not publish a position.
 	 */
-	int syncSegments(bool onlyIfAppended);
+	std::string syncSegments(bool onlyIfAppended);
 
 	struct FailedCancellation {
 		LogPosition firstEntry;

@@ -684,12 +684,14 @@ file, so the mark advances only to a segment whose file exists; a file whose sta
 counts as a failed sync, as does a directory that cannot be synced unless a destroy removed it
 meanwhile. Either freezes the position like a failed segment sync.
 
-A directory that cannot be opened is not a failed sync. The latch exists because a failed `fsync`
-can consume the kernel's error report, so a later success proves nothing; an `open()` that fails
-(`EMFILE`, `ENFILE`, `ENOMEM`) synced nothing and consumed nothing. `syncSegments()` then sets
-`unsyncedAppends` again and returns the errno, `recordFlushedPosition()` publishes nothing and warns
-once, and the next walk retries the directory. Latching there would stop retention until reopen over
-a descriptor shortage that passes, at a sync `main` never made.
+What the walk cannot open is not a failed sync: a directory, or a closed segment it reopens to sync
+(one a load inherited past the flushed position). The latch exists because a failed `fsync` can
+consume the kernel's error report, so a later success proves nothing; an `open()` that fails synced
+nothing and consumed nothing, whatever its errno (`EMFILE`, `ENFILE` and `ENOMEM` are the ones that
+pass by themselves). `syncSegments()` then sets `unsyncedAppends` again and returns what it could
+not open, `recordFlushedPosition()` publishes nothing and warns once, and the next walk retries.
+Latching there would stop retention until reopen over a descriptor shortage that passes. A segment's
+status needs no descriptor, so a status that cannot be read still latches.
 
 The directories above a store are synced where they are created: `ResolveStore()` syncs the parent
 of a store directory it creates and of every directory that had to be created above it, before the

@@ -685,6 +685,8 @@ TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectoryS
 }
 
 #ifndef _WIN32
+#include <unistd.h>
+
 struct ForcedDirectorySyncErrno {
 	explicit ForcedDirectorySyncErrno(int error) {
 		rocksdb_js::directorySyncErrnoForTesting.store(error);
@@ -756,6 +758,37 @@ TEST(TransactionLogFlushedState, ADirectoryThatCannotBeOpenedIsRetriedByTheNextF
 	log.store->explicitFlushCompleted(10);
 	EXPECT_GT(log.flushedOffset(), 0u);
 	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+}
+
+TEST(TransactionLogFlushedState, AnInheritedSegmentThatCannotBeReopenedIsRetriedByTheNextFlush) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	rocksdb_js::LogPosition position = log.commit(10);
+	while (position.logSequenceNumber < 3) {
+		position = log.commit(10);
+	}
+	log.store->close();
+
+	// A load leaves every segment but the current one closed, and the first walk reopens them.
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	auto inherited = log.storePath / "1.txnlog";
+	std::filesystem::permissions(inherited, std::filesystem::perms::none);
+	if (::access(inherited.c_str(), R_OK) == 0) {
+		GTEST_SKIP() << "file permissions are not enforced for this user";
+	}
+	log.commit(10);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 0u);
+
+	std::filesystem::permissions(inherited, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GE(log.store->getLastFlushedPosition().logSequenceNumber, 3u);
 }
 #endif
 
