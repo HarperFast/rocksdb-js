@@ -146,9 +146,10 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   `now`, though RocksDB sampled its recorded time before registering it. A removed value had
   therefore already expired when every snapshot that can read the output was taken, provided the
   wall clock did not step backward in between and the provider did not change the rule values behind
-  `ctx` to make that value's time earlier. `rocksdb.oldest-snapshot-time` is 0 both for "no
-  snapshot" and for a snapshot whose clock read failed, so 0 is trusted only with
-  `rocksdb.num-snapshots` at 0; otherwise the compaction runs unfiltered.
+  `ctx`: a change can make a value's time earlier, and it does not recall an answer a running
+  compaction already has. `rocksdb.oldest-snapshot-time` is 0 both for "no snapshot" and for a
+  snapshot whose clock read failed, so 0 is trusted only with `rocksdb.num-snapshots` at 0;
+  otherwise the compaction runs unfiltered.
 - **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
   compaction threads that `finishClose()` waits for, so a `DBDescriptor` reference there would skip
   a last-handle purge (AGENTS invariant 6, the listener case). The root DB outlives its own
