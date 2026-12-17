@@ -110,14 +110,17 @@ JavaScript environment.
 - The rule values `ctx` points to may change at any time, for example a retention period, or whether
   expiry applies at all. The provider reads and writes them with atomics: `removable_after` runs
   while another thread writes them, and it may not take a lock or block.
-  - A change applies only to calls that read the rules after it, and an answer already given is not
-    asked for again. One compaction can ask about some values under the old rules and others under
-    the new ones.
-  - Values that are written one at a time can be read half-changed: a call can combine a value from
-    before a change with one from after it, and so remove a record that neither rule set removes.
-    Turning expiry on while a longer grace period is not yet written is an example. Publish a rule
-    set as one atomic value, or order the writes so that no combination a call can read removes a
-    record that both sets keep.
+  - A change applies only to calls that read the rules after it. A compaction does not go back to
+    the values it has already asked about, so it can decide some values under the old rules and
+    others under the new ones.
+  - A call can read the rules while a change is being written. If a rule set is several values
+    written one at a time, a call can combine values from before and after the change and remove a
+    record that neither set removes. Take expiry off with no grace period, changed to expiry on with
+    a week's grace: a call that loads the old grace period and then the new flag answers as if
+    expiry were on with no grace. No order of writes prevents this, because a call can be paused
+    between two reads for any length of time. Publish each change as one atomic value instead: pack
+    the values into one atomic word, or swap an atomic pointer to a rule set that is never modified
+    and stays valid for the life of the process.
   - rocksdb-js does not fence a change. A compaction that was told a value is removable can still
     install that removal after the rules have changed to keep the value. A provider that cannot
     accept that window changes rules only in the direction that removes more, so that whatever the
@@ -144,6 +147,9 @@ points to in another module is the provider's to keep alive.
 - The cutoff never passes the time the oldest open snapshot was taken. It is fixed when a
   compaction, or each part of one that RocksDB splits across threads, starts, so one `compact()`
   call can apply more than one cutoff.
+- That protects a snapshot only while the provider's rules do not move toward removal. Lowering a
+  value's time through a rule change can remove a record that an open snapshot, taken before the
+  change, can still see.
 - After a compaction that removed a record, the removed record's
   [verification table](../README.md#verification-table) slot is invalidated.
 - `removable_after` is not called for a read-only or secondary open, for a column family with no
