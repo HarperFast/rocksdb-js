@@ -299,7 +299,8 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		config = entry->config;
 	}
 	if (config.transactionLogsPath.empty()) {
-		return added;
+		// Discovery skips an empty root, so the entries would be dropped while useLog() still creates logs.
+		throw rocksdb_js::DBException("transactionLogOptions cannot be applied: this database is open with an empty transactionLogsPath");
 	}
 
 	// Under the lock a log's creation takes, so a store is built from an entry or refuses it, never
@@ -388,7 +389,14 @@ TransactionLogPolicyUndo TransactionLogStoreRegistry::AdmitPolicies(const std::s
 		}
 		const auto logDirectory = std::filesystem::path(config.transactionLogsPath) / name;
 		std::error_code existsError;
-		if (std::filesystem::exists(logDirectory, existsError)) {
+		const bool exists = std::filesystem::exists(logDirectory, existsError);
+		if (existsError) {
+			// Neither the spelling nor the record can be checked, and a null or a whole entry would
+			// pass over a record that only reads as unreadable.
+			throw rocksdb_js::DBException("Transaction log directory " + logDirectory.string() +
+				" could not be inspected to apply transactionLogOptions: " + existsError.message());
+		}
+		if (exists) {
 			// An entry under another spelling would be accepted here and then never applied before
 			// that log's retention runs.
 			if (!directoryListsName(config.transactionLogsPath, name, directoryNames)) {
@@ -592,6 +600,11 @@ void TransactionLogStoreRegistry::DiscoverStores(const std::string& dbPath, bool
 				),
 			});
 			if (!callerReadOnly && callerRetentionOff && discovered.back().policy.policy.retentionMs != 0) {
+				discovered.back().policy.hold = true;
+			}
+			if (callerReadOnly && entry->requestedPolicies.count(storeName)) {
+				// A writer in this process was given an entry for this log, which only a writable load
+				// can apply; until one does, that writer's purgeLogs() must not delete by another retention.
 				discovered.back().policy.hold = true;
 			}
 		}

@@ -30,8 +30,9 @@ struct TransactionLogPolicyRequest final {
 	std::optional<uint32_t> maxFileSize;
 	std::optional<float> maxAgeThreshold;
 	/**
-	 * The database settings of the open that gave the entry. A log with no record takes the fields
-	 * the entry leaves out from these, never from the registry's, which are the first opener's.
+	 * The database settings of the open that gave the entry, never the registry's, which are the first
+	 * opener's. A log with no record takes the fields the entry leaves out from these, a cleared log
+	 * runs with them, and their retention being off is what holds a recorded log.
 	 */
 	std::optional<TransactionLogPolicy> databasePolicy;
 
@@ -176,7 +177,7 @@ struct TransactionLogPolicyResolution final {
 /**
  * Reconciles a log's record with the opener's entry for it. `databasePolicy` is the database-level
  * settings the path was registered with, whose retention is 0 when retention is off; an entry that
- * carries its own opener's settings is merged over those instead. Throws DBException, before
+ * carries its own opener's settings is resolved against those instead. Throws DBException, before
  * anything is written, for an entry whose result cannot be recorded.
  */
 TransactionLogPolicyResolution resolveTransactionLogPolicy(

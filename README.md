@@ -2548,9 +2548,11 @@ Within one process, the first open of a database loads its logs. A later open of
 already runs with: that records them if nothing was recorded, and any other value, or `null` for a
 recorded log, throws. Close every handle and reopen to change a policy. An entry for a log that does
 not exist yet is kept until the log is first used, by any handle, and a different entry for the same
-log from a later open throws. A field an entry leaves out comes from the database-level options of
-the open that gave the entry. When those differ from what a loaded log runs with, or from the
-options behind an entry already kept for the same log, the open throws; name the field in the entry.
+log from a later open throws. For a log with no record, a field an entry leaves out comes from the
+database-level options of the open that gave the entry. When those differ from what a loaded log
+runs with, or from the options behind an entry already kept for the same log, the open throws; name
+the field in the entry. A recorded log takes the field from its record, whatever those options are.
+A log that `null` clears runs with the database-level options of the open that gave the `null`.
 
 Read-only and secondary opens check each entry's own values and otherwise ignore the option: they
 use each log's record and never write one.

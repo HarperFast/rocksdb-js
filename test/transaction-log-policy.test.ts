@@ -55,7 +55,6 @@ function age(dbPath: string, name: string, ms: number): void {
 	}
 }
 
-/** A transaction that adds a log entry and writes nothing to the database. */
 async function logOnly(db: RocksDatabase, name: string, count = 1): Promise<void> {
 	const log = db.useLog(name);
 	for (let i = 0; i < count; i++) {
@@ -65,7 +64,6 @@ async function logOnly(db: RocksDatabase, name: string, count = 1): Promise<void
 	}
 }
 
-/** A transaction that adds a log entry and puts a record. */
 async function logAndPut(db: RocksDatabase, name: string, key: string): Promise<void> {
 	const log = db.useLog(name);
 	await db.transaction((txn) => {
@@ -82,7 +80,6 @@ function open(dbPath: string, options?: RocksDatabaseOptions): RocksDatabase {
 	return RocksDatabase.open(dbPath, options);
 }
 
-/** Opens, runs `fn`, and closes even when `fn` throws. */
 async function withOpen<T>(
 	dbPath: string,
 	options: RocksDatabaseOptions | undefined,
@@ -888,7 +885,40 @@ describe('transactionLogOptions', () => {
 			}
 		});
 
-		it('holds a log whose record a writer with retention off clears, after a reader registered first', async () => {
+		it("returns a cleared log to the clearing writer's database options after a reader registered first", async () => {
+			const dbPath = tempPath();
+			await withOpen(
+				dbPath,
+				{ transactionLogOptions: { tier: { retention: '365d', maxSize: 400 } } },
+				(db) => logOnly(db, 'tier', 4)
+			);
+			// Past the reader's three days and inside the writer's thirty.
+			age(dbPath, 'tier', 10 * DAY);
+			const parked = `${dbPath}-parked`;
+			tempPaths.push(parked);
+			renameSync(join(dbPath, 'transaction_logs'), parked);
+			const reader = open(dbPath, { readOnly: true });
+			try {
+				renameSync(parked, join(dbPath, 'transaction_logs'));
+				await withOpen(
+					dbPath,
+					{ transactionLogRetention: '30d', transactionLogOptions: { tier: null } },
+					(db) => {
+						expect(existsSync(join(storePath(dbPath, 'tier'), 'txn.policy'))).toBe(false);
+						expect(segments(dbPath, 'tier')).toEqual([1, 2]);
+						expect(config(db, 'tier')).toMatchObject({
+							retentionMs: 30 * DAY,
+							policyRecorded: false,
+							retentionHold: false,
+						});
+					}
+				);
+			} finally {
+				reader.close();
+			}
+		});
+
+		it('deletes nothing by age from a log whose record a writer with retention off clears, after a reader registered first', async () => {
 			const dbPath = tempPath();
 			await withOpen(
 				dbPath,
@@ -907,10 +937,8 @@ describe('transactionLogOptions', () => {
 					{ transactionLogRetention: '0ms', transactionLogOptions: { tier: null } },
 					(db) => {
 						expect(segments(dbPath, 'tier')).toEqual([1, 2]);
-						expect(config(db, 'tier')).toMatchObject({
-							policyRecorded: false,
-							retentionHold: true,
-						});
+						expect(config(db, 'tier')).toMatchObject({ retentionMs: 0, policyRecorded: false });
+						expect(db.purgeLogs()).toEqual([]);
 					}
 				);
 			} finally {
@@ -1120,6 +1148,64 @@ describe('transactionLogOptions', () => {
 					secondary.close();
 				}
 			}));
+
+		it('holds a log that a secondary loaded read-only while a writer entry for it waits', async () => {
+			const dbPath = tempPath();
+			const secondaryPath = `${dbPath}.secondary`;
+			tempPaths.push(secondaryPath);
+			// Kept while the log is absent: no load has applied it.
+			const db = open(dbPath, {
+				transactionLogMaxSize: 400,
+				transactionLogOptions: { late: { retention: '365d' } },
+			});
+			let secondary: RocksDatabase | undefined;
+			try {
+				await logOnly(db, 'tier', 4);
+				db.flushSync();
+				cpSync(storePath(dbPath, 'tier'), storePath(dbPath, 'late'), { recursive: true });
+				age(dbPath, 'late', 30 * DAY);
+				expect(segments(dbPath, 'late')).toEqual([1, 2]);
+				secondary = open(dbPath, { secondaryPath });
+				expect(db.purgeLogs({ name: 'late' })).toEqual([]);
+				expect(segments(dbPath, 'late')).toEqual([1, 2]);
+			} finally {
+				secondary?.close();
+				db.close();
+			}
+		});
+
+		it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+			'refuses an entry for a log whose directory cannot be inspected',
+			() =>
+				dbRunner({ skipOpen: true }, async ({ db, dbPath }) => {
+					db.open();
+					await logOnly(db, 'tier');
+					const root = join(dbPath, 'transaction_logs');
+					chmodSync(root, 0o000);
+					try {
+						// A null or a whole entry would otherwise pass over a record it could not see.
+						for (const entry of [null, { retention: '7d', maxSize: 4096, maxAgeThreshold: 0.5 }]) {
+							expect(() => open(dbPath, { transactionLogOptions: { other: entry } })).toThrow(
+								/could not be inspected/
+							);
+						}
+					} finally {
+						chmodSync(root, 0o700);
+					}
+					open(dbPath, { transactionLogOptions: { other: null } }).close();
+				})
+		);
+
+		it('refuses the option on a database opened with an empty transactionLogsPath', () => {
+			const dbPath = tempPath();
+			expect(() =>
+				open(dbPath, {
+					transactionLogsPath: '',
+					transactionLogOptions: { events: { retention: '365d' } },
+				})
+			).toThrow(/empty transactionLogsPath/);
+			open(dbPath, { transactionLogsPath: '' }).close();
+		});
 
 		it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
 			'refuses to record an open log when the log root cannot be listed for a second name',
@@ -1374,8 +1460,6 @@ describe('transactionLogOptions', () => {
 						policyRecorded: true,
 					});
 
-					// Two opens that leave the same setting to different database options cannot both
-					// be kept for a log neither has created.
 					open(dbPath, {
 						transactionLogRetention: '30d',
 						transactionLogOptions: { absent: { maxSize: 4096 } },

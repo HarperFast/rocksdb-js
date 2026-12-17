@@ -200,7 +200,10 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 	const TransactionLogPolicy& databasePolicy
 ) {
 	TransactionLogPolicyResolution resolution;
-	const bool retentionOff = databasePolicy.retentionMs == 0;
+	// An entry, `null` included, answers to the open that gave it. The registry's settings are the
+	// first registrant's, which may retain less or have retention off.
+	const TransactionLogPolicy& openerPolicy = request && request->databasePolicy ? *request->databasePolicy : databasePolicy;
+	const bool retentionOff = openerPolicy.retentionMs == 0;
 	if (!request) {
 		if (state == TransactionLogPolicyRecordState::Valid) {
 			resolution.policy = recorded;
@@ -214,7 +217,7 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 		return resolution;
 	}
 	if (request->clear) {
-		resolution.policy = databasePolicy;
+		resolution.policy = openerPolicy;
 		resolution.action = state == TransactionLogPolicyRecordState::Absent
 			? TransactionLogPolicyResolution::Action::Confirm
 			: TransactionLogPolicyResolution::Action::Remove;
@@ -227,9 +230,7 @@ TransactionLogPolicyResolution resolveTransactionLogPolicy(
 															  "recorded for that log (" TRANSACTION_LOG_POLICY_RECORD_NAME ") cannot be read. Set retention, maxSize and "
 															  "maxAgeThreshold to replace it, or null to clear it.");
 	}
-	TransactionLogPolicy merged = state == TransactionLogPolicyRecordState::Valid
-		? recorded
-		: request->databasePolicy.value_or(databasePolicy);
+	TransactionLogPolicy merged = state == TransactionLogPolicyRecordState::Valid ? recorded : openerPolicy;
 	if (request->retentionMs) {
 		merged.retentionMs = *request->retentionMs;
 	}

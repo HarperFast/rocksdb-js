@@ -287,7 +287,6 @@ TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutFromItsOwnOpenersDatabaseO
 	EXPECT_EQ(created.policy, (TransactionLogPolicy{ 30 * DAY_MS, 4 * MB, 0.5f }));
 	EXPECT_EQ(created.action, TransactionLogPolicyResolution::Action::Write);
 
-	// A record still outranks both.
 	const TransactionLogPolicy year = { YEAR_MS, 16 * MB, 0.75f };
 	auto merged = rocksdb_js::resolveTransactionLogPolicy(
 		"tier", TransactionLogPolicyRecordState::Valid, year, &request, databasePolicy
@@ -301,7 +300,6 @@ TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutFromItsOwnOpenersDatabaseO
 		rocksdb_js::DBException
 	);
 
-	// Two entries for one log agree only when what both leave out comes from equal database options.
 	TransactionLogPolicyRequest other;
 	other.maxFileSize = 4 * MB;
 	other.databasePolicy = TransactionLogPolicy{ 30 * DAY_MS, 32 * MB, 0.5f };
@@ -310,6 +308,32 @@ TEST(TransactionLogPolicy, AnEntryFillsWhatItLeavesOutFromItsOwnOpenersDatabaseO
 	EXPECT_TRUE(request.agreesWith(other));
 	EXPECT_STREQ(request.databaseSettingUnlike({ 30 * DAY_MS, 4 * MB, 0.5f }), "transactionLogRetention");
 	EXPECT_EQ(other.databaseSettingUnlike({ DAY_MS, 16 * MB, 0.5f }), nullptr);
+}
+
+TEST(TransactionLogPolicy, AnEntryAnswersToItsOwnOpenersRetentionNotTheFirstRegistrants) {
+	const TransactionLogPolicy thirtyDays = { 30 * DAY_MS, 32 * MB, 0.5f };
+	const TransactionLogPolicy year = { YEAR_MS, 4 * MB, 0.9f };
+	TransactionLogPolicy off = databasePolicy;
+	off.retentionMs = 0;
+
+	// A clear under a registrant that keeps three days must not purge what the clearing open keeps.
+	TransactionLogPolicyRequest clear;
+	clear.clear = true;
+	clear.databasePolicy = thirtyDays;
+	auto cleared = rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Valid, year, &clear, databasePolicy);
+	EXPECT_EQ(cleared.policy, thirtyDays);
+	EXPECT_EQ(cleared.action, TransactionLogPolicyResolution::Action::Remove);
+
+	TransactionLogPolicyRequest size;
+	size.maxFileSize = 8 * MB;
+	size.databasePolicy = thirtyDays;
+	auto underOffRegistrant = rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Valid, year, &size, off);
+	EXPECT_FALSE(underOffRegistrant.hold);
+
+	size.databasePolicy = off;
+	auto fromOffOpener = rocksdb_js::resolveTransactionLogPolicy("tier", TransactionLogPolicyRecordState::Valid, year, &size, databasePolicy);
+	EXPECT_TRUE(fromOffOpener.hold);
+	EXPECT_EQ(fromOffOpener.policy.retentionMs, YEAR_MS);
 }
 
 TEST(TransactionLogPolicy, ClearRemovesTheRecord) {

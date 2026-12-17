@@ -500,13 +500,16 @@ a store runs with, from the record's state, the opener's entry and the opener's 
 what an open that changed the record and then failed its directory sync leaves behind. The retry
 must not succeed without that sync, so the open fails for as long as the sync does.
 
-The database options an entry is laid over are those of the open that gave it
+An entry answers to the database options of the open that gave it
 (`TransactionLogPolicyRequest::databasePolicy`), not the registry entry's, which are the first
-registrant's. A record made from the first registrant's values would outlast the process with a
-retention the opener never asked for. For a loaded log with no record, whose settings cannot change,
-an entry that leaves out a field its open sets differently is refused, and so is a second entry for
-a log not yet created that leaves the same field to different database options. A log with no entry
-still runs with the first registrant's options, as on `main`.
+registrant's: for the fields it leaves out, for what a `null` returns the log to, and for whether
+retention is off (the hold below). A record made from the first registrant's values would outlast
+the process with a retention the opener never asked for, and a clear resolved against them lets that
+open's retention run delete what its own retention keeps. For a loaded log with no record, whose
+settings cannot change, an entry that leaves out a field its open sets differently is refused, and
+so is a second entry for a log not yet created that leaves the same field to different database
+options. Two `null`s for such a log agree whatever their opens' options, and the log is created with
+the first one's. A log with no entry still runs with the first registrant's options, as on `main`.
 
 The merged triple is validated, not the entry: `maxAgeThreshold` 0.9 is valid alone and invalid over
 a recorded 2 ms retention. Validation uses `transactionLogRotationInterval()`, the same arithmetic
@@ -518,12 +521,13 @@ of a few milliseconds. A fresh segment already meets a zero interval, so rotatin
 write.
 
 **Hold.** A store whose `retentionHold` is set deletes nothing by age, at load or in `doPurge()`,
-and still cuts segments by its policy. Two cases set it: the record is unreadable, where falling
-back to the database retention could delete history the lost record kept; and the record is valid
-while the opener's database retention is off (`'0ms'`), where the opener asked for no automatic
-deletion. A purge with `before` still runs under a hold. `PurgeOptions::suppressAge` extends the
-second case to a handle that did not load the stores: `Database::PurgeLogs` sets it from its own
-handle's retention.
+and still cuts segments by its policy. Three cases set it: the record is unreadable, where falling
+back to the database retention could delete history the lost record kept; the record is valid while
+the opener's database retention is off (`'0ms'`), where the opener asked for no automatic deletion;
+and a read-only or secondary load of a log that a writer's kept entry names, since that load cannot
+apply the entry and the writer's `purgeLogs()` reaches the store. A purge with `before` still runs
+under a hold. `PurgeOptions::suppressAge` extends the second case to a handle that did not load the
+stores: `Database::PurgeLogs` sets it from its own handle's retention.
 
 **When records are written.** Only by a writable open, after RocksDB holds the database `LOCK`, so
 two processes cannot interleave record writes:
@@ -535,7 +539,9 @@ two processes cannot interleave record writes:
   read them without a lock. For a log not resident, the entry is validated against the on-disk
   record and kept in the entry's `requestedPolicies`. An entry for a store that a read-only or
   secondary open loaded is refused, as `useLog()` refuses a writer adopting that store: skipping it
-  would report an open whose entry was neither recorded nor kept.
+  would report an open whose entry was neither recorded nor kept. So is any entry when the log root
+  is empty (discovery skips it while `useLog()` still creates logs), and an entry for a directory
+  that cannot be inspected, where a `null` or a whole entry would pass over a record it never read.
 - A resident store whose entry equals values nothing recorded yet gets a record, so the entry
   protects the log from a later open that leaves it out. On a cold open
   (`TransactionLogPolicyAdmission::KeepForDiscovery`) the `DiscoverStores()` call that follows
@@ -600,8 +606,8 @@ same open creates it on a retry.
 
 The registry entry's config is the first registrant's, which can be a read-only handle that loaded
 nothing. `DiscoverStores()` therefore also takes the opening handle's own retention-off flag and
-holds every log whose resolved retention is not zero when it is set, including one whose record that
-open clears.
+holds every log whose resolved retention is not zero when it is set. A log that open clears needs no
+hold: it runs with that open's own options, whose retention is zero.
 
 A read-only or secondary load uses the record and never an entry: it writes nothing into what may be
 another process's log tree (invariant 19).
