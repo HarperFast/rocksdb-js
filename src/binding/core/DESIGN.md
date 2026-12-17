@@ -178,8 +178,10 @@ is `docs/compaction-filter.md`; these are the constraints the code cannot state.
   runs a subcompaction's filter calls between `OnSubcompactionBegin` and `OnSubcompactionCompleted`
   on one thread (`CompactionJob::ProcessLocalKeyValueCompaction`), and the completed callback
   carries the job id that `OnCompactionCompleted` later reports. Re-check that on a RocksDB upgrade.
-  RocksDB skips the callbacks during shutdown, when the database's slots stop matching anyway (a
-  reopen has a new `vtEpoch`).
+  If recording a job id throws, `attributionLost` latches and every later successful job of that
+  database sweeps until its factory is destroyed: it sweeps too often, never too seldom. RocksDB
+  skips the callbacks during shutdown, when the database's slots stop matching anyway (a reopen has
+  a new `vtEpoch`).
 
 `test/native/record_compaction_filter_test.cc` covers the dispatch to `removable_after`, the
 comparison and the cutoff; `test/compaction-filter.test.ts` covers the option checks, the open

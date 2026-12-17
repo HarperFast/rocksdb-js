@@ -2231,8 +2231,10 @@ the option.
 
 rocksdb-js compares that time with a cutoff that never passes the moment the oldest open snapshot
 was taken. So, while the provider's rules do not change, a record that was live when the snapshot
-was taken is not removed while it is open. A column family opened with `db.use()` does not inherit
-the filter.
+was taken is not removed while it is open. A rule change, or a compaction that got its answers
+before one, can remove such a record: see
+[what rocksdb-js guarantees](docs/compaction-filter.md#what-rocksdb-js-guarantees). A column family
+opened with `db.use()` does not inherit the filter.
 
 ## Exclusive Locking
 
