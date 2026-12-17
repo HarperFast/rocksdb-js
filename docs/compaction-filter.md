@@ -119,12 +119,12 @@ JavaScript environment.
     a week's grace: a call that loads the old grace period and then the new flag answers as if
     expiry were on with no grace. No order of writes prevents this, because a call can be paused
     between two reads for any length of time. Publish each change as one atomic value instead: pack
-    the values into one atomic word, or swap an atomic pointer to a rule set that is never modified
-    and stays valid for the life of the process.
+    the values into one atomic word, or swap an atomic pointer, which each call loads once, to a
+    rule set that is never modified and stays valid for the life of the process.
   - rocksdb-js does not fence a change. A compaction that was told a value is removable can still
     install that removal after the rules have changed to keep the value. A provider that cannot
-    accept that window changes rules only in the direction that removes more, so that whatever the
-    old rules allowed, the new ones allow too.
+    accept that window changes rules only in the direction that removes more, each change still
+    published as one value, so that whatever the old rules allowed, the new ones allow too.
   - A change that makes a value's time earlier has the same effect as the clock read above: a record
     that the old rules kept when a snapshot was taken can be removed while that snapshot is open.
 - A record it removes owns nothing elsewhere. The filter removes one key from one column family. It
@@ -147,9 +147,10 @@ points to in another module is the provider's to keep alive.
 - The cutoff never passes the time the oldest open snapshot was taken. It is fixed when a
   compaction, or each part of one that RocksDB splits across threads, starts, so one `compact()`
   call can apply more than one cutoff.
-- That protects a snapshot only while the provider's rules do not move toward removal. Lowering a
-  value's time through a rule change can remove a record that an open snapshot, taken before the
-  change, can still see.
+- That protects a snapshot only while the provider's rules stay the same. Lowering a value's time
+  through a rule change can remove a record that an open snapshot, taken before the change, can
+  still see. Raising it does not stop a compaction that was already told the value is removable, so
+  a snapshot taken after that change can lose the record too.
 - After a compaction that removed a record, the removed record's
   [verification table](../README.md#verification-table) slot is invalidated.
 - `removable_after` is not called for a read-only or secondary open, for a column family with no
@@ -214,10 +215,9 @@ cutoff = min(current time, time the oldest open snapshot was taken)
 
 and removes a record only when the provider's `removable_after` time for it is earlier than
 `cutoff`. The bullets below take a record with an expiry as the example: "expired" means its
-`removable_after` time has passed. They assume the provider's rules stay as they were when the
-snapshot was taken: a rule change that makes a record's time earlier can remove it under a snapshot
-that still sees it as live (see
-[What the provider must guarantee](#what-the-provider-must-guarantee)).
+`removable_after` time has passed. They assume the provider's rules do not change:
+[What rocksdb-js guarantees](#what-rocksdb-js-guarantees) says what a rule change can remove under a
+snapshot.
 
 - A record is removed only if it had already expired when the oldest open snapshot was taken. One
   that was still live at that time is not removed while the snapshot is open, however long that is.

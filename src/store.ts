@@ -453,9 +453,8 @@ export interface StoreOptions extends Omit<
 	 * Ignored by read-only and secondary opens, which never compact.
 	 *
 	 * A record is removed only when the filter's time for it is earlier than a cutoff that is
-	 * never later than the oldest open snapshot, so a record that was live when that snapshot
-	 * was taken is not removed while it is open, unless the provider has since changed its rules
-	 * to make the record due earlier.
+	 * never later than the oldest open snapshot. So, while the provider's rules do not change, a
+	 * record that was live when that snapshot was taken is not removed while it is open.
 	 *
 	 * `use()` does not pass this option on to the column family it opens.
 	 */
