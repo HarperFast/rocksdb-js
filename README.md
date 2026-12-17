@@ -2555,6 +2555,9 @@ runs with, or from the options behind an entry already kept for the same log, th
 the field in the entry. A recorded log takes the field from its record, whatever those options are.
 A log that `null` clears runs with the database-level options of the open that gave the `null`, so a
 `null` for a loaded log with no record throws when those options differ from what the log runs with.
+Two opens that both give `null` for a log that does not exist yet are not compared that way: the log
+is created with the first open's database-level options, and with retention off when either open has
+it off.
 
 Read-only and secondary opens check each entry's own values and otherwise ignore the option: they
 use each log's record and never write one.
