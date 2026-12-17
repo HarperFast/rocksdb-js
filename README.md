@@ -2272,8 +2272,9 @@ has open with a filter throws `ERR_COMPACTION_FILTER_CONFLICT`. Read-only and se
 the option.
 
 rocksdb-js compares that time with a cutoff that never passes the moment the oldest open snapshot
-was taken, so a record that was live when the snapshot was taken is not removed while it is open. A
-column family opened with `db.use()` does not inherit the filter.
+was taken, so a record that was live when the snapshot was taken is not removed while it is open,
+unless the provider has since changed its rules to make the record due earlier. A column family
+opened with `db.use()` does not inherit the filter.
 
 ## Exclusive Locking
 
