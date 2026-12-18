@@ -1323,6 +1323,8 @@ void DBRegistry::OpenDB(
 	}
 
 	throwIfVerificationTableConflict(columnDescriptor, options);
+	// Before the entries below are recorded: a refused open records none.
+	const bool compactionRulesDiffer = throwIfCompactionFilterConflict(*entry.descriptor, columnDescriptor, options);
 	// A descriptor opened above admitted its own entries before it loaded its log stores.
 	if (descriptorWasOpen && !options.readOnly) {
 		TransactionLogStoreRegistry::AdmitPolicies(
@@ -1344,8 +1346,7 @@ void DBRegistry::OpenDB(
 	const std::shared_ptr<RecordCompactionFilterFactory>& compactionFilterFactory = entry.descriptor->compactionFilterFactory;
 	bool publishCompactionRules = false;
 	if (options.compactionFilter && compactionFilterFactory) {
-		const bool rulesDiffer = throwIfCompactionFilterConflict(*entry.descriptor, columnDescriptor, options);
-		if (rulesDiffer) {
+		if (compactionRulesDiffer) {
 			// retireColumnFamily() forgets a dropped family's rules under this
 			// mutex, so a reservation made here is for a family still registered.
 			std::lock_guard<std::mutex> columnsLock(entry.descriptor->columnsMutex);
