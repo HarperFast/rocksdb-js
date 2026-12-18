@@ -74,29 +74,29 @@ importers:
         version: 5.1.2(@types/node@26.6.12)(@vitest/coverage-v8@5.1.2)(vite@8.4.4(@types/node@26.6.12))
     optionalDependencies:
       '@harperfast/rocksdb-js-darwin-arm64':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-darwin-x64':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-linux-arm64-glibc':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-linux-arm64-musl':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-linux-x64-glibc':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-linux-x64-musl':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-win32-arm64':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
       '@harperfast/rocksdb-js-win32-x64':
-        specifier: 2.16.1
-        version: 2.16.1
+        specifier: 2.17.0
+        version: 2.17.0
 
   benchmark/cli:
     dependencies:
@@ -146,54 +146,54 @@ packages:
   '@harperfast/extended-iterable@1.0.5':
     resolution: {integrity: sha512-4ScXlphaKEa49RpHmqwATq9QI9aUTdWVYDlJkzxhsD7ShJP+pHCYLznMO9n/wREY8jPjRZ59wLJY6HM5yB5Gkw==}
 
-  '@harperfast/rocksdb-js-darwin-arm64@2.16.1':
-    resolution: {integrity: sha512-sR576sn/bKZFMveesLnrao0Bn4h+upcvcGsMPecWFktBYWX+qF/CpfmZDYsJ9mAjzxuJJKr10SVbmhyadM1tXQ==}
+  '@harperfast/rocksdb-js-darwin-arm64@2.17.0':
+    resolution: {integrity: sha512-xeYQDe7I5OBA41c3UQvHCtQzQkVSB2T3Nmw59utavbTJTw8VrAMZ7U1qIlBNtoAEX0yqKuNVbv9lXLHy0F7zNA==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [darwin]
 
-  '@harperfast/rocksdb-js-darwin-x64@2.16.1':
-    resolution: {integrity: sha512-FBrt+XN6wu25W3BcvOa9S+6qsDpgWS84ToXtvYpygVreyQ/u8g9cIqzzx87tO+FNdMACoam4UcBJR6yXNQFrYg==}
+  '@harperfast/rocksdb-js-darwin-x64@2.17.0':
+    resolution: {integrity: sha512-fPCN7pJAaTD31s/9dJjxYoYTGFHcyqHoq4sGXDAqD0wzKtNthlRQDidlu2Gm5kAiKQqhJJJxDWN8VJf6JCwR6A==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [darwin]
 
-  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.1':
-    resolution: {integrity: sha512-DGyWl3MNqeGOfRHqffMESlnEoVQySp+Wart1XkyPU9ACgYX6GS/InSTBlt+pR4nlQ01THaA7uA8rXdigoSr3MQ==}
+  '@harperfast/rocksdb-js-linux-arm64-glibc@2.17.0':
+    resolution: {integrity: sha512-zx1h/J67AkyAgblEEByPlitTqPTqLRsesEtSB9eoaykUfJhTQmsDEpyCCNqLdJxLylpU16cjezln3RMcuUbhOw==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [linux]
     libc: [glibc]
 
-  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.1':
-    resolution: {integrity: sha512-cqRKOc7SRc8cjdRR9YBwX1dvDohXamdWhZALpgHoKn0HSB73siTek3+6SKwaB9x7+BB3G9TT4PL1bRglfnzJTA==}
+  '@harperfast/rocksdb-js-linux-arm64-musl@2.17.0':
+    resolution: {integrity: sha512-u8yDFRM1uiOgoe9qTnvIZYRuIRZtiBuqrPKfzjkBI37AZEopj9Owa7XIarifc/1cP3LgL7sxPjuQwpldmV2oBw==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [linux]
     libc: [musl]
 
-  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.1':
-    resolution: {integrity: sha512-VOEk9CSEYOGGBZ1SYlcXYl+oa4vMYisdVazIhZtCtraIfILKBIMuXccRfjVkr+wxOHQsWRd5R7aqGcAyABR9wQ==}
+  '@harperfast/rocksdb-js-linux-x64-glibc@2.17.0':
+    resolution: {integrity: sha512-KuiYQzV+4rjYzGN45M8wLFwA43Hy4rDoNjqHLgJJkh1bDeR9XCsDwxT3DRvwAKG5yOkeTBSVxH/kGXSUelZcyw==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [linux]
     libc: [glibc]
 
-  '@harperfast/rocksdb-js-linux-x64-musl@2.16.1':
-    resolution: {integrity: sha512-RzlDhvMwn8GSfSmJO3dUdY3FevPhMncuYNE9TE9YspRJ5Z4RgujjsU22HGSTSR25Bkq/5Nmu3rEXvOmyY9D8Pg==}
+  '@harperfast/rocksdb-js-linux-x64-musl@2.17.0':
+    resolution: {integrity: sha512-2FMq4jE67ieS3jQAjlgeFXoOU97xfPUlJ5rYi3Tp7++2UrgQX8GLw0J/URyQmC1raFlU5Fal6OSyVcOtou/ggg==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [linux]
     libc: [musl]
 
-  '@harperfast/rocksdb-js-win32-arm64@2.16.1':
-    resolution: {integrity: sha512-ft0sMZewCFkKDPocKr1T5S0lJuTXDWgSmS3TPo8HGzImnrrIcY7nuX9spVpRjae2mYK1Z1TaQp2PsVb6ti+SDg==}
+  '@harperfast/rocksdb-js-win32-arm64@2.17.0':
+    resolution: {integrity: sha512-m8G6wX8dTmCpuezIJSif8US5WnbtLlSn6v0GnO25HVJ9pqf0ihQSytG8/5ZVWu6Wd7KIik5w4EVkeTJpI9pQ8Q==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [arm64]
     os: [win32]
 
-  '@harperfast/rocksdb-js-win32-x64@2.16.1':
-    resolution: {integrity: sha512-wi2wSBKVDYTfKVYKLYlRe4QbgACpHoi7AUHaVMoo3+X4VIx59pzHFVuoXQqalJgiggtpoibO6AUri0oNyZd18Q==}
+  '@harperfast/rocksdb-js-win32-x64@2.17.0':
+    resolution: {integrity: sha512-pKlYGOJqYDFfltl9Shgzhz5jaVxKA/aRE6O6aGemlTvAJmLrdI/QRtfB95fSUwTNXTRKxdJxa3bzLdAmPpJ0pQ==}
     engines: {node: ^22.18.0 || >=24.0.0}
     cpu: [x64]
     os: [win32]
@@ -1526,28 +1526,28 @@ snapshots:
 
   '@harperfast/extended-iterable@1.0.5': {}
 
-  '@harperfast/rocksdb-js-darwin-arm64@2.16.1':
+  '@harperfast/rocksdb-js-darwin-arm64@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-darwin-x64@2.16.1':
+  '@harperfast/rocksdb-js-darwin-x64@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-arm64-glibc@2.16.1':
+  '@harperfast/rocksdb-js-linux-arm64-glibc@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-arm64-musl@2.16.1':
+  '@harperfast/rocksdb-js-linux-arm64-musl@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-x64-glibc@2.16.1':
+  '@harperfast/rocksdb-js-linux-x64-glibc@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-linux-x64-musl@2.16.1':
+  '@harperfast/rocksdb-js-linux-x64-musl@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-win32-arm64@2.16.1':
+  '@harperfast/rocksdb-js-win32-arm64@2.17.0':
     optional: true
 
-  '@harperfast/rocksdb-js-win32-x64@2.16.1':
+  '@harperfast/rocksdb-js-win32-x64@2.17.0':
     optional: true
 
   '@jridgewell/resolve-uri@3.1.3': {}
