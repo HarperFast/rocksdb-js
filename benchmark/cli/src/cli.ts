@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { hideCommand } from './commands/hide.ts';
 import { runCommand } from './commands/run.ts';
 import { setupCommand } from './commands/setup.ts';
 import { statusCommand } from './commands/status.ts';
@@ -24,11 +25,15 @@ Commands:
               --out <dir>         where result files go (default: current directory)
               --timeout <min>     per-release deadline in minutes (default: 120)
   submit <file>  Submit a saved result file (--force: even if measured on battery)
+  hide <runId>   Hide one of your runs from status (--unhide: show it again)
   status    Submitted, missing and stale releases for this machine
-              --user <login>      someone else's runs (no token needed)
+              --user <login>      anyone's runs (needs no token)
               --all-profiles      every machine profile, not just this one
               --mode, --runtime   as for run
-  setup     Save a submission token
+  setup     Get a submission token: sign in on GitHub with the code it prints
+              (without a terminal, reads a token from stdin instead)
+              --revoke-all        revoke every token your account holds, signing out every
+                                  machine (recovers an account at its token limit)
   whoami    Show who the saved token belongs to
 
 Environment:
@@ -50,6 +55,7 @@ async function main(argv: string[]): Promise<number> {
 		allowPositionals: true,
 		options: {
 			'all-profiles': { type: 'boolean', default: false },
+			'revoke-all': { type: 'boolean', default: false },
 			force: { type: 'boolean', default: false },
 			help: { type: 'boolean', short: 'h', default: false },
 			missing: { type: 'boolean', default: false },
@@ -58,6 +64,7 @@ async function main(argv: string[]): Promise<number> {
 			runtime: { type: 'string', default: 'node' },
 			submit: { type: 'boolean', default: false },
 			timeout: { type: 'string', default: '120' },
+			unhide: { type: 'boolean', default: false },
 			user: { type: 'string' },
 			version: { type: 'string' },
 			versions: { type: 'string' },
@@ -100,6 +107,11 @@ async function main(argv: string[]): Promise<number> {
 				throw new Error('submit needs a result file');
 			}
 			return submitCommand(rest[0], paths, values.force);
+		case 'hide':
+			if (!rest[0]) {
+				throw new Error('hide needs a run id');
+			}
+			return hideCommand(rest[0], paths, !values.unhide);
 		case 'status':
 			return statusCommand(
 				{ user: values.user, allProfiles: values['all-profiles'], runtime, mode },
@@ -107,7 +119,7 @@ async function main(argv: string[]): Promise<number> {
 				paths
 			);
 		case 'setup':
-			return setupCommand(paths);
+			return setupCommand(paths, { revokeAll: values['revoke-all'] });
 		case 'whoami':
 			return whoamiCommand(paths);
 		default:

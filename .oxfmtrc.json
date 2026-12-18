@@ -17,7 +17,7 @@
     "sortSideEffects": false
   },
   "experimentalSortPackageJson": true,
-  "ignorePatterns": [],
+  "ignorePatterns": ["benchmark/app/package-lock.json"],
   "insertFinalNewline": true,
   "objectWrap": "preserve",
   "overrides": [

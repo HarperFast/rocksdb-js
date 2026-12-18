@@ -1,0 +1,414 @@
+/* Palette: the dataviz reference instance (categorical slots in fixed order, light and dark steps). */
+:root {
+	color-scheme: light;
+	--page: #f9f9f9;
+	--surface: #ffffff;
+	--text-primary: #191919;
+	--text-secondary: #666666;
+	--grid: #e7e7e7;
+	--axis: #c2c2c2;
+	--border: rgba(11, 11, 11, 0.1);
+	--good: #006c10;
+	--critical: #dc3c3d;
+	--series-1: #257de0;
+	--series-2: #f47230;
+	--series-3: #00b894;
+	--series-4: #f2a600;
+	--series-5: #ee7fac;
+	--series-6: #008a17;
+	--series-7: #6a4ce2;
+	--series-8: #ec4647;
+	font-family: system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+
+@media (prefers-color-scheme: dark) {
+	:root {
+		color-scheme: dark;
+		--page: #0b0b0b;
+		--surface: #191919;
+		--text-primary: #efefef;
+		--text-secondary: #9c9c9c;
+		--grid: #303030;
+		--axis: #474747;
+		--border: rgba(255, 255, 255, 0.1);
+		--good: #53c556;
+		--critical: #eb6263;
+		--series-1: #338ced;
+		--series-2: #e76624;
+		--series-3: #00a888;
+		--series-4: #d28e05;
+		--series-5: #e24d8b;
+		--series-6: #0aac23;
+		--series-7: #9887ef;
+		--series-8: #eb6263;
+	}
+}
+
+body {
+	margin: 0;
+	background: var(--page);
+	color: var(--text-primary);
+}
+
+.page-header,
+main {
+	max-width: 1280px;
+	margin: 0 auto;
+	padding: 0 24px;
+}
+
+h1 {
+	font-size: 24px;
+	margin: 24px 0 8px;
+}
+
+.subtitle {
+	color: var(--text-secondary);
+	max-width: 72ch;
+	line-height: 1.5;
+	margin: 0 0 16px;
+}
+
+.tabs {
+	display: flex;
+	gap: 4px;
+	border-bottom: 1px solid var(--grid);
+}
+
+.tabs a {
+	padding: 8px 12px;
+	color: var(--text-secondary);
+	text-decoration: none;
+	border-bottom: 2px solid transparent;
+}
+
+.tabs a[aria-current='page'] {
+	color: var(--text-primary);
+	border-bottom-color: var(--text-primary);
+	font-weight: 600;
+}
+
+.filters {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	margin: 16px 0 8px;
+}
+
+.filter {
+	display: flex;
+	flex-direction: column;
+	gap: 4px;
+	font-size: 13px;
+	color: var(--text-secondary);
+}
+
+.filter select {
+	font: inherit;
+	color: var(--text-primary);
+	background: var(--surface);
+	border: 1px solid var(--axis);
+	border-radius: 6px;
+	padding: 6px 8px;
+	max-width: 520px;
+}
+
+.status p {
+	margin: 4px 0;
+	font-size: 13px;
+	color: var(--text-secondary);
+}
+
+.status .error {
+	color: var(--critical);
+}
+
+.content {
+	margin: 16px 0 48px;
+	transition: opacity 120ms;
+}
+
+.content.loading {
+	opacity: 0.5;
+}
+
+.empty {
+	color: var(--text-secondary);
+}
+
+.chart-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(340px, 1fr));
+	gap: 16px;
+}
+
+.chart-card {
+	margin: 0;
+	padding: 12px 12px 8px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	min-width: 0;
+}
+
+.chart-title {
+	font-size: 14px;
+	font-weight: 600;
+	margin-bottom: 8px;
+	overflow-wrap: anywhere;
+}
+
+.chart-plot {
+	position: relative;
+}
+
+.chart {
+	display: block;
+	width: 100%;
+	height: auto;
+	overflow: visible;
+}
+
+.chart:focus-visible {
+	outline: 2px solid var(--series-1);
+	outline-offset: 2px;
+	border-radius: 4px;
+}
+
+.grid {
+	stroke: var(--grid);
+	stroke-width: 1;
+}
+
+.axis {
+	stroke: var(--axis);
+	stroke-width: 1;
+}
+
+.tick {
+	fill: var(--text-secondary);
+	font-size: 10px;
+	font-variant-numeric: tabular-nums;
+}
+
+.line {
+	fill: none;
+	stroke-width: 2;
+	stroke-linejoin: round;
+	stroke-linecap: round;
+}
+
+.band {
+	stroke: none;
+	fill-opacity: 0.1;
+}
+
+.marker {
+	stroke: var(--surface);
+	stroke-width: 2;
+}
+
+.crosshair {
+	stroke: var(--text-secondary);
+	stroke-width: 1;
+}
+
+.hit {
+	fill: transparent;
+}
+
+.line.series-1 {
+	stroke: var(--series-1);
+}
+.line.series-2 {
+	stroke: var(--series-2);
+}
+.line.series-3 {
+	stroke: var(--series-3);
+}
+.line.series-4 {
+	stroke: var(--series-4);
+}
+.line.series-5 {
+	stroke: var(--series-5);
+}
+.line.series-6 {
+	stroke: var(--series-6);
+}
+.line.series-7 {
+	stroke: var(--series-7);
+}
+.line.series-8 {
+	stroke: var(--series-8);
+}
+.band.series-1,
+.marker.series-1 {
+	fill: var(--series-1);
+}
+.band.series-2,
+.marker.series-2 {
+	fill: var(--series-2);
+}
+.band.series-3,
+.marker.series-3 {
+	fill: var(--series-3);
+}
+.band.series-4,
+.marker.series-4 {
+	fill: var(--series-4);
+}
+.band.series-5,
+.marker.series-5 {
+	fill: var(--series-5);
+}
+.band.series-6,
+.marker.series-6 {
+	fill: var(--series-6);
+}
+.band.series-7,
+.marker.series-7 {
+	fill: var(--series-7);
+}
+.band.series-8,
+.marker.series-8 {
+	fill: var(--series-8);
+}
+.key.series-1 {
+	background: var(--series-1);
+}
+.key.series-2 {
+	background: var(--series-2);
+}
+.key.series-3 {
+	background: var(--series-3);
+}
+.key.series-4 {
+	background: var(--series-4);
+}
+.key.series-5 {
+	background: var(--series-5);
+}
+.key.series-6 {
+	background: var(--series-6);
+}
+.key.series-7 {
+	background: var(--series-7);
+}
+.key.series-8 {
+	background: var(--series-8);
+}
+
+.key {
+	display: inline-block;
+	width: 12px;
+	height: 2px;
+	border-radius: 1px;
+	vertical-align: middle;
+	margin-right: 6px;
+}
+
+.legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 12px;
+	font-size: 12px;
+	color: var(--text-secondary);
+	margin-top: 4px;
+}
+
+.tooltip {
+	--x: 50%;
+	position: absolute;
+	top: 0;
+	left: var(--x);
+	transform: translateX(12px);
+	z-index: 1;
+	min-width: 180px;
+	max-width: 260px;
+	padding: 8px 10px;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 6px;
+	box-shadow: 0 2px 8px rgba(0, 0, 0, 0.12);
+	font-size: 12px;
+	pointer-events: none;
+}
+
+.tooltip.tooltip-left {
+	transform: translateX(calc(-100% - 12px));
+}
+
+.tooltip-title {
+	color: var(--text-secondary);
+	margin-bottom: 4px;
+}
+
+.tooltip-row {
+	margin-top: 4px;
+}
+
+.tooltip-value {
+	font-weight: 600;
+}
+
+.tooltip-detail {
+	display: block;
+	color: var(--text-secondary);
+	margin-left: 18px;
+}
+
+.chart-table {
+	margin-top: 4px;
+	font-size: 12px;
+	color: var(--text-secondary);
+}
+
+.chart-table table,
+.compare-table {
+	border-collapse: collapse;
+	font-variant-numeric: tabular-nums;
+}
+
+.chart-table th,
+.chart-table td {
+	padding: 2px 8px 2px 0;
+	text-align: left;
+}
+
+.compare-table {
+	width: 100%;
+	background: var(--surface);
+	border: 1px solid var(--border);
+	border-radius: 8px;
+	font-size: 14px;
+}
+
+.compare-table caption {
+	text-align: left;
+	color: var(--text-secondary);
+	font-size: 13px;
+	padding-bottom: 8px;
+}
+
+.compare-table th,
+.compare-table td {
+	padding: 8px 12px;
+	border-bottom: 1px solid var(--grid);
+	text-align: left;
+}
+
+.compare-table .number {
+	text-align: right;
+}
+
+.compare-table .benchmark {
+	overflow-wrap: anywhere;
+}
+
+.compare-table .faster {
+	color: var(--good);
+}
+
+.compare-table .slower {
+	color: var(--critical);
+}

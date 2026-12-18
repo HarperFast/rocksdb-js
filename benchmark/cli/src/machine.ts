@@ -1,7 +1,8 @@
 import { childEnv } from './config.ts';
 import { syncDirectory, writeNewFileSynced } from './fs.ts';
+import { computeProfileHash } from './rules.ts';
 import { spawnSync } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import {
 	closeSync,
 	existsSync,
@@ -150,24 +151,6 @@ export function mergePower(a: Machine['power'], b: Machine['power']): Machine['p
 		onAC: a.onAC === false || b.onAC === false ? false : (a.onAC ?? b.onAC),
 		lowPowerMode: a.lowPowerMode || b.lowPowerMode ? true : (a.lowPowerMode ?? b.lowPowerMode),
 	};
-}
-
-/**
- * The fields that make two machines comparable. The OS release and power state are recorded but
- * not hashed: an OS update or unplugging the laptop does not make it different hardware.
- */
-export function computeProfileHash(machine: Omit<Machine, 'profileHash' | 'machineId'>): string {
-	const profile = {
-		os: machine.os,
-		arch: machine.arch,
-		libc: machine.libc,
-		cpuModel: machine.cpuModel.trim(),
-		cpuCores: machine.cpuCores,
-		memoryGiB: Math.round(machine.memoryBytes / 1024 ** 3),
-		fsType: machine.storage.fsType,
-		device: machine.storage.device,
-	};
-	return createHash('sha256').update(JSON.stringify(profile)).digest('hex');
 }
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;

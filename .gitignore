@@ -22,3 +22,6 @@ benchmark/cli/.test-data-*
 
 # `rocksdb-js bench run` results, written to the current directory
 rocksdb-js-bench-*.json
+
+# benchmark/app local stand-in settings (test/dev-stubs.ts)
+benchmark/app/.dev/

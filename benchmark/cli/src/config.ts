@@ -6,8 +6,18 @@ import path from 'node:path';
 export const TOKEN_KEY = 'ROCKSDB_JS_BENCH_TOKEN';
 export const URL_KEY = 'ROCKSDB_JS_BENCH_URL';
 
-/** The results site. Unset until it is deployed; `ROCKSDB_JS_BENCH_URL` supplies it meanwhile. */
-const DEFAULT_SERVER_URL: string | undefined = undefined;
+/**
+ * The results site. Unset until it is deployed; `ROCKSDB_JS_BENCH_URL` supplies it meanwhile. The
+ * publish workflow refuses to publish unless this is an `https:` URL and `DEFAULT_GITHUB_CLIENT_ID`
+ * is set.
+ */
+export const DEFAULT_SERVER_URL: string | undefined = undefined;
+
+/**
+ * The client id of the GitHub App `setup` authorizes for `DEFAULT_SERVER_URL`. Pinned, so the
+ * default server cannot steer the device flow to another App; any other server supplies its own.
+ */
+export const DEFAULT_GITHUB_CLIENT_ID: string | undefined = undefined;
 
 export interface Paths {
 	configDir: string;
@@ -154,12 +164,27 @@ export function resolveCredentials(
 	if (env[TOKEN_KEY]) {
 		return { serverUrl, token: env[TOKEN_KEY], tokenWithheld: false, tokenFromEnv: true };
 	}
-	const savedToken = saved[TOKEN_KEY];
-	const savedOrigin = savedServerOrigin(saved[URL_KEY]);
-	if (savedToken && savedOrigin === serverUrl.origin) {
-		return { serverUrl, token: savedToken, tokenWithheld: false, tokenFromEnv: false };
+	const token = tokenForOrigin(saved, serverUrl);
+	if (token) {
+		return { serverUrl, token, tokenWithheld: false, tokenFromEnv: false };
 	}
-	return { serverUrl, token: undefined, tokenWithheld: Boolean(savedToken), tokenFromEnv: false };
+	return {
+		serverUrl,
+		token: undefined,
+		tokenWithheld: Boolean(saved[TOKEN_KEY]),
+		tokenFromEnv: false,
+	};
+}
+
+/** The token saved for `serverUrl`'s origin, whatever the environment holds. */
+export function savedToken(paths: Paths, serverUrl: URL): string | undefined {
+	return tokenForOrigin(readConfigFile(paths), serverUrl);
+}
+
+function tokenForOrigin(saved: Record<string, string>, serverUrl: URL): string | undefined {
+	return saved[TOKEN_KEY] && savedServerOrigin(saved[URL_KEY]) === serverUrl.origin
+		? saved[TOKEN_KEY]
+		: undefined;
 }
 
 /** A saved URL that no longer validates binds the saved token to nothing, so `setup` can replace it. */
