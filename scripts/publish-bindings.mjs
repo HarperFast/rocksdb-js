@@ -4,8 +4,10 @@
  * This script will publish all bindings in the `artifacts` directory as
  * separate target-specific packages to npm.
  *
+ * Authenticates with npm trusted publishing (GitHub Actions OIDC), so it must run in a job with
+ * `id-token: write` and each binding package must name publish.yml as its trusted publisher.
+ *
  * Required environment variables:
- * - NODE_AUTH_TOKEN: The npm token to use for authentication.
  * - TAG: The tag to use for the packages: `latest` or `next`.
  *
  * Optional environment variables:
@@ -13,7 +15,7 @@
  *   gate. Defaults to DEFAULT_TIMEOUT_MS in ./publish-bindings/npm-visibility.ts.
  *
  * @example
- * NODE_AUTH_TOKEN=... TAG=latest node scripts/publish-bindings.mjs
+ * TAG=latest node scripts/publish-bindings.mjs
  */
 
 import {
@@ -33,10 +35,6 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-
-if (!process.env.NODE_AUTH_TOKEN) {
-	throw new Error('NODE_AUTH_TOKEN environment variable is not set');
-}
 
 const timeoutMs = parseTimeoutMs(process.env.PUBLISH_VISIBILITY_TIMEOUT_MS);
 // Before the first publish: an unusable budget must not strand eight published bindings.
@@ -108,13 +106,9 @@ for (const target of Object.keys(bindings)) {
 			`${target} binding for [${name}](https://npmjs.com/package/${packageJson.name}).`
 	);
 	writeFileSync(join(tmpDir, 'package.json'), pkgJson, 'utf8');
-	writeFileSync(
-		join(tmpDir, '.npmrc'),
-		`//registry.npmjs.org/:_authToken=${process.env.NODE_AUTH_TOKEN}\n`
-	);
 
 	try {
-		execFileSync('pnpm', ['publish', '--access', 'public', '--tag', tag], {
+		execFileSync('pnpm', ['publish', '--access', 'public', '--provenance', '--tag', tag], {
 			cwd: tmpDir,
 			stdio: 'inherit',
 			env: { ...process.env, FORCE_COLOR: '1' },
