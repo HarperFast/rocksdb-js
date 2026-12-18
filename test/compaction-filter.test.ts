@@ -404,6 +404,29 @@ describe('Compaction filter', () => {
 			);
 		});
 
+		it('records no transaction log entry from an open refused for its filter', () =>
+			dbRunner(
+				{
+					dbOptions: [
+						{ ...raw, compactionFilter: { native: provider.filter(uniqueFilterId(), bothRules) } },
+					],
+				},
+				async ({ dbPath }) => {
+					expect(() =>
+						RocksDatabase.open(dbPath, {
+							...raw,
+							compactionFilter: { native: provider.filter(uniqueFilterId(), bothRules) },
+							transactionLogOptions: { later: { retention: '1h' } },
+						})
+					).toThrow(conflict);
+					// A recorded entry would refuse this different one for the same log.
+					RocksDatabase.open(dbPath, {
+						...raw,
+						transactionLogOptions: { later: { retention: '90d' } },
+					}).close();
+				}
+			));
+
 		it('lets an open column family with no filter take one from a later open', () =>
 			dbRunner(
 				{
