@@ -79,9 +79,10 @@ bool writeTransactionLogPurgeRecord(
 ) noexcept;
 
 /**
- * `remove_all(storePath)`, except that the record goes last: a deletion that stops part-way leaves
- * the record, whose absence would read as a store that predates it. With `keepRecord`, the record
- * and the directory stay. Throws filesystem_error.
+ * `remove_all(storePath)`, except that the log's policy (`txn.policy`) and then the record go last:
+ * a deletion that stops part-way leaves both, since an absent record reads as a store that predates
+ * it and an absent policy as a log on the database retention. With `keepRecord`, the record, the
+ * policy and the directory stay. Throws filesystem_error.
  */
 void removeTransactionLogStoreDirectory(const std::filesystem::path& storePath, bool keepRecord = false);
 

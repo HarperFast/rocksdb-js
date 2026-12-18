@@ -1269,6 +1269,8 @@ TEST_F(PurgeWatermarkTest, StoreDirectoryRemovalKeepsForeignFilesBehindALink) {
 	std::filesystem::create_directory(target / "9.txnlog");
 	std::ofstream(target / "9.txnlog" / "sentinel") << "x";
 	std::ofstream(target / "notes.txnlog") << "x";
+	std::ofstream(root / "elsewhere") << "x";
+	std::filesystem::create_symlink(root / "elsewhere", target / "txn.policy");
 	std::filesystem::create_directory_symlink(target, storePath);
 
 	rocksdb_js::removeTransactionLogStoreDirectory(storePath, /*keepRecord=*/true);
@@ -1283,6 +1285,8 @@ TEST_F(PurgeWatermarkTest, StoreDirectoryRemovalKeepsForeignFilesBehindALink) {
 	EXPECT_TRUE(std::filesystem::exists(target / "sentinel"));
 	EXPECT_TRUE(std::filesystem::exists(target / "9.txnlog" / "sentinel"));
 	EXPECT_TRUE(std::filesystem::exists(target / "notes.txnlog"));
+	EXPECT_TRUE(std::filesystem::is_symlink(target / "txn.policy"));
+	EXPECT_TRUE(std::filesystem::exists(root / "elsewhere"));
 #endif
 }
 

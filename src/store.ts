@@ -24,6 +24,7 @@ import {
 	NativeDatabase,
 	type NativeDatabaseOptions,
 	NativeIterator,
+	type NativeTransactionLogPolicy,
 	NativeTransaction,
 	stats,
 	supportedCompression,
@@ -221,11 +222,145 @@ export function normalizeCompression(option: CompressionOption | undefined): {
 }
 
 /**
+ * Settings for one named transaction log, given through the `transactionLogOptions` open option.
+ * They are recorded with the log, so they apply on every later open whether or not it names the
+ * log; a field left out keeps the value already recorded.
+ */
+export interface TransactionLogOptions {
+	/**
+	 * How long this log's files are kept: a duration string or a number of milliseconds. Must be
+	 * positive.
+	 */
+	retention?: number | string;
+
+	/** The target size of this log's files in bytes before rotation. */
+	maxSize?: number;
+
+	/**
+	 * The share of `retention` after which a file is rotated by age, from `0` (rotate by size only)
+	 * to `1`. `retention * (1 - maxAgeThreshold)` must be at least 1 ms.
+	 */
+	maxAgeThreshold?: number;
+}
+
+const TRANSACTION_LOG_OPTION_FIELDS = new Set(['retention', 'maxSize', 'maxAgeThreshold']);
+
+function rejectNaNRetention(retention: number | string | undefined): undefined {
+	if (typeof retention === 'number' && Number.isNaN(retention)) {
+		throw new RangeError('transactionLogRetention is not a duration: NaN');
+	}
+	return undefined;
+}
+
+/**
+ * Normalizes the public `transactionLogOptions` option into the array the native layer reads.
+ * Throws a `TypeError` for a malformed option and a `RangeError` for a value out of range. A log
+ * whose entry is `undefined` is left out, like a log the option does not name.
+ */
+export function normalizeTransactionLogOptions(
+	option: Record<string, TransactionLogOptions | null | undefined> | null | undefined
+): NativeTransactionLogPolicy[] | undefined {
+	if (option === undefined || option === null) {
+		return undefined;
+	}
+	const prototype = typeof option === 'object' ? Object.getPrototypeOf(option) : undefined;
+	if (prototype !== Object.prototype && prototype !== null) {
+		throw new TypeError('transactionLogOptions must be an object keyed by transaction log name');
+	}
+
+	const policies: NativeTransactionLogPolicy[] = [];
+	for (const name of Object.keys(option)) {
+		const entry = option[name] as unknown;
+		const label = `transactionLogOptions[${JSON.stringify(name)}]`;
+		if (entry === undefined) {
+			continue;
+		}
+		if (name.includes('\0')) {
+			throw new TypeError(`${label} is not a transaction log name: it contains a NUL character`);
+		}
+		if (entry === null) {
+			policies.push({ name, clear: true });
+			continue;
+		}
+		if (typeof entry !== 'object' || Array.isArray(entry)) {
+			throw new TypeError(
+				`${label} must be an object with retention, maxSize or maxAgeThreshold, or null`
+			);
+		}
+		// The entry's own enumerable fields, on no prototype: a field left out keeps the recorded
+		// value, so one inherited from the entry's prototype or Object.prototype must not be read as
+		// named.
+		const fields: Record<string, unknown> = Object.assign(Object.create(null), entry);
+		for (const field of Object.keys(fields)) {
+			if (!TRANSACTION_LOG_OPTION_FIELDS.has(field)) {
+				throw new TypeError(
+					`${label} has an unknown setting ${JSON.stringify(field)}; expected retention, maxSize or maxAgeThreshold`
+				);
+			}
+		}
+
+		const policy: NativeTransactionLogPolicy = { name };
+		const { retention, maxSize, maxAgeThreshold } = fields;
+		if (retention !== undefined) {
+			if (typeof retention !== 'number' && typeof retention !== 'string') {
+				throw new TypeError(`${label}.retention must be a duration string or a number`);
+			}
+			let retentionMs: number;
+			try {
+				retentionMs = typeof retention === 'number' ? retention : parseDuration(retention);
+			} catch {
+				throw new RangeError(`${label}.retention is not a duration: ${JSON.stringify(retention)}`);
+			}
+			if (!Number.isSafeInteger(retentionMs) || retentionMs < 1) {
+				throw new RangeError(
+					`${label}.retention must be a positive whole number of milliseconds; to keep a log from being purged by age, give it a long retention`
+				);
+			}
+			policy.retentionMs = retentionMs;
+		}
+		if (maxSize !== undefined) {
+			if (
+				typeof maxSize !== 'number' ||
+				!Number.isInteger(maxSize) ||
+				maxSize < constants.TRANSACTION_LOG_ENTRY_HEADER_SIZE ||
+				maxSize > 0xffff_ffff
+			) {
+				throw new RangeError(
+					`${label}.maxSize must be an integer from ${constants.TRANSACTION_LOG_ENTRY_HEADER_SIZE} to 4294967295 bytes`
+				);
+			}
+			policy.maxSize = maxSize;
+		}
+		if (maxAgeThreshold !== undefined) {
+			if (typeof maxAgeThreshold !== 'number' || !(maxAgeThreshold >= 0 && maxAgeThreshold <= 1)) {
+				throw new RangeError(`${label}.maxAgeThreshold must be a number between 0.0 and 1.0`);
+			}
+			policy.maxAgeThreshold = maxAgeThreshold;
+		}
+		if (
+			policy.retentionMs === undefined &&
+			policy.maxSize === undefined &&
+			policy.maxAgeThreshold === undefined
+		) {
+			throw new TypeError(
+				`${label} must set retention, maxSize or maxAgeThreshold, or be null to clear the log's recorded settings`
+			);
+		}
+		policies.push(policy);
+	}
+	return policies.length > 0 ? policies : undefined;
+}
+
+/**
  * Options for the `Store` class.
  */
 export interface StoreOptions extends Omit<
 	NativeDatabaseOptions,
-	'compression' | 'compressionLevel' | 'mode' | 'transactionLogRetentionMs'
+	| 'compression'
+	| 'compressionLevel'
+	| 'mode'
+	| 'transactionLogPolicies'
+	| 'transactionLogRetentionMs'
 > {
 	/**
 	 * The block/blob compression algorithm for this column family. Accepts an
@@ -355,6 +490,25 @@ export interface StoreOptions extends Omit<
 	 * @default '3d' (3 days)
 	 */
 	transactionLogRetention?: number | string;
+
+	/**
+	 * Retention, file size and age rotation for individual transaction logs, keyed by log name.
+	 * Each entry is recorded with its log and applies on every later open, including one that does
+	 * not pass this option. A field left out of an entry keeps its recorded value, or takes the
+	 * database-level option when nothing is recorded yet. `null` removes a log's recorded settings.
+	 * Read-only and secondary opens check each entry's own values and otherwise ignore this option.
+	 *
+	 * @example
+	 * ```typescript
+	 * const db = RocksDatabase.open('/path/to/database', {
+	 *   transactionLogOptions: {
+	 *     'tier-1m': { retention: '48h', maxSize: 4 * 1024 * 1024 },
+	 *     'tier-1h': { retention: '365d' },
+	 *   },
+	 * });
+	 * ```
+	 */
+	transactionLogOptions?: Record<string, TransactionLogOptions | null | undefined>;
 
 	// trackMetrics?: boolean;
 }
@@ -674,6 +828,11 @@ export class Store {
 	transactionLogRetention?: number | string;
 
 	/**
+	 * Per-log retention, file size and age rotation, keyed by log name.
+	 */
+	transactionLogOptions?: Record<string, TransactionLogOptions | null | undefined>;
+
+	/**
 	 * The path to the transaction logs directory.
 	 */
 	transactionLogsPath?: string;
@@ -773,6 +932,7 @@ export class Store {
 		this.transactionLogMaxAgeThreshold = options?.transactionLogMaxAgeThreshold;
 		this.transactionLogMaxSize = options?.transactionLogMaxSize;
 		this.transactionLogRetention = options?.transactionLogRetention;
+		this.transactionLogOptions = options?.transactionLogOptions;
 		this.transactionLogsPath = options?.transactionLogsPath;
 		this.timestampFloorLog = options?.timestampFloorLog;
 		this.verificationTable = options?.verificationTable;
@@ -1500,7 +1660,8 @@ export class Store {
 			transactionLogMaxSize: this.transactionLogMaxSize,
 			transactionLogRetentionMs: this.transactionLogRetention
 				? parseDuration(this.transactionLogRetention)
-				: undefined,
+				: rejectNaNRetention(this.transactionLogRetention),
+			transactionLogPolicies: normalizeTransactionLogOptions(this.transactionLogOptions),
 			transactionLogsPath: this.transactionLogsPath,
 			timestampFloorLog: this.timestampFloorLog,
 			verificationTable: this.verificationTable,

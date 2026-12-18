@@ -9,6 +9,7 @@
 #include "core/encoding.h"
 #include "core/platform.h"
 #include "transaction_log_file.h"
+#include "transaction_log_policy.h"
 
 namespace rocksdb_js {
 
@@ -229,8 +230,17 @@ void removeTransactionLogStoreDirectory(const std::filesystem::path& storePath, 
 		if (name == TRANSACTION_LOG_PURGE_RECORD_NAME) {
 			continue;
 		}
+		// Kept by a store that outlives this sweep, and otherwise removed after the segments: without
+		// it the next open would apply the database retention to whatever is left or written next.
+		if (name == TRANSACTION_LOG_POLICY_RECORD_NAME) {
+			continue;
+		}
+		// A record an open is staging for that store, which it renames into place next.
+		if (keepRecord && isTransactionLogPolicyFile(name)) {
+			continue;
+		}
 		uint32_t sequence = 0;
-		if (link && (entry.symlink_status().type() != std::filesystem::file_type::regular || (!parseTransactionLogSegmentName(name, sequence) && name != "txn.state" && name.rfind(TRANSACTION_LOG_PURGE_RECORD_NAME ".tmp-", 0) != 0))) {
+		if (link && (entry.symlink_status().type() != std::filesystem::file_type::regular || (!parseTransactionLogSegmentName(name, sequence) && name != "txn.state" && name.rfind(TRANSACTION_LOG_PURGE_RECORD_NAME ".tmp-", 0) != 0 && !isTransactionLogPolicyFile(name)))) {
 			continue;
 		}
 		others.push_back(entry.path());
@@ -240,6 +250,10 @@ void removeTransactionLogStoreDirectory(const std::filesystem::path& storePath, 
 	}
 	if (keepRecord) {
 		return;
+	}
+	auto policyPath = storePath / TRANSACTION_LOG_POLICY_RECORD_NAME;
+	if (!link || std::filesystem::symlink_status(policyPath).type() == std::filesystem::file_type::regular) {
+		std::filesystem::remove(policyPath);
 	}
 	std::filesystem::remove(storePath / TRANSACTION_LOG_PURGE_RECORD_NAME);
 	std::error_code rmdirError;

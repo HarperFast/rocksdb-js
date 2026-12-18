@@ -1253,6 +1253,11 @@ void TransactionLogFile::syncThrough(uint64_t generation) {
 	this->flushSyncHeld();
 }
 
+void TransactionLogFile::requireSync() {
+	std::lock_guard<std::mutex> lock(this->fileMutex);
+	++this->mutationGeneration;
+}
+
 uint64_t TransactionLogFile::markEntryAborted(uint32_t offset, double expectedTimestamp) {
 	std::lock_guard<std::mutex> lock(this->fileMutex);
 	if (this->readOnly) {

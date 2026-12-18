@@ -121,6 +121,14 @@ public:
 	const char* what() const noexcept override { return message.c_str(); }
 };
 
+/** A sync that could not open its file. Nothing was synced, so unlike a failed sync it can be repeated. */
+class TransactionLogSyncNotAttempted final : public std::exception {
+	std::string message;
+public:
+	explicit TransactionLogSyncNotAttempted(std::string msg) noexcept : message(std::move(msg)) {}
+	const char* what() const noexcept override { return message.c_str(); }
+};
+
 /**
  * How much of a failed append reached the file, derived from where the file
  * pointer ended up relative to the offset the batch started writing at.
@@ -461,6 +469,12 @@ struct TransactionLogFile final {
 	 * may have dropped the dirty page, so a retry must dirty it anew. Throws on a mismatch or I/O error.
 	 */
 	uint64_t markEntryAborted(uint32_t offset, double expectedTimestamp);
+
+	/**
+	 * Makes the next flush() sync this file even when it is closed and nothing is appended to it:
+	 * for a segment an earlier process may have left unsynced.
+	 */
+	void requireSync();
 
 	/** Syncs the file unless a sync since `generation` was reached already covers it. */
 	void syncThrough(uint64_t generation);

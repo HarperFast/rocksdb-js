@@ -1,6 +1,7 @@
 #ifndef __CORE_PLATFORM_H__
 #define __CORE_PLATFORM_H__
 
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -130,10 +131,16 @@ bool syncFile(const std::filesystem::path& path);
 /**
  * Persists a directory's entries (creations, renames, unlinks). A no-op on
  * Windows, where NTFS journals them. On POSIX, a filesystem that rejects fsync
- * on a directory (EINVAL/ENOTSUP) counts as success only when
- * `allowUnsupported` is set.
+ * on a directory (EINVAL/ENOTSUP/EOPNOTSUPP) counts as success only when
+ * `allowUnsupported` is set. `openErrno` receives the errno of a failed open,
+ * or 0. Nothing was synced then, so unlike after a failed sync a repeat of the
+ * call can still prove the entries durable; EACCES/EPERM is a directory this
+ * process may not open at all.
  */
-bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported);
+bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, int* openErrno = nullptr);
+
+/** Test seam; zero is inert. */
+extern std::atomic<int> directorySyncErrnoForTesting;
 
 void tryCreateDirectory(
 	const std::filesystem::path& path,

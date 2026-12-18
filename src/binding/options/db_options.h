@@ -2,10 +2,12 @@
 #define __DB_OPTIONS_H__
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 #include <thread>
+#include "transaction_log/transaction_log_policy.h"
 #include "rocksdb/compression_type.h"
 #include "rocksdb/statistics.h"
 
@@ -101,7 +103,9 @@ struct DBOptions final {
 	uint8_t statsLevel = rocksdb::StatsLevel::kExceptDetailedTimers;
 	float transactionLogMaxAgeThreshold = 0.75f;
 	uint32_t transactionLogMaxSize = DEFAULT_TRANSACTION_LOG_MAX_SIZE;
-	uint32_t transactionLogRetentionMs = 3 * 24 * 60 * 60 * 1000; // 3 days
+	// 0 turns retention off. 64-bit: 32 bits wrap at 49.7 days.
+	uint64_t transactionLogRetentionMs = 3ULL * 24 * 60 * 60 * 1000; // 3 days
+	std::map<std::string, TransactionLogPolicyRequest> transactionLogPolicies;
 	std::string transactionLogsPath;
 	std::string transactionLogsDisplayPath;
 	std::string timestampFloorLog;

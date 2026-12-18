@@ -1,6 +1,7 @@
 #include "transaction_log/transaction_log_validation.h"
 #include "transaction_log/transaction_log_file.h"     // header/entry size constants
 #include "transaction_log/transaction_log_recovery.h" // scanTransactionLogForRecovery
+#include "transaction_log/transaction_log_policy.h"
 #include "transaction_log/transaction_log_purge_record.h"
 #include "core/encoding.h"                            // readDoubleBE / readUint32BE
 #include "core/exception.h"
@@ -225,6 +226,14 @@ TransactionLogStoreValidation validateTransactionLogStore(
 		}
 		if (filename == TRANSACTION_LOG_PURGE_RECORD_NAME) {
 			hasPurgeRecord = true;
+			continue;
+		}
+		if (filename == TRANSACTION_LOG_POLICY_RECORD_NAME) {
+			TransactionLogPolicy policy;
+			if (readTransactionLogPolicyRecord(path, policy) != TransactionLogPolicyRecordState::Valid) {
+				store.warnings.push_back(std::string(TRANSACTION_LOG_POLICY_RECORD_NAME) +
+					" holds no valid policy; automatic retention for this log is on hold until an open replaces or clears it");
+			}
 			continue;
 		}
 
