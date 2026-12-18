@@ -77,6 +77,14 @@ double getSteadyClockNow();
 std::filesystem::path resolveIdentityPath(const std::string& path);
 
 /**
+ * Keeps the module (addon, shared library or executable) that contains
+ * `address` loaded for the rest of the process. Node unloads a worker's addons
+ * when the worker exits, so code another thread can still call has to be
+ * pinned first. Returns false when the module cannot be found or pinned.
+ */
+bool pinModuleContaining(const void* address);
+
+/**
  * True when `child` is `parent` itself or lives underneath it. Both arguments
  * should already be resolved (see `resolveIdentityPath`). Existing paths are
  * compared by filesystem identity (`equivalent()` over the child's ancestors),

@@ -73,6 +73,9 @@ Creates a new database instance.
     `writeBufferSize`, this applies to every column family when a database is first opened in the
     process and to column families created later; a column family that is already open keeps its
     setting.
+  - `compactionFilter: { native?, readBlobValues? }` Lets RocksDB remove the records that another
+    native addon reports removable, while it compacts this column family. Off unless set. See
+    [Compaction Filter](#compaction-filter).
   - `compression: string | { algorithm: string, level?: number }` The block/blob compression
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
     `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an `algorithm` and an
@@ -747,10 +750,12 @@ database path can be performed at a time.
   - `end?: Key` The end key of the range to compact.
   - `bottommost?: boolean` Also compact the bottommost level, rewriting every file in range. RocksDB
     skips that level by default when no compaction filter is installed, and it holds most of the
-    data — so an ordinary compaction leaves it untouched. Because a changed
-    [`compression`](#compression) algorithm governs only newly written files, this is the way to
-    re-encode data that already exists. It rewrites the whole range regardless of whether RocksDB
-    considers it worthwhile, so it costs as much as the data is large. Defaults to `false`.
+    data — so an ordinary compaction leaves it untouched. (On a column family with
+    [`compactionFilter`](#compaction-filter) `native` filter, an ordinary compaction does rewrite
+    it.) Because a changed [`compression`](#compression) algorithm governs only newly written files,
+    this is the way to re-encode data that already exists. It rewrites the whole range regardless of
+    whether RocksDB considers it worthwhile, so it costs as much as the data is large. Defaults to
+    `false`.
 
 ```typescript
 await db.compact();
@@ -2192,6 +2197,44 @@ if (supportedCompression.includes('zstd')) {
 	// safe to open with { compression: 'zstd' }
 }
 ```
+
+## Compaction Filter
+
+The `compactionFilter` option lets RocksDB remove dead records during compaction, so the application
+does not have to scan for them. It is off by default. rocksdb-js does not know which records are
+dead: another native addon in the process supplies a C function that returns the time after which a
+value may be removed, and rocksdb-js calls it for each value a compaction rewrites. The interface,
+what each side must guarantee, and how snapshots are handled are described in
+[docs/compaction-filter.md](docs/compaction-filter.md).
+
+```typescript
+import { recordFilter } from 'my-provider-addon';
+
+const db = RocksDatabase.open('/path/to/db', {
+	name: 'sessions',
+	compactionFilter: { native: recordFilter },
+});
+```
+
+- `native?: object` The provider addon's record filter: a Node-API external for a
+  `rocksdb_js_record_filter_v1`, declared in `include/rocksdb_js_record_filter.h`. Anything else
+  throws a `TypeError`. Without it nothing is removed.
+- `readBlobValues?: boolean` Also ask about values of 2 KB and more, which costs a blob read each.
+  Defaults to `false`, which keeps them.
+
+The open that first opens a database in the process must pass `compactionFilter` (an empty object is
+enough) before any of its column families can use one; a later request throws
+`ERR_COMPACTION_FILTER_UNAVAILABLE`. The filter is not stored in the database, so pass it on every
+open. An open with a different filter or `readBlobValues` for a column family that another handle
+has open with a filter throws `ERR_COMPACTION_FILTER_CONFLICT`. Read-only and secondary opens ignore
+the option.
+
+rocksdb-js compares that time with a cutoff that never passes the moment the oldest open snapshot
+was taken. So, while the provider's rules do not change, a record that was live when the snapshot
+was taken is not removed while it is open. A rule change, or a compaction that got its answers
+before one, can remove such a record: see
+[what rocksdb-js guarantees](docs/compaction-filter.md#what-rocksdb-js-guarantees). A column family
+opened with `db.use()` does not inherit the filter.
 
 ## Exclusive Locking
 

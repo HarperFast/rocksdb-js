@@ -3,6 +3,7 @@
 #include <atomic>
 #include <cmath>
 #include <limits>
+#include <mutex>
 #include <sstream>
 #include "database/database.h"
 #include "database/db_handle.h"
@@ -402,7 +403,8 @@ napi_value Database::Compact(napi_env env, napi_callback_info info) {
 						// awaited by DBHandle::close()'s async-work drain; the
 						// descriptor token is not armed until beginClose(), which a
 						// self-close does not reach until after that drain returns
-						&state->handle->compactCancelRequested
+						&state->handle->compactCancelRequested,
+						true
 					);
 				}
 			});
@@ -505,7 +507,8 @@ napi_value Database::CompactSync(napi_env env, napi_callback_info info) {
 			bottommost,
 			// synchronous: drained by finishClose(), which beginClose() arms
 			// the descriptor token ahead of
-			&(*dbHandle)->descriptor->compactCancelRequested
+			&(*dbHandle)->descriptor->compactCancelRequested,
+			true
 		),
 		"Compact failed"
 	);
@@ -2574,6 +2577,11 @@ napi_value Database::ListLogs(napi_env env, napi_callback_info info) {
 	return (*dbHandle)->descriptor->listTransactionLogStores(env);
 }
 
+static constexpr napi_type_tag RECORD_FILTER_TAG = {
+	ROCKSDB_JS_RECORD_FILTER_TAG_LOWER,
+	ROCKSDB_JS_RECORD_FILTER_TAG_UPPER
+};
+
 /**
  * Reads `transactionLogPolicies`, the array the TS layer builds from `transactionLogOptions`: one
  * `{ name, clear }` or `{ name, retentionMs?, maxSize?, maxAgeThreshold? }` per log. Every number is
@@ -2720,6 +2728,31 @@ static bool readTransactionLogPolicies(
 	return true;
 }
 
+static napi_status isOwnEnumerableKey(napi_env env, napi_value object, napi_value key, bool& result) {
+	napi_value keys;
+	uint32_t keyCount = 0;
+	result = false;
+	napi_status status = ::napi_get_all_property_names(
+		env,
+		object,
+		napi_key_own_only,
+		static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
+		napi_key_numbers_to_strings,
+		&keys
+	);
+	if (status == napi_ok) {
+		status = ::napi_get_array_length(env, keys, &keyCount);
+	}
+	for (uint32_t i = 0; status == napi_ok && !result && i < keyCount; ++i) {
+		napi_value candidate;
+		status = ::napi_get_element(env, keys, i, &candidate);
+		if (status == napi_ok) {
+			status = ::napi_strict_equals(env, candidate, key, &result);
+		}
+	}
+	return status;
+}
+
 /**
  * Opens the RocksDB database. This must be called before any data methods are called.
  */
@@ -2826,6 +2859,90 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 			"compressionForAllColumnFamilies requires an explicit compression option"
 		);
 		return nullptr;
+	}
+
+	// Repeats the TypeScript layer's checks for a caller of the binding itself,
+	// and makes the ones only native code can: the type tag and the struct.
+	{
+		napi_value filter;
+		napi_valuetype filterType;
+		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "compactionFilter", &filter));
+		NAPI_STATUS_THROWS(::napi_typeof(env, filter, &filterType));
+		if (filterType == napi_object) {
+			bool isArray = false;
+			NAPI_STATUS_THROWS(::napi_is_array(env, filter, &isArray));
+			if (isArray) {
+				::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
+				return nullptr;
+			}
+
+			const rocksdb_js_record_filter_v1* native = nullptr;
+			bool readBlobValues = false;
+			napi_value keys;
+			uint32_t keyCount = 0;
+			// Own keys only: nothing a prototype carries can name a filter.
+			NAPI_STATUS_THROWS(::napi_get_all_property_names(
+				env,
+				filter,
+				napi_key_own_only,
+				static_cast<napi_key_filter>(napi_key_enumerable | napi_key_skip_symbols),
+				napi_key_numbers_to_strings,
+				&keys
+			));
+			NAPI_STATUS_THROWS(::napi_get_array_length(env, keys, &keyCount));
+			for (uint32_t i = 0; i < keyCount; ++i) {
+				napi_value key;
+				napi_value value;
+				napi_valuetype type;
+				std::string name;
+				NAPI_STATUS_THROWS(::napi_get_element(env, keys, i, &key));
+				NAPI_STATUS_THROWS(rocksdb_js::getString(env, key, name));
+				if (name != "native" && name != "readBlobValues") {
+					::napi_throw_type_error(env, nullptr, ("Unknown compactionFilter option \"" + name + "\"").c_str());
+					return nullptr;
+				}
+				// A getter read earlier in this loop can have removed or hidden this
+				// key, and the read below would then find a prototype's or a hidden one.
+				bool current = false;
+				NAPI_STATUS_THROWS(isOwnEnumerableKey(env, filter, key, current));
+				if (!current) {
+					continue;
+				}
+				NAPI_STATUS_THROWS(::napi_get_property(env, filter, key, &value));
+				NAPI_STATUS_THROWS(::napi_typeof(env, value, &type));
+				if (type == napi_undefined) {
+					continue;
+				}
+				if (name == "readBlobValues") {
+					if (type != napi_boolean) {
+						::napi_throw_type_error(env, nullptr, "compactionFilter.readBlobValues must be a boolean");
+						return nullptr;
+					}
+					NAPI_STATUS_THROWS(::napi_get_value_bool(env, value, &readBlobValues));
+					continue;
+				}
+
+				bool tagged = false;
+				void* data = nullptr;
+				if (type == napi_external) {
+					NAPI_STATUS_THROWS(::napi_check_object_type_tag(env, value, &RECORD_FILTER_TAG, &tagged));
+				}
+				if (!tagged) {
+					::napi_throw_type_error(env, nullptr, "compactionFilter.native must be the record filter external its provider returned");
+					return nullptr;
+				}
+				NAPI_STATUS_THROWS(::napi_get_value_external(env, value, &data));
+				native = static_cast<const rocksdb_js_record_filter_v1*>(data);
+				if (const char* rejection = recordFilterRejection(native)) {
+					::napi_throw_type_error(env, nullptr, (std::string("compactionFilter.native ") + rejection).c_str());
+					return nullptr;
+				}
+			}
+			dbHandleOptions.compactionFilter = RecordCompactionRules(native, readBlobValues);
+		} else if (filterType != napi_undefined && filterType != napi_null) {
+			::napi_throw_type_error(env, nullptr, "compactionFilter must be an object");
+			return nullptr;
+		}
 	}
 
 	// statistics

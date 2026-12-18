@@ -52,6 +52,7 @@
 			'target_name': 'rocksdb-js',
 			'include_dirs': [
 				'deps/rocksdb/include',
+				'include',
 				'src/binding',
 			],
 			'sources': [
@@ -62,6 +63,7 @@
 				'src/binding/core/debug.cpp',
 				'src/binding/core/open_status.cpp',
 				'src/binding/core/platform.cpp',
+				'src/binding/core/record_compaction_filter.cpp',
 				'src/binding/core/file_lock.cpp',
 				'src/binding/core/verification_table.cpp',
 				'src/binding/core/wbm_stall_watchdog.cpp',
@@ -239,6 +241,7 @@
 			'dependencies': ['deps/gtest.gyp:gtest_main'],
 			'include_dirs': [
 				'deps/rocksdb/include',
+				'include',
 				'src/binding',
 				'deps/googletest/googletest/include',
 				'deps/googletest/googlemock/include',
@@ -250,6 +253,7 @@
 				'src/binding/core/debug.cpp',
 				'src/binding/core/open_status.cpp',
 				'src/binding/core/platform.cpp',
+				'src/binding/core/record_compaction_filter.cpp',
 				'src/binding/core/file_lock.cpp',
 				'src/binding/core/verification_table.cpp',
 				'src/binding/core/wbm_stall_watchdog.cpp',
@@ -263,6 +267,7 @@
 				'src/binding/transaction_log/transaction_log_validation.cpp',
 				'test/native/event_emitter_stub.cc',
 				'test/native/rocksdb_version_test.cc',
+				'test/native/record_compaction_filter_test.cc',
 				'test/native/backup_disk_space_test.cc',
 				'test/native/backup_verify_tables_test.cc',
 				'test/native/assert_fatal_test.cc',

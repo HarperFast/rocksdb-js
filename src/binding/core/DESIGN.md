@@ -115,3 +115,76 @@ keeps it on `ColumnFamilyDescriptor`:
   stale.
 
 `test/verification-table.test.ts` (`participation is per column family`) covers both.
+
+## Record compaction filter
+
+`record_compaction_filter.{h,cpp}` removes the records another addon's `removable_after` function
+reports due during compaction. The user-facing contract, including what the provider must guarantee,
+is `docs/compaction-filter.md`; these are the constraints the code cannot state.
+
+- **The decision is a foreign function called with no JS environment.** `compactionFilter.native` is
+  a `rocksdb_js_record_filter_v1*` (`include/rocksdb_js_record_filter.h`; a provider keeps its own
+  copy of the same declarations) carried in a type-tagged external; `openDatabase` checks the tag
+  and `recordFilterRejection()`. `RecordCompactionRules` copies `removable_after` and `ctx` at that
+  open and keeps the struct pointer only as the filter's identity, so no compaction reads the
+  struct. A compaction can outlive every handle and the env that passed the filter, and Node unloads
+  an addon when the last env that loaded it exits, so `DBRegistry::OpenDB` pins the module
+  containing the function (`pinRecordFilterModule()`) as its last fallible step before it publishes
+  a filter. An open that is refused or fails therefore pins nothing. `ctx` is opaque, so memory it
+  points to in another module is the provider's to keep.
+- **The provider returns a time and never sees the cutoff.** `FilterV3` removes only when the result
+  is finite and less than the compaction's cutoff, so the comparison that protects snapshots is
+  ours. A callback that took the cutoff and returned keep/remove would make every provider repeat
+  that comparison correctly.
+- **A filter's identity is its struct address** (`RecordCompactionRules::operator==`), which is what
+  the open-conflict check compares; a null `native` is the empty rules that remove nothing.
+- **The cutoff is bounded by the oldest snapshot.** RocksDB calls a filter on the newest version of
+  a key with no sequence number and ignores snapshots, so no filter can tell which snapshots see a
+  value, and none can exclude a snapshot taken after its compaction started.
+  `resolveCompactionCutoffMs()` uses `min(now, oldest snapshot time)`, with the clock read before
+  the snapshot list in `CreateCompactionFilter`: a snapshot the read misses was registered after
+  `now`, though RocksDB sampled its recorded time before registering it. A removed value had
+  therefore already expired when every snapshot that can read the output was taken, provided the
+  wall clock did not step backward in between and the provider did not change the rule values behind
+  `ctx`: a change can make a value's time earlier, and it does not recall an answer a running
+  compaction already has. `rocksdb.oldest-snapshot-time` is 0 both for "no snapshot" and for a
+  snapshot whose clock read failed, so 0 is trusted only with `rocksdb.num-snapshots` at 0;
+  otherwise the compaction runs unfiltered.
+- **The factory holds the root `DB*` and nothing of ours.** `CreateCompactionFilter` runs on
+  compaction threads that `finishClose()` waits for, so a `DBDescriptor` reference there would skip
+  a last-handle purge (AGENTS invariant 6, the listener case). The root DB outlives its own
+  compaction threads. The pointer is published after `DB::Open` returns; a compaction that starts
+  earlier, or before a column family's rules are set, gets no filter.
+- **One factory per database, installed at `DB::Open`.** `compaction_filter_factory` is immutable
+  and RocksDB opens every existing family in the first open, so the factory goes into the base
+  column-family options when that open carries `compactionFilter`, and rules are kept in it per
+  column-family id. A non-null factory makes `Compaction::IsTrivialMove` refuse trivial moves in
+  manual compactions, which is why it is not installed unconditionally. It also changes two defaults
+  that `DBDescriptor` turns back off: `periodic_compaction_seconds` becomes 30 days for every family
+  (set to 0 in `open`), and `kIfHaveCompactionFilter` rewrites the bottommost level (`compactRange`
+  passes `kSkip` unless it is a caller's own compaction of a family with rules).
+- **Rules are published as `DBRegistry::OpenDB`'s last step**, past its last throw, so a failed
+  native open never changes what a compaction removes. `reserveRules()` allocates before the handle
+  attaches so that step cannot throw, under `columnsMutex` and only for a family still registered,
+  because `retireColumnFamily` forgets a dropped family's rules under the same mutex. Rules that
+  remove something can change only while no handle has the column family open; each subcompaction
+  copies its rules and fixes its cutoff when RocksDB creates its filter. That is the registered
+  filter (`RecordCompactionRules`); the values a provider keeps behind `ctx` are its own and can
+  change at any time, with no fence from us.
+- **A removal is a write with no write intent**, so it breaks "every write of a key invalidates its
+  slot" (Who may publish). The listener therefore sweeps the table (`settleAllSlots()`) in
+  `OnCompactionCompleted`, which runs after the output is visible, when a job of that family removed
+  something. A filter is given no job id, so the removal is attributed through the thread: RocksDB
+  runs a subcompaction's filter calls between `OnSubcompactionBegin` and `OnSubcompactionCompleted`
+  on one thread (`CompactionJob::ProcessLocalKeyValueCompaction`), and the completed callback
+  carries the job id that `OnCompactionCompleted` later reports. Re-check that on a RocksDB upgrade.
+  If recording a job id throws, `attributionLost` latches and every later successful job of that
+  database sweeps until its factory is destroyed: it sweeps too often, never too seldom. RocksDB
+  skips the callbacks during shutdown, when the database's slots stop matching anyway (a reopen has
+  a new `vtEpoch`).
+
+`test/native/record_compaction_filter_test.cc` covers the dispatch to `removable_after`, the
+comparison and the cutoff; `test/compaction-filter.test.ts` covers the option checks, the open
+rules, real compactions under a snapshot and a provider loaded only by a worker that has exited,
+against the provider addons in `test/fixtures/record-filter-provider/` (built by
+`test/global-setup.ts`).
