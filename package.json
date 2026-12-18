@@ -16,7 +16,10 @@
   },
   "files": [
     "dist",
-    "docs"
+    "docs/backups.md",
+    "docs/performance/multi-get.md",
+    "docs/stats.md",
+    "docs/transaction-log.md"
   ],
   "type": "module",
   "main": "./dist/index.cjs",
