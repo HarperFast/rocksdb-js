@@ -1,6 +1,7 @@
 import { RocksDatabase } from '../src/index.ts';
 import { dbRunner, generateDBPath } from './lib/util.ts';
-import { rmSync } from 'node:fs';
+import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
 const largeValue = 'x'.repeat(10_000);
@@ -58,15 +59,39 @@ describe('minBlobSize', () => {
 		const path = generateDBPath();
 		paths.push(path);
 		const records = RocksDatabase.open(path, { name: 'records' });
-		const plain = RocksDatabase.open(path);
 		try {
-			const { algorithm } = plain.compression;
-			const explicit = RocksDatabase.open(path, { compression: algorithm });
-			explicit.close();
+			const plain = RocksDatabase.open(path);
+			try {
+				const { algorithm } = plain.compression;
+				RocksDatabase.open(path, { compression: algorithm }).close();
+			} finally {
+				plain.close();
+			}
 		} finally {
-			plain.close();
 			records.close();
 		}
+	});
+
+	it('should keep the default blob GC cutoff for a blob family created after an open without it', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		const plain = RocksDatabase.open(path);
+		try {
+			RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
+		} finally {
+			plain.close();
+		}
+		const optionsFile = readdirSync(path)
+			.filter((f) => f.startsWith('OPTIONS-'))
+			.sort()
+			.at(-1)!;
+		const stanzas = readFileSync(join(path, optionsFile), 'utf8').split('[CFOptions ');
+		const cutoff = (cf: string) =>
+			stanzas
+				.find((s) => s.startsWith(`"${cf}"`))
+				?.match(/blob_garbage_collection_age_cutoff=([\d.]+)/)?.[1];
+		expect(Number(cutoff('default'))).toBe(1);
+		expect(Number(cutoff('blobs'))).toBe(0.25);
 	});
 
 	it('should store every value in blob files at 0', () =>

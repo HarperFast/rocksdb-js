@@ -697,14 +697,14 @@ per timer tick.
 
 **Known issue ([#1189](https://github.com/HarperFast/rocksdb-js/issues/1189)):** a RocksDB bug can
 stop a secondary from picking up flushed data. It applies only when the primary writes blob files
-(`minBlobSize`, or blob files left from an earlier open that set it). If the primary deletes a blob
-file the secondary never saw while an older blob file is still in use, every later catch-up succeeds
-but brings in nothing the primary has flushed since. The secondary keeps replaying the primary's
-WAL, so it can show newer unflushed writes while older flushed ones are missing, and it keeps those
-replayed memtables in memory (the `rocksdb.num-immutable-mem-table` stat from `db.getStats()` can
-grow with each primary flush). Reopening the secondary does not help: it is just as stale, and it
-loses what it had replayed from the WAL. Two things on the primary clear it, after which the next
-catch-up advances:
+(`minBlobSize`, or blob files still live from an earlier open that set it or from a release before
+this option, which always wrote them). If the primary deletes a blob file the secondary never saw
+while an older blob file is still in use, every later catch-up succeeds but brings in nothing the
+primary has flushed since. The secondary keeps replaying the primary's WAL, so it can show newer
+unflushed writes while older flushed ones are missing, and it keeps those replayed memtables in
+memory (the `rocksdb.num-immutable-mem-table` stat from `db.getStats()` can grow with each primary
+flush). Reopening the secondary does not help: it is just as stale, and it loses what it had
+replayed from the WAL. Two things on the primary clear it, after which the next catch-up advances:
 
 - Closing and reopening the primary database, which writes a new MANIFEST without the dropped file.
   Every handle on that path in the process must close first (all column families and

@@ -1122,10 +1122,12 @@ void DBRegistry::OpenDB(
 					if (options.compressionLevel) {
 						requested += " (level " + std::to_string(*options.compressionLevel) + ")";
 					}
+					std::string blob = current.enable_blob_files
+						? "blob " + rocksdb_js::compressionNameFromType(current.blob_compression_type) + ", "
+						: "";
 					throw rocksdb_js::DBException(
 						"Column family \"" + name + "\" is already open with compression \"" +
-						rocksdb_js::compressionNameFromType(current.compression) + " (blob " +
-						rocksdb_js::compressionNameFromType(current.blob_compression_type) + ", level " +
+						rocksdb_js::compressionNameFromType(current.compression) + " (" + blob + "level " +
 						std::to_string(current.compression_opts.level) + ")\"; cannot reopen it with \"" +
 						requested + "\""
 					);

@@ -15,8 +15,8 @@ type Record = { key: number; value: unknown };
 
 // Compressible, realistic-ish JSON records: repetitive text compresses well,
 // which is what makes the algorithm differences observable. Values exceed
-// `minBlobSize` (2 KB, the fixed threshold of releases before that option) so
-// blob-file compression is exercised alongside SST block compression.
+// `minBlobSize` so blob-file compression is exercised alongside SST block
+// compression; 2048 matches the fixed threshold of older releases being compared.
 function makeRecords(count: number): Record[] {
 	const filler = 'the quick brown fox jumps over the lazy dog '.repeat(48);
 	const records: Record[] = [];

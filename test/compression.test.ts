@@ -716,9 +716,8 @@ describe('Compression', () => {
 		it.skipIf(!realCompressor)(
 			'governs blob output too: a large value written after setCompression compresses smaller',
 			() => {
-				// Values >= minBlobSize are routed to blob files, whose compression
-				// is a SEPARATE field (blob_compression_type) from the SST block algorithm —
-				// this must cross that threshold or it never exercises that field at all.
+				// Blob compression is a SEPARATE field (blob_compression_type) from the SST
+				// block algorithm, so the value must be large enough to go to a blob file.
 				const path = tempPath();
 				const db = RocksDatabase.open(path, { compression: 'none', minBlobSize: 2048 });
 				try {

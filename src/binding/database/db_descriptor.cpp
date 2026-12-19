@@ -249,9 +249,9 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 	// The default age cutoff (0.25) leaves the newest blob files to a later
 	// rewrite that, with blob files off, never comes.
 	cfOptions.enable_blob_garbage_collection = true;
-	if (!options.minBlobSize) {
-		cfOptions.blob_garbage_collection_age_cutoff = 1.0;
-	}
+	// Set either way: a family created later starts from the first open's options.
+	cfOptions.blob_garbage_collection_age_cutoff =
+		options.minBlobSize ? rocksdb::ColumnFamilyOptions().blob_garbage_collection_age_cutoff : 1.0;
 	cfOptions.write_buffer_size = static_cast<size_t>(options.writeBufferSize);
 	cfOptions.arena_block_size = resolveArenaBlockSize(options, writeBufferManagerBudget);
 	cfOptions.max_write_buffer_number = options.maxWriteBufferNumber;

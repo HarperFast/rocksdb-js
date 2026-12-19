@@ -119,8 +119,7 @@ struct DBOptions final {
 	uint64_t arenaBlockSize = 0;
 	// Whole-key SST filter size; 0 = no filter (see `buildColumnFamilyOptions`).
 	double bloomFilterBitsPerKey = 10.0;
-	// Values at least this many bytes are stored in blob files; `std::nullopt`
-	// stores every value inline in SSTs (see `buildColumnFamilyOptions`).
+	// `std::nullopt` = no blob files (see `buildColumnFamilyOptions`).
 	std::optional<uint64_t> minBlobSize;
 	// Opt-in per-CF flag enabling Verification Table slot locking/tracking for
 	// this column family's writes (see core/verification_table.h).
@@ -132,7 +131,7 @@ struct DBOptions final {
 	// fills this in: the caller's explicit choice, or the LZ4 default when the
 	// build supports it (else `std::nullopt` = RocksDB's own default, Snappy when
 	// linked else none). Applied to both `ColumnFamilyOptions::compression` (SST
-	// blocks) and `blob_compression_type` (large values stored as blobs), which
+	// blocks) and `blob_compression_type` (values stored as blobs, see `minBlobSize`), which
 	// otherwise defaults to no compression. Compression is a dynamically-
 	// changeable option: on reopen the new algorithm governs subsequently written
 	// SST/blob files; existing files keep their original compression until
