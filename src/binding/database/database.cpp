@@ -2880,7 +2880,6 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "noBlockCache", dbHandleOptions.noBlockCache));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "readOnly", dbHandleOptions.readOnly));
 
-	// Typeof-gated: napi_get_value_bool would coerce 0 or "false" into a value.
 	bool hasAdviseRandomOnOpen = false;
 	NAPI_STATUS_THROWS(::napi_has_named_property(env, options, "adviseRandomOnOpen", &hasAdviseRandomOnOpen));
 	if (hasAdviseRandomOnOpen) {

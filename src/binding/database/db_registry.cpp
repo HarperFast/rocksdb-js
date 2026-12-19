@@ -987,7 +987,7 @@ void DBRegistry::OpenDB(
 				);
 			}
 
-			// max_log_file_size, info_log_level and advise_random_on_open are DB-wide (`DBOptions`) settings
+			// max_log_file_size and info_log_level are DB-wide (`DBOptions`) settings
 			// fixed at first open; the process-global descriptor is reused across
 			// handles/envs, so a second open can't change them. Reject an explicitly
 			// different request rather than silently ignore it — but let a plain

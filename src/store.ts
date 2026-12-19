@@ -865,8 +865,10 @@ export class Store {
 	bloomFilterBitsPerKey?: number;
 
 	/**
-	 * Whether RocksDB hints random access when it opens table and blob files;
-	 * unset keeps RocksDB's default (`true`) or inherits an open descriptor's value.
+	 * Whether RocksDB hints random access when it opens table and blob files
+	 * (Linux only). Database-wide: unset keeps RocksDB's default (`true`) or
+	 * inherits the open database's value. Reopening this instance sends the
+	 * same value again.
 	 */
 	adviseRandomOnOpen?: boolean;
 
