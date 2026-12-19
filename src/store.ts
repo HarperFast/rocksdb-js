@@ -366,7 +366,7 @@ export interface StoreOptions extends Omit<
 	 * The block/blob compression algorithm for this column family. Accepts an
 	 * algorithm name (`'lz4'`, `'zstd'`, `'none'`, ...) or an object with an
 	 * `algorithm` and optional `level`. Applies to both SST blocks and blob
-	 * files (large values). Which algorithms are available depends on the native
+	 * files (see `minBlobSize`). Which algorithms are available depends on the native
 	 * build — see `supportedCompression`.
 	 *
 	 * When omitted, defaults to `lz4` if the build supports it, otherwise

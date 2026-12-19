@@ -220,8 +220,7 @@ describe('Compaction', () => {
 			})
 	);
 
-	// Values at or above `minBlobSize` (2048 bytes here) are stored in
-	// blob files, not SSTs. A bottommost SST compaction alone does not touch them: blob GC's
+	// A bottommost SST compaction alone does not rewrite blob values: blob GC's
 	// default age cutoff only reclaims the oldest fraction of blob files, so `bottommost: true`
 	// forces blob GC across the full age range (see DBDescriptor::compactRange) to re-encode them
 	// too. Without that, this test's blob files would stay on the old codec.

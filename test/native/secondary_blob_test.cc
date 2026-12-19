@@ -1,6 +1,6 @@
 // Secondary instances against a blob-enabled database. Upstream documents the
 // combination as unsupported (facebook/rocksdb#13296), but this codebase
-// enables blob files unconditionally (values >= 2KB) and depends on the pinned
+// enables blob files when `minBlobSize` is set and depends on the pinned
 // build's actual behavior: blob files are opened and fd-held at version
 // install exactly like SSTs under max_open_files = -1, which is what makes the
 // primary's blob-GC deletions safe. These tests must stay green on every
@@ -321,7 +321,8 @@ namespace {
 // VersionBuilder keeps only the highest missing blob number, which never goes
 // back down. Every later Version then counts as incomplete while any live SST
 // links an older blob file, so TryCatchUpWithPrimary() returns OK without
-// installing anything. The options are the binding's blob defaults.
+// installing anything. The options are the binding's blob options at
+// `minBlobSize: 2048`.
 struct StalledSecondary {
 	std::filesystem::path root;
 	std::string primaryPath;

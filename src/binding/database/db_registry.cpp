@@ -1110,11 +1110,12 @@ void DBRegistry::OpenDB(
 					? *options.compressionLevel
 					: rocksdb::CompressionOptions::kDefaultCompressionLevel;
 				bool algorithmDiffers = current.compression != *options.compression;
-				// The request applies the algorithm to blob files too, so a live CF whose
-				// blobs are at a different algorithm (e.g. a legacy CF opened plainly with
+				// The request applies the algorithm to blob files too, so a live CF writing
+				// blobs at a different algorithm (e.g. a legacy CF opened plainly with
 				// block=snappy but blob=none) is also a conflict — otherwise values at the
 				// minBlobSize threshold would stay uncompressed while the open appears to succeed.
-				bool blobDiffers = current.blob_compression_type != *options.compression;
+				bool blobDiffers =
+					current.enable_blob_files && current.blob_compression_type != *options.compression;
 				bool levelDiffers = current.compression_opts.level != requestedLevel;
 				if (algorithmDiffers || blobDiffers || levelDiffers) {
 					std::string requested = rocksdb_js::compressionNameFromType(*options.compression);

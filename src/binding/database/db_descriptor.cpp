@@ -73,9 +73,9 @@ static void applyCompression(
 	const std::optional<int>& level
 ) {
 	cfOptions.compression = compression;
-	// Large values are stored in blob files (enable_blob_files), which have their
-	// own compression that defaults to none; apply the same algorithm so the
-	// whole dataset is compressed, not just the inline (< min_blob_size) portion.
+	// Blob files (written when minBlobSize is set) have their own compression,
+	// which defaults to none; apply the same algorithm so blob values are
+	// compressed too.
 	cfOptions.blob_compression_type = compression;
 	// An explicit request is "algorithm + optional level"; omitting the level
 	// means the algorithm's default. When applied over a CF that inherited a
@@ -243,12 +243,15 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 	}
 
 	cfOptions.enable_blob_files = options.minBlobSize.has_value();
-	if (options.minBlobSize) {
-		cfOptions.min_blob_size = *options.minBlobSize;
-	}
+	cfOptions.min_blob_size = options.minBlobSize.value_or(0);
 	// On even with blob files off: compaction then rewrites values from older
 	// blob files inline, so a database written with blobs drains its blob files.
+	// The default age cutoff (0.25) leaves the newest blob files to a later
+	// rewrite that, with blob files off, never comes.
 	cfOptions.enable_blob_garbage_collection = true;
+	if (!options.minBlobSize) {
+		cfOptions.blob_garbage_collection_age_cutoff = 1.0;
+	}
 	cfOptions.write_buffer_size = static_cast<size_t>(options.writeBufferSize);
 	cfOptions.arena_block_size = resolveArenaBlockSize(options, writeBufferManagerBudget);
 	cfOptions.max_write_buffer_number = options.maxWriteBufferNumber;

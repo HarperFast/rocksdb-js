@@ -58,7 +58,7 @@ describe('Database Properties', () => {
 
 	it('should test blob files with num-blob-files property', () =>
 		dbRunner({ dbOptions: [{ minBlobSize: 2048 }] }, async ({ db }) => {
-			const largeValue = 'x'.repeat(10000); // above minBlobSize
+			const largeValue = 'x'.repeat(10000);
 
 			// Write multiple large values
 			await db.put('blob1', largeValue);

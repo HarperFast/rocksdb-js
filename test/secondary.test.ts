@@ -288,7 +288,7 @@ describe('Secondary Instances', () => {
 	it('should follow a primary running in another process', async () => {
 		const dbPath = generateDBPath();
 		const secondaryPath = `${dbPath}.secondary`;
-		const setup = new RocksDatabase(dbPath);
+		const setup = new RocksDatabase(dbPath, { minBlobSize: 2048 });
 		setup.open();
 		setup.putSync('round', 0);
 		// Only 'existing' is present when the follower opens; the writer creates

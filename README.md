@@ -173,10 +173,12 @@ Creates a new database instance.
     default) stores every value in SST files; `0` stores every value in a blob file. Blob files suit
     large values that are written once and rarely overwritten; they add a read of a second file per
     large value. A database written with blob files keeps reading them after it is reopened without
-    `minBlobSize`, and compaction moves their values back into SST files over time
-    (`compact({ bottommost: true })` moves them all). Like `writeBufferSize`, this applies to every
-    column family when a database is first opened in the process and to column families created
-    later; a column family that is already open keeps its setting.
+    `minBlobSize`; compaction moves their values back into SST files as it rewrites the files that
+    reference them, and `compact({ bottommost: true })` moves them all. `minBlobSize: 2048` keeps
+    the layout of releases before this option, which always used blob files at that threshold. Like
+    `writeBufferSize`, this applies to every column family when a database is first opened in the
+    process and to column families created later; a column family that is already open keeps its
+    setting.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.

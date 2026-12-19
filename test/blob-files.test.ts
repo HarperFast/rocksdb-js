@@ -24,6 +24,15 @@ describe('minBlobSize', () => {
 		})
 	);
 
+	it.each(['2048', true])('should reject the non-number %s', (minBlobSize) =>
+		dbRunner(
+			{ dbOptions: [{ minBlobSize: minBlobSize as unknown as number }], skipOpen: true },
+			async ({ db }) => {
+				expect(() => db.open()).toThrow();
+			}
+		)
+	);
+
 	it('should store every value inline when unset', () =>
 		dbRunner(async ({ db }) => {
 			for (let i = 0; i < 10; i++) db.putSync(i, largeValue);
@@ -45,6 +54,21 @@ describe('minBlobSize', () => {
 			expect(db.getSync('large')).toBe(largeValue);
 		}));
 
+	it('should not compare the blob codec of a column family without blob files', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		const records = RocksDatabase.open(path, { name: 'records' });
+		const plain = RocksDatabase.open(path);
+		try {
+			const { algorithm } = plain.compression;
+			const explicit = RocksDatabase.open(path, { compression: algorithm });
+			explicit.close();
+		} finally {
+			plain.close();
+			records.close();
+		}
+	});
+
 	it('should store every value in blob files at 0', () =>
 		dbRunner({ dbOptions: [{ minBlobSize: 0 }] }, async ({ db }) => {
 			db.putSync('small', 'a');
@@ -53,26 +77,39 @@ describe('minBlobSize', () => {
 			expect(db.getSync('small')).toBe('a');
 		}));
 
-	it('should move existing blob values inline when reopened without it and compacted', () => {
-		const path = generateDBPath();
-		paths.push(path);
+	it.each([
+		['a full compaction', { bottommost: true }],
+		['an ordinary compaction', undefined],
+	])(
+		'should move existing blob values inline when reopened without it and given %s',
+		(_, compactOptions) => {
+			const path = generateDBPath();
+			paths.push(path);
 
-		const withBlobs = RocksDatabase.open(path, { minBlobSize: 2048 });
-		for (let i = 0; i < 100; i++) withBlobs.putSync(i, `${largeValue}-${i}`);
-		withBlobs.flushSync();
-		expect(blobFileCount(withBlobs)).toBeGreaterThan(0);
-		withBlobs.close();
+			const withBlobs = RocksDatabase.open(path, { minBlobSize: 2048 });
+			try {
+				for (let i = 0; i < 100; i++) withBlobs.putSync(i, `${largeValue}-${i}`);
+				withBlobs.flushSync();
+				expect(blobFileCount(withBlobs)).toBeGreaterThan(0);
+			} finally {
+				withBlobs.close();
+			}
 
-		const db = RocksDatabase.open(path);
-		try {
-			expect(blobFileCount(db)).toBeGreaterThan(0);
-			expect(db.getSync(0)).toBe(`${largeValue}-0`);
+			const db = RocksDatabase.open(path);
+			try {
+				expect(blobFileCount(db)).toBeGreaterThan(0);
+				expect(db.getSync(0)).toBe(`${largeValue}-0`);
 
-			db.compactSync({ bottommost: true });
-			expect(blobFileCount(db)).toBe(0);
-			for (let i = 0; i < 100; i++) expect(db.getSync(i)).toBe(`${largeValue}-${i}`);
-		} finally {
-			db.close();
+				// An overlapping file makes the compaction rewrite the one holding the blob
+				// references; a lone file would only move down a level.
+				db.putSync(50, `${largeValue}-50`);
+				db.flushSync();
+				db.compactSync(compactOptions);
+				expect(blobFileCount(db)).toBe(0);
+				for (let i = 0; i < 100; i++) expect(db.getSync(i)).toBe(`${largeValue}-${i}`);
+			} finally {
+				db.close();
+			}
 		}
-	});
+	);
 });
