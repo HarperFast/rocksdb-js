@@ -1810,6 +1810,9 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		dbOptions.info_log_level = static_cast<rocksdb::InfoLogLevel>(*options.infoLogLevel);
 	}
 	dbOptions.persist_user_defined_timestamps = true;
+	if (options.adviseRandomOnOpen.has_value()) {
+		dbOptions.advise_random_on_open = *options.adviseRandomOnOpen;
+	}
 	if (options.enableStats) {
 		dbOptions.statistics = rocksdb::CreateDBStatistics();
 		dbOptions.statistics->set_stats_level(static_cast<rocksdb::StatsLevel>(options.statsLevel));

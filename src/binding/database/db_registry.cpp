@@ -1015,6 +1015,14 @@ void DBRegistry::OpenDB(
 						std::to_string(static_cast<int>(*options.infoLogLevel))
 					);
 				}
+				if (options.adviseRandomOnOpen.has_value() &&
+					current.advise_random_on_open != *options.adviseRandomOnOpen) {
+					throw rocksdb_js::DBException(
+						"Database \"" + path + "\" is already open with adviseRandomOnOpen " +
+						(current.advise_random_on_open ? "true" : "false") + "; cannot reopen it with " +
+						(*options.adviseRandomOnOpen ? "true" : "false")
+					);
+				}
 			}
 
 			// Checked before a column family can be created below, so an entry that conflicts with a

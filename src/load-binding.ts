@@ -444,6 +444,16 @@ export type NativeDatabaseOptions = {
 	 */
 	bloomFilterBitsPerKey?: number;
 	/**
+	 * Whether RocksDB hints the operating system that access is random when it
+	 * opens a table or blob file (`advise_random_on_open`). `false` lets Linux
+	 * read ahead, which speeds full scans of large (blob-stored) values but can
+	 * make cold point reads read more than they need. Database-wide and fixed
+	 * for the life of the open database: unset keeps RocksDB's default (`true`)
+	 * on a first open and inherits the live value otherwise, and an explicit
+	 * value that differs from the live one throws. `null` counts as unset.
+	 */
+	adviseRandomOnOpen?: boolean | null;
+	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
 	 * higher-level `StoreOptions.compression` (which also accepts an object with
