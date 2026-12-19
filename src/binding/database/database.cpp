@@ -2880,6 +2880,25 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "noBlockCache", dbHandleOptions.noBlockCache));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "readOnly", dbHandleOptions.readOnly));
 
+	// Typeof-gated: napi_get_value_bool would coerce 0 or "false" into a value.
+	bool hasAdviseRandomOnOpen = false;
+	NAPI_STATUS_THROWS(::napi_has_named_property(env, options, "adviseRandomOnOpen", &hasAdviseRandomOnOpen));
+	if (hasAdviseRandomOnOpen) {
+		napi_value adviseRandomOnOpenValue;
+		NAPI_STATUS_THROWS(::napi_get_named_property(env, options, "adviseRandomOnOpen", &adviseRandomOnOpenValue));
+		napi_valuetype adviseRandomOnOpenType;
+		NAPI_STATUS_THROWS(::napi_typeof(env, adviseRandomOnOpenValue, &adviseRandomOnOpenType));
+		if (adviseRandomOnOpenType != napi_undefined && adviseRandomOnOpenType != napi_null) {
+			if (adviseRandomOnOpenType != napi_boolean) {
+				::napi_throw_type_error(env, nullptr, "adviseRandomOnOpen must be a boolean");
+				return nullptr;
+			}
+			bool adviseRandomOnOpen = true;
+			NAPI_STATUS_THROWS(::napi_get_value_bool(env, adviseRandomOnOpenValue, &adviseRandomOnOpen));
+			dbHandleOptions.adviseRandomOnOpen = adviseRandomOnOpen;
+		}
+	}
+
 	// secondaryPath: a present, non-empty string switches the open to
 	// DB::OpenAsSecondary (see DBOptions::secondaryPath). A present empty
 	// string is rejected rather than silently treated as "not secondary".

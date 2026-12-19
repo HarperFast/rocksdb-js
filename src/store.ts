@@ -865,6 +865,12 @@ export class Store {
 	bloomFilterBitsPerKey?: number;
 
 	/**
+	 * Whether RocksDB hints random access when it opens table and blob files;
+	 * unset keeps RocksDB's default (`true`) or inherits an open descriptor's value.
+	 */
+	adviseRandomOnOpen?: boolean;
+
+	/**
 	 * The function used to encode keys using the shared `keyBuffer`.
 	 */
 	writeKey: WriteKeyFunction;
@@ -939,6 +945,7 @@ export class Store {
 		this.writeBufferSize = options?.writeBufferSize;
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
+		this.adviseRandomOnOpen = options?.adviseRandomOnOpen;
 		this.writeKey = writeKey;
 		if (options) {
 			// Not a rest destructure: Node 22 calls the getter of the key it excludes.
@@ -1668,6 +1675,7 @@ export class Store {
 			writeBufferSize: this.writeBufferSize,
 			arenaBlockSize: this.arenaBlockSize,
 			bloomFilterBitsPerKey: this.bloomFilterBitsPerKey,
+			adviseRandomOnOpen: this.adviseRandomOnOpen,
 		});
 
 		this.identityPath = this.db.identityPath;

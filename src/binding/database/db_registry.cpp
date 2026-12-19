@@ -987,7 +987,7 @@ void DBRegistry::OpenDB(
 				);
 			}
 
-			// max_log_file_size and info_log_level are DB-wide (`DBOptions`) settings
+			// max_log_file_size, info_log_level and advise_random_on_open are DB-wide (`DBOptions`) settings
 			// fixed at first open; the process-global descriptor is reused across
 			// handles/envs, so a second open can't change them. Reject an explicitly
 			// different request rather than silently ignore it — but let a plain
@@ -1013,6 +1013,14 @@ void DBRegistry::OpenDB(
 						"Database \"" + path + "\" is already open with infoLogLevel " +
 						std::to_string(static_cast<int>(current.info_log_level)) + "; cannot reopen it with " +
 						std::to_string(static_cast<int>(*options.infoLogLevel))
+					);
+				}
+				if (options.adviseRandomOnOpen.has_value() &&
+					current.advise_random_on_open != *options.adviseRandomOnOpen) {
+					throw rocksdb_js::DBException(
+						"Database \"" + path + "\" is already open with adviseRandomOnOpen " +
+						(current.advise_random_on_open ? "true" : "false") + "; cannot reopen it with " +
+						(*options.adviseRandomOnOpen ? "true" : "false")
 					);
 				}
 			}
