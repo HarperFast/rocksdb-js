@@ -125,10 +125,12 @@ describe('minBlobSize', () => {
 				expect(blobFileCount(db)).toBeGreaterThan(0);
 				expect(db.getSync(0)).toBe(`${largeValue}-0`);
 
-				// An overlapping file makes the compaction rewrite the one holding the blob
-				// references; a lone file would only move down a level.
-				db.putSync(50, `${largeValue}-50`);
-				db.flushSync();
+				if (!compactOptions) {
+					// An ordinary compaction only moves a lone file down a level; an
+					// overlapping file makes it rewrite the one holding the blob references.
+					db.putSync(50, `${largeValue}-50`);
+					db.flushSync();
+				}
 				db.compactSync(compactOptions);
 				expect(blobFileCount(db)).toBe(0);
 				for (let i = 0; i < 100; i++) expect(db.getSync(i)).toBe(`${largeValue}-${i}`);

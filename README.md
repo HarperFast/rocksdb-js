@@ -90,11 +90,11 @@ Creates a new database instance.
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
     `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an `algorithm` and an
     optional `level` (forwarded to RocksDB's `compression_opts.level`; the meaning is
-    algorithm-specific). Applies to both SST data blocks and blob files (large values). Defaults to
-    `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy when linked,
-    else no compression). See [Compression](#compression). Throws if the algorithm is not compiled
-    into the native build — check [`supportedCompression`](#supportedcompression) for the available
-    list.
+    algorithm-specific). Applies to both SST data blocks and blob files (see `minBlobSize`).
+    Defaults to `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy
+    when linked, else no compression). See [Compression](#compression). Throws if the algorithm is
+    not compiled into the native build — check [`supportedCompression`](#supportedcompression) for
+    the available list.
   - `compressionForAllColumnFamilies: boolean` When `true`, applies `compression` to every column
     family opened for the database rather than only the column family specified by `name`. Requires
     an explicit `compression`. Defaults to `false`. See [Compression](#compression).
