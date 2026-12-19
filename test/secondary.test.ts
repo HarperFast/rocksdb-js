@@ -24,7 +24,7 @@ describe('Secondary Instances', () => {
 	it('should follow a live primary through catchUpWithPrimary', async () => {
 		const dbPath = generateDBPath();
 		const secondaryPath = `${dbPath}.secondary`;
-		const primary = new RocksDatabase(dbPath);
+		const primary = new RocksDatabase(dbPath, { minBlobSize: 2048 });
 		const secondary = new RocksDatabase(dbPath, { secondaryPath });
 		try {
 			primary.open();
@@ -642,7 +642,7 @@ describe('Secondary Instances', () => {
 		async (ctx) => {
 			const dbPath = generateDBPath();
 			const secondaryPath = `${dbPath}.secondary`;
-			const setup = new RocksDatabase(dbPath);
+			const setup = new RocksDatabase(dbPath, { minBlobSize: 2048 });
 			const KEYS = 200;
 			let raceErrors = 0;
 			let readFailures = 0;

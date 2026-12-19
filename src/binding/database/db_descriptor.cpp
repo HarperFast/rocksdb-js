@@ -242,8 +242,12 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 		tableOptions.filter_policy.reset(rocksdb::NewBloomFilterPolicy(options.bloomFilterBitsPerKey));
 	}
 
-	cfOptions.enable_blob_files = true;
-	cfOptions.min_blob_size = 2048;
+	cfOptions.enable_blob_files = options.minBlobSize.has_value();
+	if (options.minBlobSize) {
+		cfOptions.min_blob_size = *options.minBlobSize;
+	}
+	// On even with blob files off: compaction then rewrites values from older
+	// blob files inline, so a database written with blobs drains its blob files.
 	cfOptions.enable_blob_garbage_collection = true;
 	cfOptions.write_buffer_size = static_cast<size_t>(options.writeBufferSize);
 	cfOptions.arena_block_size = resolveArenaBlockSize(options, writeBufferManagerBudget);

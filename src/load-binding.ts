@@ -454,6 +454,12 @@ export type NativeDatabaseOptions = {
 	 */
 	adviseRandomOnOpen?: boolean | null;
 	/**
+	 * Values of at least this many bytes are stored in blob files instead of
+	 * SSTs; `0` stores every value in a blob file. Unset (the default) stores
+	 * every value in SSTs.
+	 */
+	minBlobSize?: number;
+	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
 	 * higher-level `StoreOptions.compression` (which also accepts an object with

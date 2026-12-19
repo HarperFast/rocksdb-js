@@ -1113,7 +1113,7 @@ void DBRegistry::OpenDB(
 				// The request applies the algorithm to blob files too, so a live CF whose
 				// blobs are at a different algorithm (e.g. a legacy CF opened plainly with
 				// block=snappy but blob=none) is also a conflict — otherwise values at the
-				// 2KB blob threshold would stay uncompressed while the open appears to succeed.
+				// minBlobSize threshold would stay uncompressed while the open appears to succeed.
 				bool blobDiffers = current.blob_compression_type != *options.compression;
 				bool levelDiffers = current.compression_opts.level != requestedLevel;
 				if (algorithmDiffers || blobDiffers || levelDiffers) {

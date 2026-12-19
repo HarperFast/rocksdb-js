@@ -873,6 +873,12 @@ export class Store {
 	adviseRandomOnOpen?: boolean | null;
 
 	/**
+	 * The value size in bytes at which values go to blob files; unset stores
+	 * every value in SSTs.
+	 */
+	minBlobSize?: number;
+
+	/**
 	 * The function used to encode keys using the shared `keyBuffer`.
 	 */
 	writeKey: WriteKeyFunction;
@@ -948,6 +954,7 @@ export class Store {
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.adviseRandomOnOpen = options?.adviseRandomOnOpen;
+		this.minBlobSize = options?.minBlobSize;
 		this.writeKey = writeKey;
 		if (options) {
 			// Not a rest destructure: Node 22 calls the getter of the key it excludes.
@@ -1678,6 +1685,7 @@ export class Store {
 			arenaBlockSize: this.arenaBlockSize,
 			bloomFilterBitsPerKey: this.bloomFilterBitsPerKey,
 			adviseRandomOnOpen: this.adviseRandomOnOpen,
+			minBlobSize: this.minBlobSize,
 		});
 
 		this.identityPath = this.db.identityPath;

@@ -220,7 +220,7 @@ describe('Compaction', () => {
 			})
 	);
 
-	// Values at or above the binding's 2048-byte blob threshold (`min_blob_size`) are stored in
+	// Values at or above `minBlobSize` (2048 bytes here) are stored in
 	// blob files, not SSTs. A bottommost SST compaction alone does not touch them: blob GC's
 	// default age cutoff only reclaims the oldest fraction of blob files, so `bottommost: true`
 	// forces blob GC across the full age range (see DBDescriptor::compactRange) to re-encode them
@@ -243,6 +243,7 @@ describe('Compaction', () => {
 				// covers the age cutoff: a default cutoff would leave the older generations behind.
 				const uncompressed = RocksDatabase.open(dbPath, {
 					name: 'recodeBlob',
+					minBlobSize: 2048,
 					compression: 'none',
 				});
 				for (let batch = 0; batch < 3; ++batch) {
@@ -257,6 +258,7 @@ describe('Compaction', () => {
 				// Reopening under zstd governs new writes; it does not touch what is already there.
 				const plain = RocksDatabase.open(dbPath, {
 					name: 'recodeBlob',
+					minBlobSize: 2048,
 					compression: 'zstd',
 				});
 				await plain.compact();
@@ -265,6 +267,7 @@ describe('Compaction', () => {
 
 				const forced = RocksDatabase.open(dbPath, {
 					name: 'recodeBlob',
+					minBlobSize: 2048,
 					compression: 'zstd',
 				});
 				// Exercise both entry points independently: restrict the async call to the first

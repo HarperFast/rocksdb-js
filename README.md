@@ -168,6 +168,15 @@ Creates a new database instance.
     until that family's next write. An explicit positive value is honored as-is; sizing it against
     the budget and the column-family count is then yours, and a configuration whose known families
     already reach the budget is reported on the [`'log.warn'`](#event-api) channel.
+  - `minBlobSize: number` Values of at least this many bytes are stored in separate blob files
+    instead of in SST files, so compaction rewrites only a small reference to each one. Unset (the
+    default) stores every value in SST files; `0` stores every value in a blob file. Blob files suit
+    large values that are written once and rarely overwritten; they add a read of a second file per
+    large value. A database written with blob files keeps reading them after it is reopened without
+    `minBlobSize`, and compaction moves their values back into SST files over time
+    (`compact({ bottommost: true })` moves them all). Like `writeBufferSize`, this applies to every
+    column family when a database is first opened in the process and to column families created
+    later; a column family that is already open keeps its setting.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.
@@ -213,8 +222,9 @@ Creates a new database instance.
     `maxOpenFiles` other than `-1` is rejected). Column families created by the primary after the
     secondary opens are invisible until the secondary reopens. Note: RocksDB upstream documents
     secondary instances as unsupported in combination with integrated BlobDB (which this library
-    enables for values ≥ 2KB); the pinned RocksDB build handles blob files in secondary mode —
-    covered by native regression tests — but upstream does not guarantee the combination.
+    enables when the primary sets `minBlobSize`); the pinned RocksDB build handles blob files in
+    secondary mode — covered by native regression tests — but upstream does not guarantee the
+    combination.
   - `statsLevel: StatsLevel` Controls which type of statistics to skip and reduce statistic
     overhead. Defaults to `StatsLevel.ExceptDetailedTimers`.
   - `store: Store` A custom store that handles all interaction between the `RocksDatabase` or
@@ -684,14 +694,15 @@ on a backlogged follower can exhaust the default four-thread pool and stall unre
 per timer tick.
 
 **Known issue ([#1189](https://github.com/HarperFast/rocksdb-js/issues/1189)):** a RocksDB bug can
-stop a secondary from picking up flushed data. Values of 2KB or more live in blob files. If the
-primary deletes a blob file the secondary never saw while an older blob file is still in use, every
-later catch-up succeeds but brings in nothing the primary has flushed since. The secondary keeps
-replaying the primary's WAL, so it can show newer unflushed writes while older flushed ones are
-missing, and it keeps those replayed memtables in memory (the `rocksdb.num-immutable-mem-table` stat
-from `db.getStats()` can grow with each primary flush). Reopening the secondary does not help: it is
-just as stale, and it loses what it had replayed from the WAL. Two things on the primary clear it,
-after which the next catch-up advances:
+stop a secondary from picking up flushed data. It applies only when the primary writes blob files
+(`minBlobSize`, or blob files left from an earlier open that set it). If the primary deletes a blob
+file the secondary never saw while an older blob file is still in use, every later catch-up succeeds
+but brings in nothing the primary has flushed since. The secondary keeps replaying the primary's
+WAL, so it can show newer unflushed writes while older flushed ones are missing, and it keeps those
+replayed memtables in memory (the `rocksdb.num-immutable-mem-table` stat from `db.getStats()` can
+grow with each primary flush). Reopening the secondary does not help: it is just as stale, and it
+loses what it had replayed from the WAL. Two things on the primary clear it, after which the next
+catch-up advances:
 
 - Closing and reopening the primary database, which writes a new MANIFEST without the dropped file.
   Every handle on that path in the process must close first (all column families and
@@ -2031,9 +2042,9 @@ An object is a record with the following properties:
 
 ## Compression
 
-RocksDB compresses data blocks in SST files (and, in `rocksdb-js`, blob files that hold large
-values) using a configurable algorithm. Compression trades CPU for disk space and, because it
-reduces bytes read from disk, often improves read throughput on I/O-bound workloads.
+RocksDB compresses data blocks in SST files (and blob files that hold large values, when
+`minBlobSize` is set) using a configurable algorithm. Compression trades CPU for disk space and,
+because it reduces bytes read from disk, often improves read throughput on I/O-bound workloads.
 
 The following algorithm names are recognized. Which ones are actually usable depends on the native
 build — see **Availability** below.

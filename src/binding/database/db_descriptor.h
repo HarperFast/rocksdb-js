@@ -318,8 +318,8 @@ struct DBDescriptor final : public std::enable_shared_from_this<DBDescriptor> {
 
 	/**
 	 * Base column family options retained from `DB::Open`. Families created
-	 * later preserve these table/blob settings while applying the current
-	 * handle's per-CF memory options.
+	 * later start from these and apply the creating handle's per-CF options
+	 * (memory, filters, blob files; see `buildColumnFamilyOptions`).
 	 */
 	rocksdb::ColumnFamilyOptions cfOptions;
 

@@ -57,10 +57,8 @@ describe('Database Properties', () => {
 		}));
 
 	it('should test blob files with num-blob-files property', () =>
-		dbRunner(async ({ db }) => {
-			// Create large values that should trigger blob storage
-			// RocksDB typically uses blobs for values larger than a threshold (often 1KB or configurable)
-			const largeValue = 'x'.repeat(10000); // 10KB value to ensure blob creation
+		dbRunner({ dbOptions: [{ minBlobSize: 2048 }] }, async ({ db }) => {
+			const largeValue = 'x'.repeat(10000); // above minBlobSize
 
 			// Write multiple large values
 			await db.put('blob1', largeValue);
@@ -73,13 +71,10 @@ describe('Database Properties', () => {
 			expect(numBlobFiles).toBeDefined();
 			expect(typeof numBlobFiles).toBe('number');
 			expect(numBlobFiles).toBeGreaterThan(0);
-
-			// Note: Whether blobs are actually created depends on RocksDB configuration
-			// The test verifies the method works, not necessarily that blobs are created
 		}));
 
 	it('should get live-blob-file-size property', () =>
-		dbRunner(async ({ db }) => {
+		dbRunner({ dbOptions: [{ minBlobSize: 2048 }] }, async ({ db }) => {
 			// Create large values
 			const largeValue = 'x'.repeat(10000);
 			await db.put('blob1', largeValue);
@@ -94,7 +89,7 @@ describe('Database Properties', () => {
 		}));
 
 	it('should get total-blob-file-size property', () =>
-		dbRunner(async ({ db }) => {
+		dbRunner({ dbOptions: [{ minBlobSize: 2048 }] }, async ({ db }) => {
 			// Create large values
 			const largeValue = 'x'.repeat(10000);
 			await db.put('blob1', largeValue);
