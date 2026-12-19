@@ -376,12 +376,9 @@ describe('adviseRandomOnOpen', () => {
 		}));
 
 	it.each([null, undefined])('should treat %s as unset', (adviseRandomOnOpen) =>
-		dbRunner(
-			{ dbOptions: [{ adviseRandomOnOpen: adviseRandomOnOpen as unknown as boolean }] },
-			({ dbPath }) => {
-				expect(persistedAdviseRandomOnOpen(dbPath)).toBe('true');
-			}
-		)
+		dbRunner({ dbOptions: [{ adviseRandomOnOpen }] }, ({ dbPath }) => {
+			expect(persistedAdviseRandomOnOpen(dbPath)).toBe('true');
+		})
 	);
 
 	it('should pass an explicit false to RocksDB', () =>

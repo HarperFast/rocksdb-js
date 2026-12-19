@@ -870,7 +870,7 @@ export class Store {
 	 * inherits the open database's value. Reopening this instance sends the
 	 * same value again.
 	 */
-	adviseRandomOnOpen?: boolean;
+	adviseRandomOnOpen?: boolean | null;
 
 	/**
 	 * The function used to encode keys using the shared `keyBuffer`.

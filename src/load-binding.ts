@@ -450,9 +450,9 @@ export type NativeDatabaseOptions = {
 	 * make cold point reads read more than they need. Database-wide and fixed
 	 * for the life of the open database: unset keeps RocksDB's default (`true`)
 	 * on a first open and inherits the live value otherwise, and an explicit
-	 * value that differs from the live one throws.
+	 * value that differs from the live one throws. `null` counts as unset.
 	 */
-	adviseRandomOnOpen?: boolean;
+	adviseRandomOnOpen?: boolean | null;
 	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
