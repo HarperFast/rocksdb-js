@@ -400,7 +400,7 @@ describe('Secondary Instances', () => {
 	it('should settle an in-flight catch-up when the database is torn down', async () => {
 		const dbPath = generateDBPath();
 		const secondaryPath = `${dbPath}.secondary`;
-		const primary = new RocksDatabase(dbPath);
+		const primary = new RocksDatabase(dbPath, { minBlobSize: 2048 });
 		const secondary = new RocksDatabase(dbPath, { secondaryPath });
 		try {
 			primary.open();

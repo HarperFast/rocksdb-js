@@ -70,9 +70,11 @@ describe('minBlobSize', () => {
 			try {
 				RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
 				RocksDatabase.open(path, { name: 'blobs' }).close();
-				expect(() => RocksDatabase.open(path, { name: 'blobs', minBlobSize: 4096 })).toThrow(
-					'already open with minBlobSize 2048'
-				);
+				for (const minBlobSize of [0, 4096]) {
+					expect(() => RocksDatabase.open(path, { name: 'blobs', minBlobSize })).toThrow(
+						'already open with minBlobSize 2048'
+					);
+				}
 			} finally {
 				blobs.close();
 			}

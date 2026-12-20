@@ -12,7 +12,7 @@ namespace rocksdb_js {
  * gone by the time the open tried to read it. Against a database another
  * process is actively writing, that is the writer reclaiming an obsolete file
  * mid-open — a compaction deleting input SSTs, blob GC deleting rewritten
- * `.blob` files (values >= 2KB live there in this codebase), or a flush
+ * `.blob` files, or a flush
  * deleting a consumed WAL segment (`.log`) — the database is healthy — but
  * RocksDB reports it either as a Corruption status blaming the MANIFEST ("The
  * file MANIFEST-… may be corrupted") or as a bare IOError, depending on where
