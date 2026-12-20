@@ -166,7 +166,9 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      `DBRegistry::OpenDB`, comparing them against the live `GetOptions`). The level compared is the
      _effective_ request — omitting a level means `kDefaultCompressionLevel`, not "inherit" — and
      the blob check catches a legacy CF opened plainly with `block=snappy`/`blob=none` that a later
-     explicit `snappy` open would otherwise leave with uncompressed blobs.
+     explicit `snappy` open would otherwise leave with uncompressed blobs. An explicit `minBlobSize`
+     that differs from the live family's blob setting is rejected the same way, since the first open
+     in the process sets it for every existing family.
    - `supportedCompression` (module constant from `rocksdb::GetSupportedCompressions()`) is the
      source of truth; name↔enum mapping lives in the Node-free `core/compression.{h,cpp}`
      (GoogleTest-covered). The `db.compression` getter returns `{ algorithm, level? }` read live via

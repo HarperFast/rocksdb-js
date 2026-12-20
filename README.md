@@ -182,7 +182,8 @@ Creates a new database instance.
     `minBlobSize: 2048` keeps the layout of releases before this option, which always used blob
     files at that threshold. Like `writeBufferSize`, this applies to every column family when a
     database is first opened in the process and to column families created later; a column family
-    that is already open keeps its setting.
+    that is already open keeps its setting, and opening it again with a different `minBlobSize`
+    throws.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.

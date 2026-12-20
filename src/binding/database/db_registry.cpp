@@ -1133,6 +1133,18 @@ void DBRegistry::OpenDB(
 					);
 				}
 			}
+			if (columnExists && options.minBlobSize) {
+				// The first open in the process set this family's blob layout, so a different
+				// explicit request cannot take effect on the reused handle. Unset never conflicts.
+				rocksdb::Options current = entry.descriptor->db->GetOptions(columns[name]->column.get());
+				if (!current.enable_blob_files || current.min_blob_size != *options.minBlobSize) {
+					std::string live = current.enable_blob_files ? std::to_string(current.min_blob_size) : "unset";
+					throw rocksdb_js::DBException(
+						"Column family \"" + name + "\" is already open with minBlobSize " + live +
+						"; cannot reopen it with minBlobSize " + std::to_string(*options.minBlobSize)
+					);
+				}
+			}
 			// A listed family whose previous generation is retiring is left to its own
 			// open, which reclaims that generation first.
 			const std::vector<std::string> names = rocksdb_js::columnFamiliesToCreate(

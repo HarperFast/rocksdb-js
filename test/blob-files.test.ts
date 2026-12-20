@@ -57,6 +57,30 @@ describe('minBlobSize', () => {
 			expect(db.getSync('large')).toBe(largeValue);
 		}));
 
+	it('should reject reopening an open column family with a different minBlobSize', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		const plain = RocksDatabase.open(path);
+		try {
+			expect(() => RocksDatabase.open(path, { minBlobSize: 2048 })).toThrow(
+				'Column family "default" is already open with minBlobSize unset; cannot reopen it with minBlobSize 2048'
+			);
+			RocksDatabase.open(path).close();
+			const blobs = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
+			try {
+				RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
+				RocksDatabase.open(path, { name: 'blobs' }).close();
+				expect(() => RocksDatabase.open(path, { name: 'blobs', minBlobSize: 4096 })).toThrow(
+					'already open with minBlobSize 2048'
+				);
+			} finally {
+				blobs.close();
+			}
+		} finally {
+			plain.close();
+		}
+	});
+
 	it('should not compare the blob codec of a column family without blob files', () => {
 		const path = generateDBPath();
 		paths.push(path);
