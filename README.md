@@ -168,15 +168,17 @@ Creates a new database instance.
     until that family's next write. An explicit positive value is honored as-is; sizing it against
     the budget and the column-family count is then yours, and a configuration whose known families
     already reach the budget is reported on the [`'log.warn'`](#event-api) channel.
-  - `minBlobSize: number` Values of at least this many bytes are stored in separate blob files
-    instead of in SST files, so compaction rewrites only a small reference to each one. Unset (the
-    default) stores every value in SST files; `0` stores every value in a blob file. Blob files suit
-    large values that are written once and rarely overwritten; they add a read of a second file per
-    large value. A database written with blob files keeps reading them after it is reopened without
-    `minBlobSize`; compaction moves their values back into SST files as it rewrites the files that
-    reference them, and `compact({ bottommost: true })` on a writable handle moves all of them in
-    that handle's column family (run it once per column family). `minBlobSize: 2048` keeps the
-    layout of releases before this option, which always used blob files at that threshold. Like
+  - `minBlobSize: number` Values whose encoded size is at least this many bytes are stored in
+    separate blob files instead of in SST files, so compaction rewrites only a small reference to
+    each one. Unset (the default) stores every value in SST files; `0` stores every non-empty value
+    in a blob file. Blob files suit large values that are written once and rarely overwritten; they
+    add a read of a second file per large value. A database written with blob files keeps reading
+    them after it is reopened without `minBlobSize`; compaction moves their values back into SST
+    files as it rewrites the files that reference them, and `compact({ bottommost: true })` on a
+    writable handle moves all of them in that handle's column family (run it once per column
+    family). Moving them copies each value once, so a compaction that moves them needs free space
+    for that copy until it finishes and the old blob files are deleted. `minBlobSize: 2048` keeps
+    the layout of releases before this option, which always used blob files at that threshold. Like
     `writeBufferSize`, this applies to every column family when a database is first opened in the
     process and to column families created later; a column family that is already open keeps its
     setting.

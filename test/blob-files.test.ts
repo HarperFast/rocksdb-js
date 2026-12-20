@@ -9,7 +9,6 @@ const paths: string[] = [];
 
 afterAll(() => {
 	if (process.env.KEEP_FILES) return;
-	// A path still registered (a close that failed and quarantined it) keeps its files.
 	const registered = new Set(getRegistryStatus().map((entry) => resolveIdentity(entry.path)));
 	for (const path of paths) {
 		if (registered.has(resolveIdentity(path))) continue;
@@ -103,6 +102,14 @@ describe('minBlobSize', () => {
 			db.flushSync();
 			expect(blobFileCount(db)).toBe(1);
 			expect(db.getSync('small')).toBe('a');
+		}));
+
+	it('should keep an empty value inline when minBlobSize is 0', () =>
+		dbRunner({ dbOptions: [{ encoding: 'binary', minBlobSize: 0 }] }, async ({ db }) => {
+			db.putSync('empty', Buffer.alloc(0));
+			db.flushSync();
+			expect(blobFileCount(db)).toBe(0);
+			expect(db.getSync('empty')).toEqual(Buffer.alloc(0));
 		}));
 
 	it.each([

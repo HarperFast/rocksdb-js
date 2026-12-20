@@ -244,12 +244,10 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 
 	cfOptions.enable_blob_files = options.minBlobSize.has_value();
 	cfOptions.min_blob_size = options.minBlobSize.value_or(0);
-	// On even with blob files off: compaction then rewrites values from older
-	// blob files inline, so a database written with blobs drains its blob files.
-	// The default age cutoff (0.25) leaves the newest blob files to a later
-	// rewrite that, with blob files off, never comes.
+	// GC stays on with blob files off so compaction moves older blob values
+	// inline, and a cutoff of 1.0 lets it move them from every blob file. Set
+	// either way: a family created later starts from the first open's options.
 	cfOptions.enable_blob_garbage_collection = true;
-	// Set either way: a family created later starts from the first open's options.
 	cfOptions.blob_garbage_collection_age_cutoff =
 		options.minBlobSize ? rocksdb::ColumnFamilyOptions().blob_garbage_collection_age_cutoff : 1.0;
 	cfOptions.write_buffer_size = static_cast<size_t>(options.writeBufferSize);

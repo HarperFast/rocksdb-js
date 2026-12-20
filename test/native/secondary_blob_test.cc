@@ -4,8 +4,8 @@
 // build's actual behavior: blob files are opened and fd-held at version
 // install exactly like SSTs under max_open_files = -1, which is what makes the
 // primary's blob-GC deletions safe. These tests must stay green on every
-// RocksDB upgrade — a regression here breaks secondary mode for every real
-// database.
+// RocksDB upgrade — a regression here breaks secondary mode for every
+// database with blob files.
 #include <gtest/gtest.h>
 #include <chrono>
 #include <filesystem>

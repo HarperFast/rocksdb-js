@@ -474,8 +474,8 @@ export interface StoreOptions extends Omit<
 	 * secondary opens are invisible until the secondary reopens.
 	 *
 	 * Note: RocksDB upstream documents secondary instances as unsupported in
-	 * combination with integrated BlobDB (which this library enables for
-	 * values >= 2KB); this library's pinned RocksDB build handles blob files
+	 * combination with integrated BlobDB (which this library uses when the
+	 * primary sets `minBlobSize`); this library's pinned RocksDB build handles blob files
 	 * in secondary mode and it is covered by tests, but the combination is
 	 * not guaranteed by upstream.
 	 */
@@ -873,8 +873,8 @@ export class Store {
 	adviseRandomOnOpen?: boolean | null;
 
 	/**
-	 * The value size in bytes at which values go to blob files; unset stores
-	 * every value in SSTs.
+	 * The encoded value size in bytes at which values go to blob files; unset
+	 * stores every value in SSTs.
 	 */
 	minBlobSize?: number;
 
