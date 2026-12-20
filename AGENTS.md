@@ -161,12 +161,12 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      isn't linked. The default is marked **non-explicit** (`DBOptions::compressionExplicit`) so it
      never overrides an existing CF and a plain reopen inherits the live value.
    - A second in-process open of an already-open CF (the `DBDescriptor` is process-global, shared
-     across handles/`worker_threads`) with an **explicitly different** algorithm, blob algorithm,
-     _or_ level is **rejected** (throws in `DBRegistry::OpenDB`, comparing all three against the
-     live `GetOptions`). The level compared is the _effective_ request — omitting a level means
-     `kDefaultCompressionLevel`, not "inherit" — and the blob check catches a legacy CF opened
-     plainly with `block=snappy`/`blob=none` that a later explicit `snappy` open would otherwise
-     leave with uncompressed blobs.
+     across handles/`worker_threads`) with an **explicitly different** algorithm, blob algorithm
+     (compared only when the live CF writes blob files), _or_ level is **rejected** (throws in
+     `DBRegistry::OpenDB`, comparing them against the live `GetOptions`). The level compared is the
+     _effective_ request — omitting a level means `kDefaultCompressionLevel`, not "inherit" — and
+     the blob check catches a legacy CF opened plainly with `block=snappy`/`blob=none` that a later
+     explicit `snappy` open would otherwise leave with uncompressed blobs.
    - `supportedCompression` (module constant from `rocksdb::GetSupportedCompressions()`) is the
      source of truth; name↔enum mapping lives in the Node-free `core/compression.{h,cpp}`
      (GoogleTest-covered). The `db.compression` getter returns `{ algorithm, level? }` read live via

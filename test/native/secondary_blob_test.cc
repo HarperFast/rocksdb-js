@@ -321,8 +321,7 @@ namespace {
 // VersionBuilder keeps only the highest missing blob number, which never goes
 // back down. Every later Version then counts as incomplete while any live SST
 // links an older blob file, so TryCatchUpWithPrimary() returns OK without
-// installing anything. The options are the binding's blob options at
-// `minBlobSize: 2048`.
+// installing anything.
 struct StalledSecondary {
 	std::filesystem::path root;
 	std::string primaryPath;

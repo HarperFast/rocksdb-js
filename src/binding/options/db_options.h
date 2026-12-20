@@ -119,7 +119,6 @@ struct DBOptions final {
 	uint64_t arenaBlockSize = 0;
 	// Whole-key SST filter size; 0 = no filter (see `buildColumnFamilyOptions`).
 	double bloomFilterBitsPerKey = 10.0;
-	// `std::nullopt` = no blob files (see `buildColumnFamilyOptions`).
 	std::optional<uint64_t> minBlobSize;
 	// Opt-in per-CF flag enabling Verification Table slot locking/tracking for
 	// this column family's writes (see core/verification_table.h).

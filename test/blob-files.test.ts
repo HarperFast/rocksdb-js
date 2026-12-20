@@ -1,5 +1,5 @@
-import { RocksDatabase } from '../src/index.ts';
-import { dbRunner, generateDBPath } from './lib/util.ts';
+import { getRegistryStatus, RocksDatabase } from '../src/index.ts';
+import { dbRunner, generateDBPath, resolveIdentity } from './lib/util.ts';
 import { readdirSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
@@ -9,7 +9,10 @@ const paths: string[] = [];
 
 afterAll(() => {
 	if (process.env.KEEP_FILES) return;
+	// A path still registered (a close that failed and quarantined it) keeps its files.
+	const registered = new Set(getRegistryStatus().map((entry) => resolveIdentity(entry.path)));
 	for (const path of paths) {
+		if (registered.has(resolveIdentity(path))) continue;
 		rmSync(path, { force: true, recursive: true, maxRetries: 3, retryDelay: 500 });
 	}
 });

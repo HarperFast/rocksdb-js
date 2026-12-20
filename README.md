@@ -174,8 +174,9 @@ Creates a new database instance.
     large values that are written once and rarely overwritten; they add a read of a second file per
     large value. A database written with blob files keeps reading them after it is reopened without
     `minBlobSize`; compaction moves their values back into SST files as it rewrites the files that
-    reference them, and `compact({ bottommost: true })` moves them all. `minBlobSize: 2048` keeps
-    the layout of releases before this option, which always used blob files at that threshold. Like
+    reference them, and `compact({ bottommost: true })` on a writable handle moves all of them in
+    that handle's column family (run it once per column family). `minBlobSize: 2048` keeps the
+    layout of releases before this option, which always used blob files at that threshold. Like
     `writeBufferSize`, this applies to every column family when a database is first opened in the
     process and to column families created later; a column family that is already open keeps its
     setting.
