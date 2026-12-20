@@ -1,0 +1,6 @@
+# Ignored files the post-merge worktree sweep may delete: each directory is
+# deleted and rebuilt by its init script.
+# scripts/init-rocksdb
+deps/rocksdb/**
+# scripts/init-gtest
+deps/googletest/**
