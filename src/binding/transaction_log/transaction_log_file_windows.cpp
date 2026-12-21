@@ -210,7 +210,7 @@ void TransactionLogFile::flushSyncHeld() {
 	} else if (marked) {
 		duplicate = openSideHandle(this->path);
 		if (duplicate == INVALID_HANDLE_VALUE) {
-			throw rocksdb_js::DBException(
+			throw rocksdb_js::TransactionLogSyncNotAttempted(
 				"Failed to open file for sync: " + this->path.string() + ": " + getWindowsErrorMessage(::GetLastError())
 			);
 		}

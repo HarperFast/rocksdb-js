@@ -23,6 +23,10 @@ jobs:
   publish:
     name: Publish @harperfast/rocksdb-js-bench
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # npm trusted publishing: OIDC token exchange and provenance signing.
+      id-token: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -98,9 +102,7 @@ jobs:
       - name: Publish
         if: ${{ !inputs.dry-run }}
         working-directory: benchmark/cli
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: pnpm publish --access public --no-git-checks
+        run: pnpm publish --access public --no-git-checks --provenance
 
       - name: Pack (dry run)
         if: ${{ inputs.dry-run }}

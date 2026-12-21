@@ -2,6 +2,7 @@
 #define __TRANSACTION_LOG_STORE_REGISTRY_H__
 
 #include <chrono>
+#include <map>
 #include <memory>
 #include <unordered_map>
 #include <vector>
@@ -44,7 +45,28 @@ struct TransactionLogStoreConfig final {
 	 * The retention period of transaction logs in milliseconds.
 	 */
 	std::chrono::milliseconds transactionLogRetentionMs;
+
+	TransactionLogPolicy databasePolicy() const {
+		return {
+			static_cast<uint64_t>(this->transactionLogRetentionMs.count()),
+			this->transactionLogMaxSize,
+			this->transactionLogMaxAgeThreshold,
+		};
+	}
 };
+
+using TransactionLogPolicyRequests = std::map<std::string, TransactionLogPolicyRequest>;
+
+enum class TransactionLogPolicyAdmission {
+	CheckOnly,
+	/** Keep the entries; the DiscoverStores() call that follows writes the records. */
+	KeepForDiscovery,
+	/** Keep the entries and write the records: no discovery follows. */
+	Record,
+};
+
+/** An absent value marks an entry the admission added. */
+using TransactionLogPolicyUndo = std::vector<std::pair<std::string, std::optional<TransactionLogPolicyRequest>>>;
 
 /**
  * Entry in the transaction log store registry containing the stores map,
@@ -80,6 +102,12 @@ struct TransactionLogStoreRegistryEntry final {
 	 * descriptor for the path closes — so a fresh open seeds again.
 	 */
 	std::string seededFloorLog;
+
+	/**
+	 * Entries writable opens gave for logs, kept so a log created later (or created again after a
+	 * destroy) gets its entry. Guarded by `storesMutex`. See DESIGN.md, "Per-log policy".
+	 */
+	TransactionLogPolicyRequests requestedPolicies;
 
 	/**
 	 * The `timestampFloorLog` that was absent when its first seed resolved.
@@ -174,6 +202,25 @@ public:
 	static void EnsureWritableRegistrationSafe(const std::string& dbPath, bool readOnly);
 
 	/**
+	 * Admits a writable open's `transactionLogOptions`. An entry for a log already loaded in this
+	 * process must equal the values in force; an entry for any other log must agree with one
+	 * already kept for it on every setting both name. Every entry is checked before anything is
+	 * written or kept, so a conflicting entry throws DBException having changed nothing, and
+	 * `CheckOnly` stops there. Kept entries are the union of what the opens of this registry entry
+	 * gave each log, for DiscoverStores() or the log's creation. A loaded log with no record gets
+	 * one: written here under `Record`, and by the DiscoverStores() call that must follow under
+	 * `KeepForDiscovery`, staged with that call's other records. Returns what RetractPolicies()
+	 * needs to take this call's part back out.
+	 */
+	static TransactionLogPolicyUndo AdmitPolicies(
+		const std::string& dbPath,
+		const TransactionLogPolicyRequests& requests,
+		TransactionLogPolicyAdmission admission
+	);
+
+	static void RetractPolicies(const std::string& dbPath, const TransactionLogPolicyUndo& undo) noexcept;
+
+	/**
 	 * Unregisters a DBDescriptor for the given database path. Decrements the
 	 * reference count. If the reference count reaches zero, closes and removes
 	 * all transaction log stores for that path.
@@ -193,8 +240,11 @@ public:
 	 * one that created it, so a writer that has since closed must not make this
 	 * discovery load stores writably (retention purge and recoverTail()
 	 * truncation against what may be a live primary's logs — invariant 5).
+	 * @param callerRetentionOff The opening handle's `transactionLogRetention`
+	 * is off. The entry's config may be another handle's (a reader that
+	 * registered first), and this open must not purge a recorded log by age.
 	 */
-	static void DiscoverStores(const std::string& dbPath, bool callerReadOnly);
+	static void DiscoverStores(const std::string& dbPath, bool callerReadOnly, bool callerRetentionOff = false);
 
 	/**
 	 * Raises the process-wide monotonic timestamp floor from the caller-named,
@@ -250,6 +300,8 @@ public:
 		bool destroy = false;
 		bool includeEntryCounts = false;
 		std::string name;
+		/** The calling handle opened with retention off: only `before` and `destroy` choose files. */
+		bool suppressAge = false;
 	};
 
 	struct PurgedLogFile final {

@@ -1,4 +1,6 @@
 import { dbRunner, generateDBPath } from './lib/util.ts';
+import { readFileSync, readdirSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 
 /** Polls until a flush lands, so a test asserting one happened does not race it. */
@@ -352,4 +354,177 @@ describe('Database informational log options — already-open path', () => {
 			expect(dbA.logOptions.infoLogLevel).toBe(2);
 			expect(dbB.logOptions.infoLogLevel).toBe(2);
 		}));
+});
+
+describe('adviseRandomOnOpen', () => {
+	const persistedAdviseRandomOnOpen = (dbPath: string) => {
+		const newest = Math.max(
+			...readdirSync(dbPath)
+				.filter((file) => /^OPTIONS-\d+$/.test(file))
+				.map((file) => Number(file.slice('OPTIONS-'.length)))
+		);
+		const options = readFileSync(
+			join(dbPath, `OPTIONS-${String(newest).padStart(6, '0')}`),
+			'utf8'
+		);
+		return /^\s*advise_random_on_open=(\w+)$/m.exec(options)?.[1];
+	};
+
+	it("should keep RocksDB's default when unset", () =>
+		dbRunner(({ dbPath }) => {
+			expect(persistedAdviseRandomOnOpen(dbPath)).toBe('true');
+		}));
+
+	it.each([null, undefined])('should treat %s as unset', (adviseRandomOnOpen) =>
+		dbRunner({ dbOptions: [{ adviseRandomOnOpen }] }, ({ dbPath }) => {
+			expect(persistedAdviseRandomOnOpen(dbPath)).toBe('true');
+		})
+	);
+
+	it('should pass an explicit false to RocksDB', () =>
+		dbRunner({ dbOptions: [{ adviseRandomOnOpen: false }] }, ({ dbPath }) => {
+			expect(persistedAdviseRandomOnOpen(dbPath)).toBe('false');
+		}));
+
+	it.each([0, 1, 'false', {}])('should reject the non-boolean %j', (adviseRandomOnOpen) =>
+		dbRunner(
+			{
+				dbOptions: [{ adviseRandomOnOpen: adviseRandomOnOpen as unknown as boolean }],
+				skipOpen: true,
+			},
+			({ db }) => {
+				expect(() => db.open()).toThrow(new TypeError('adviseRandomOnOpen must be a boolean'));
+			}
+		)
+	);
+
+	it('should return to the default on a cold reopen that leaves it unset', () =>
+		dbRunner(
+			{ dbOptions: [{ adviseRandomOnOpen: false }, {}], skipOpen: true },
+			({ db: dbA, dbPath }, { db: dbB }) => {
+				dbA.open();
+				dbA.close();
+				dbB.open();
+				expect(persistedAdviseRandomOnOpen(dbPath)).toBe('true');
+			}
+		));
+
+	it('should reject an explicit false on a database already open with the default', () =>
+		dbRunner(
+			{ dbOptions: [{}, { adviseRandomOnOpen: false }], skipOpen: true },
+			({ db: dbA }, { db: dbB }) => {
+				dbA.open();
+				expect(() => dbB.open()).toThrow(
+					/already open with adviseRandomOnOpen true; cannot reopen it with false/
+				);
+			}
+		));
+
+	it('should let an unset open inherit false, and reject an explicit true', () =>
+		dbRunner(
+			{
+				dbOptions: [{ adviseRandomOnOpen: false }, {}, { adviseRandomOnOpen: true }],
+				skipOpen: true,
+			},
+			({ db: dbA }, { db: dbB }, { db: dbC }) => {
+				dbA.open();
+				dbB.open();
+				expect(() => dbC.open()).toThrow(
+					/already open with adviseRandomOnOpen false; cannot reopen it with true/
+				);
+			}
+		));
+
+	it.each([
+		[false, false],
+		[undefined, true],
+	])('should accept a second open requesting the live value (%s, then %s)', (first, second) =>
+		dbRunner(
+			{ dbOptions: [{ adviseRandomOnOpen: first }, { adviseRandomOnOpen: second }] },
+			(_dbA, { db: dbB }) => {
+				expect(dbB.isOpen()).toBe(true);
+			}
+		)
+	);
+
+	it('should reject a conflict before creating the requested column family', () =>
+		dbRunner(
+			{ dbOptions: [{}, { name: 'other', adviseRandomOnOpen: false }], skipOpen: true },
+			({ db: dbA }, { db: dbB }) => {
+				dbA.open();
+				expect(() => dbB.open()).toThrow(/already open with adviseRandomOnOpen true/);
+				expect(dbA.columns).toEqual(['default']);
+				dbA.putSync('still', 'usable');
+				expect(dbA.getSync('still')).toBe('usable');
+			}
+		));
+
+	it('should apply to a read-only open independently of the writable one', () =>
+		dbRunner(
+			{
+				dbOptions: [
+					{},
+					{ readOnly: true, adviseRandomOnOpen: false },
+					{ readOnly: true, adviseRandomOnOpen: true },
+					{ adviseRandomOnOpen: true },
+				],
+				skipOpen: true,
+			},
+			async (
+				{ db: writer, dbPath },
+				{ db: reader },
+				{ db: conflictingReader },
+				{ db: writer2 }
+			) => {
+				writer.open();
+				const value = 'x'.repeat(4 * 1024);
+				for (let i = 0; i < 100; i++) {
+					writer.putSync(`key-${String(i).padStart(3, '0')}`, value);
+				}
+				writer.flushSync();
+				expect(readdirSync(dbPath).some((file) => file.endsWith('.blob'))).toBe(true);
+
+				reader.open();
+				expect(() => conflictingReader.open()).toThrow(
+					/already open with adviseRandomOnOpen false/
+				);
+				writer2.open();
+
+				let count = 0;
+				for (const { key, value: read } of reader.getRange()) {
+					expect(key).toBe(`key-${String(count).padStart(3, '0')}`);
+					expect(read).toBe(value);
+					count++;
+				}
+				expect(count).toBe(100);
+			}
+		));
+
+	it('should apply to a secondary open', () => {
+		const dbPath = generateDBPath();
+		const secondaryPath = `${dbPath}.secondary`;
+		return dbRunner(
+			{
+				dbOptions: [
+					{ path: dbPath },
+					{ path: dbPath, secondaryPath, adviseRandomOnOpen: false },
+					{ path: dbPath, secondaryPath, adviseRandomOnOpen: true },
+				],
+				skipOpen: true,
+			},
+			({ db: primary }, { db: secondary }, { db: conflictingSecondary }) => {
+				try {
+					primary.open();
+					secondary.open();
+					expect(() => conflictingSecondary.open()).toThrow(
+						/already open with adviseRandomOnOpen false/
+					);
+				} finally {
+					secondary.close();
+					primary.close();
+					rmSync(secondaryPath, { force: true, recursive: true });
+				}
+			}
+		);
+	});
 });

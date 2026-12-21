@@ -2,10 +2,12 @@
 #define __DB_OPTIONS_H__
 
 #include <cstdint>
+#include <map>
 #include <optional>
 #include <string>
 #include <vector>
 #include <thread>
+#include "transaction_log/transaction_log_policy.h"
 #include "rocksdb/compression_type.h"
 #include "rocksdb/statistics.h"
 
@@ -26,6 +28,8 @@ enum class DBMode {
  * values passed in from public `open()` method.
  */
 struct DBOptions final {
+	// Unset must stay distinct from `true`, so an unset reopen inherits the live value.
+	std::optional<bool> adviseRandomOnOpen;
 	// Global memtable size trigger across all column families. When the sum of
 	// all memtables reaches this size, the largest memtable is flushed. With
 	// `atomic_flush = true`, this triggers flushes across every CF. 0 (the
@@ -101,7 +105,9 @@ struct DBOptions final {
 	uint8_t statsLevel = rocksdb::StatsLevel::kExceptDetailedTimers;
 	float transactionLogMaxAgeThreshold = 0.75f;
 	uint32_t transactionLogMaxSize = DEFAULT_TRANSACTION_LOG_MAX_SIZE;
-	uint32_t transactionLogRetentionMs = 3 * 24 * 60 * 60 * 1000; // 3 days
+	// 0 turns retention off. 64-bit: 32 bits wrap at 49.7 days.
+	uint64_t transactionLogRetentionMs = 3ULL * 24 * 60 * 60 * 1000; // 3 days
+	std::map<std::string, TransactionLogPolicyRequest> transactionLogPolicies;
 	std::string transactionLogsPath;
 	std::string transactionLogsDisplayPath;
 	std::string timestampFloorLog;

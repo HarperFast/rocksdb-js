@@ -175,6 +175,14 @@ napi_value ForceDropFailureForTesting(napi_env env, napi_callback_info info) {
 	return result;
 }
 
+napi_value ForceDirectorySyncErrorForTesting(napi_env env, napi_callback_info info) {
+	NAPI_METHOD_ARGV(1);
+	int32_t error = 0;
+	NAPI_STATUS_THROWS(::napi_get_value_int32(env, argv[0], &error));
+	directorySyncErrnoForTesting.store(error, std::memory_order_relaxed);
+	NAPI_RETURN_UNDEFINED();
+}
+
 napi_value SetTransactionDelayLatchForTesting(napi_env env, napi_callback_info info) {
 	NAPI_METHOD_ARGV(1);
 	bool enabled = false;
@@ -364,6 +372,9 @@ static const TestSwitch testSwitches[] = {
 	 } },
 	{ "forceDropFailureForTesting", ForceDropFailureForTesting, []() {
 		 return forceDropFailureMode().exchange(0, std::memory_order_relaxed) != 0;
+	 } },
+	{ "forceDirectorySyncErrorForTesting", ForceDirectorySyncErrorForTesting, []() {
+		 return directorySyncErrnoForTesting.exchange(0, std::memory_order_relaxed) != 0;
 	 } },
 	{ "setTransactionStagingDelayForTesting", SetTransactionStagingDelayForTesting, []() {
 		 const bool changed = transactionStagingDelayCountdown().load(std::memory_order_relaxed) != 0 ||

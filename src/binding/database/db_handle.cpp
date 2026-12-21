@@ -516,6 +516,7 @@ void DBHandle::collectTransactionLogSummary(TransactionLogStoreStats& total, uin
 void DBHandle::open(const std::string& path, const DBOptions& options) {
 	this->path = path;
 	this->readOnly = options.readOnly;
+	this->transactionLogRetentionOff = options.transactionLogRetentionMs == 0;
 
 	// Drop the previous lifecycle's transaction-log cache, on this handle's own
 	// (owning) thread. close() can only release `logRefs` from here -- a foreign

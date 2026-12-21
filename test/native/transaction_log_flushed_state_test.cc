@@ -1,13 +1,22 @@
 #include <gtest/gtest.h>
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <functional>
+#include <future>
+#include <map>
 #include <memory>
 #include <mutex>
+#include <new>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include "core/platform.h"
 #include "transaction_log/transaction_log_entry.h"
 #include "transaction_log/transaction_log_store.h"
 
@@ -28,6 +37,18 @@ struct TransactionLogStoreTestPeer {
 
 	static bool logSyncFailed(TransactionLogStore& store) {
 		return store.logSyncFailed.load();
+	}
+
+	static uint32_t directorySyncs(TransactionLogStore& store) {
+		std::lock_guard<std::mutex> lock(store.syncWalkMutex);
+		return store.directorySyncsForTests;
+	}
+
+	static void failNextSyncWalkSetup(TransactionLogStore& store) {
+		store.beforeSyncWalkSnapshotForTests = [&store]() {
+			store.beforeSyncWalkSnapshotForTests = nullptr;
+			throw std::bad_alloc();
+		};
 	}
 };
 
@@ -436,6 +457,453 @@ TEST(TransactionLogFlushedState, FailedSegmentSyncStopsFlushedStateFromAdvancing
 
 	store->close();
 	std::filesystem::remove_all(storePath.parent_path());
+}
+
+namespace {
+
+struct FlushReportingStore {
+	std::filesystem::path storePath = uniqueFlushedStatePath();
+	std::shared_ptr<rocksdb_js::TransactionLogStore> store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", storePath, 0, std::chrono::milliseconds(0), 0
+	);
+	int syncs = 0;
+	std::function<void()> duringSync;
+
+	// A commit that writes nothing to the database takes no sequence number of its own, so it
+	// reports the one the database already had.
+	rocksdb_js::LogPosition commit(rocksdb::SequenceNumber sequence) {
+		std::string payload = "entry";
+		rocksdb_js::TransactionLogEntryBatch batch(1001.0);
+		batch.addEntry(std::make_unique<rocksdb_js::TransactionLogEntry>(
+			nullptr, payload.data(), static_cast<uint32_t>(payload.size())
+		));
+		rocksdb_js::LogPosition position;
+		store->writeBatch(batch, position);
+		store->commitFinished(position, [sequence]() { return sequence; });
+		if (!hooked) {
+			hooked = true;
+			rocksdb_js::TransactionLogStoreTestPeer::logFile(*store, position.logSequenceNumber)->beforeSyncForTests = [this]() {
+				syncs++;
+				if (duringSync) {
+					auto run = std::move(duringSync);
+					duringSync = nullptr;
+					run();
+				}
+			};
+		}
+		return position;
+	}
+
+	uint32_t flushedOffset() {
+		return store->getLastFlushedPosition().positionInLogFile;
+	}
+
+	~FlushReportingStore() {
+		store->close();
+		std::filesystem::remove_all(storePath.parent_path());
+	}
+
+private:
+	bool hooked = false;
+};
+
+} // namespace
+
+TEST(TransactionLogFlushedState, ExplicitFlushReportsCommitsThatWroteNothingToTheDatabase) {
+	FlushReportingStore log;
+	auto first = log.commit(10);
+	EXPECT_EQ(log.flushedOffset(), 0u);
+
+	log.store->explicitFlushCompleted(10);
+	uint32_t afterFirst = log.flushedOffset();
+	EXPECT_GT(afterFirst, first.positionInLogFile);
+	EXPECT_EQ(log.syncs, 1);
+
+	// No memtable was flushed and the sequence did not move: the position still does.
+	log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GT(log.flushedOffset(), afterFirst);
+	EXPECT_EQ(log.syncs, 2);
+}
+
+TEST(TransactionLogFlushedState, IdleExplicitFlushDoesNoWork) {
+	FlushReportingStore log;
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(std::filesystem::exists(log.storePath / "txn.state"));
+
+	log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	uint32_t reported = log.flushedOffset();
+	ASSERT_GT(reported, 0u);
+	ASSERT_EQ(log.syncs, 1);
+
+	// Nothing was appended since: no sync, and the state file is not even read back, so one
+	// removed underneath is left for the next flush that has something to report.
+	std::filesystem::remove(log.storePath / "txn.state");
+	for (int i = 0; i < 3; i++) {
+		log.store->explicitFlushCompleted(10);
+	}
+	EXPECT_EQ(log.syncs, 1);
+	EXPECT_FALSE(std::filesystem::exists(log.storePath / "txn.state"));
+
+	log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GT(log.flushedOffset(), reported);
+}
+
+TEST(TransactionLogFlushedState, FlushCompletionSyncsWhatWasAppendedAfterItsBeginSync) {
+	FlushReportingStore log;
+	log.commit(10);
+	log.store->databaseFlushBegin(10);
+	ASSERT_EQ(log.syncs, 1);
+
+	// Lands between the two callbacks and shares the flush's sequence, so the completion selects a
+	// position past bytes the begin sync never saw.
+	log.commit(10);
+	log.store->databaseFlushed(10);
+	uint32_t reported = log.flushedOffset();
+	EXPECT_EQ(log.syncs, 2);
+
+	// With nothing appended in between, the completion costs no sync of its own.
+	log.commit(20);
+	log.store->databaseFlushBegin(20);
+	log.store->databaseFlushed(20);
+	EXPECT_EQ(log.syncs, 3);
+	EXPECT_GT(log.flushedOffset(), reported);
+}
+
+TEST(TransactionLogFlushedState, AnAppendDuringTheReportingSyncIsLeftForTheNextFlush) {
+	FlushReportingStore log;
+	log.commit(10);
+	rocksdb_js::LogPosition during = { 0, 0 };
+	log.duringSync = [&]() { during = log.commit(10); };
+
+	// The position was chosen before the sync, so it ends where the later batch starts.
+	log.store->explicitFlushCompleted(10);
+	ASSERT_GT(during.positionInLogFile, 0u);
+	EXPECT_EQ(log.flushedOffset(), during.positionInLogFile);
+	ASSERT_EQ(log.syncs, 1);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GT(log.flushedOffset(), during.positionInLogFile);
+	EXPECT_EQ(log.syncs, 2);
+}
+
+TEST(TransactionLogFlushedState, AFailedReportingSyncPublishesNothing) {
+	FlushReportingStore log;
+	log.commit(10);
+	log.duringSync = []() { throw std::runtime_error("injected sync failure"); };
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.flushedOffset(), 0u);
+	EXPECT_TRUE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+
+	// The position stays frozen, but what is appended afterwards is still synced.
+	log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.syncs, 2);
+	log.store->databaseFlushBegin(10);
+	log.store->databaseFlushed(10);
+	EXPECT_EQ(log.flushedOffset(), 0u);
+}
+
+TEST(TransactionLogFlushedState, ASyncWalkThatFailsBeforeSyncingLeavesTheAppendsDirty) {
+	FlushReportingStore log;
+	log.commit(10);
+	rocksdb_js::TransactionLogStoreTestPeer::failNextSyncWalkSetup(*log.store);
+
+	// The walk took the dirty flag and then failed before it synced anything.
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.flushedOffset(), 0u);
+	EXPECT_EQ(log.syncs, 0);
+
+	// With nothing appended since, the next flush must still sync before it publishes.
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(log.syncs, 1);
+	EXPECT_GT(log.flushedOffset(), 0u);
+}
+
+TEST(TransactionLogFlushedState, AnIdleFlushWaitsForASyncWalkInProgress) {
+	FlushReportingStore log;
+	log.commit(10);
+	std::promise<void> entered;
+	std::promise<void> release;
+	log.duringSync = [&]() {
+		entered.set_value();
+		release.get_future().wait();
+	};
+	// The walk has taken the dirty flag and is inside the sync that covers the commit.
+	std::thread walker([&]() { log.store->databaseFlushBegin(10); });
+	if (entered.get_future().wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+		release.set_value();
+		walker.join();
+		FAIL() << "the walk never reached its sync";
+	}
+
+	// Nothing to report at this sequence, so this flush is idle: it must still not return while
+	// the commit before it is not yet synced.
+	std::promise<void> idleStarted;
+	std::atomic<bool> returned = false;
+	std::thread idle([&]() {
+		idleStarted.set_value();
+		log.store->explicitFlushCompleted(5);
+		returned.store(true);
+	});
+	idleStarted.get_future().wait();
+	std::this_thread::sleep_for(std::chrono::milliseconds(150));
+	EXPECT_FALSE(returned.load());
+
+	release.set_value();
+	walker.join();
+	idle.join();
+	EXPECT_TRUE(returned.load());
+	EXPECT_EQ(log.syncs, 1);
+}
+
+TEST(TransactionLogFlushedState, ASegmentCreatedSinceTheLastSyncHasItsDirectorySynced) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	auto first = log.commit(10);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+
+	// The same segment again: its name is already durable.
+	ASSERT_EQ(log.commit(10).logSequenceNumber, first.logSequenceNumber);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+
+	rocksdb_js::LogPosition rotated = first;
+	for (int i = 0; i < 20 && rotated.logSequenceNumber == first.logSequenceNumber; i++) {
+		rotated = log.commit(10);
+	}
+	ASSERT_GT(rotated.logSequenceNumber, first.logSequenceNumber);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 2u);
+}
+
+#ifndef _WIN32
+#include <unistd.h>
+
+struct ForcedDirectorySyncErrno {
+	explicit ForcedDirectorySyncErrno(int error) {
+		rocksdb_js::directorySyncErrnoForTesting.store(error);
+	}
+	~ForcedDirectorySyncErrno() {
+		rocksdb_js::directorySyncErrnoForTesting.store(0);
+	}
+};
+
+TEST(TransactionLogFlushedState, AFilesystemWithNoDirectorySyncStillReportsThePosition) {
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP }) {
+		FlushReportingStore log;
+		log.commit(10);
+		ForcedDirectorySyncErrno forced(unsupported);
+		log.store->explicitFlushCompleted(10);
+		EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store)) << unsupported;
+		EXPECT_GT(log.flushedOffset(), 0u) << unsupported;
+	}
+}
+
+// Log creation and record publication reach the same helper with allowUnsupported set.
+TEST(TransactionLogFlushedState, OnlyAnUnsupportedDirectorySyncIsToleratedWhereAllowed) {
+	auto directory = uniqueFlushedStatePath();
+	std::filesystem::create_directories(directory);
+	for (int unsupported : { EINVAL, ENOTSUP, EOPNOTSUPP }) {
+		ForcedDirectorySyncErrno forced(unsupported);
+		EXPECT_TRUE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true)) << unsupported;
+		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/false)) << unsupported;
+	}
+	for (int failure : { EIO, ENOSPC }) {
+		ForcedDirectorySyncErrno forced(failure);
+		int openErrno = failure;
+		EXPECT_FALSE(rocksdb_js::syncDirectory(directory, /*allowUnsupported=*/true, &openErrno)) << failure;
+		EXPECT_EQ(openErrno, 0) << failure;
+	}
+	int openErrno = 0;
+	EXPECT_FALSE(rocksdb_js::syncDirectory(directory / "missing", /*allowUnsupported=*/true, &openErrno));
+	EXPECT_EQ(openErrno, ENOENT);
+	std::filesystem::remove_all(directory);
+}
+
+TEST(TransactionLogFlushedState, ADirectorySyncThatFailsFreezesThePosition) {
+	FlushReportingStore log;
+	log.commit(10);
+	ForcedDirectorySyncErrno forced(EIO);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_TRUE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.flushedOffset(), 0u);
+}
+
+// Nothing was synced, so unlike a failed sync there is no lost error report to freeze for.
+TEST(TransactionLogFlushedState, ADirectoryThatCannotBeOpenedIsRetriedByTheNextFlush) {
+	FlushReportingStore log;
+	log.commit(10);
+	// Write and search only: the segment stays reachable while its directory cannot be opened.
+	std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_write | std::filesystem::perms::owner_exec);
+	int openErrno = 0;
+	if (rocksdb_js::syncDirectory(log.storePath, /*allowUnsupported=*/true, &openErrno)) {
+		std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_all);
+		GTEST_SKIP() << "directory permissions are not enforced for this user";
+	}
+	EXPECT_EQ(openErrno, EACCES);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.flushedOffset(), 0u);
+
+	std::filesystem::permissions(log.storePath, std::filesystem::perms::owner_all);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GT(log.flushedOffset(), 0u);
+	EXPECT_EQ(rocksdb_js::TransactionLogStoreTestPeer::directorySyncs(*log.store), 1u);
+}
+
+TEST(TransactionLogFlushedState, AnInheritedSegmentThatCannotBeReopenedIsRetriedByTheNextFlush) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	rocksdb_js::LogPosition position = log.commit(10);
+	while (position.logSequenceNumber < 3) {
+		position = log.commit(10);
+	}
+	log.store->close();
+
+	// A load leaves every segment but the current one closed, and the first walk reopens them.
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	auto inherited = log.storePath / "1.txnlog";
+	std::filesystem::permissions(inherited, std::filesystem::perms::none);
+	if (::access(inherited.c_str(), R_OK) == 0) {
+		GTEST_SKIP() << "file permissions are not enforced for this user";
+	}
+	log.commit(10);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+	EXPECT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 0u);
+
+	std::filesystem::permissions(inherited, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+	log.store->explicitFlushCompleted(10);
+	EXPECT_GE(log.store->getLastFlushedPosition().logSequenceNumber, 3u);
+}
+#endif
+
+TEST(TransactionLogFlushedState, TheFirstWalkAfterALoadSyncsInheritedSegmentsPastTheFlushedPosition) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	// Report a position inside segment 2, then leave two more segments that no flush covered, as
+	// a process killed before its next flush would.
+	rocksdb_js::LogPosition position = log.commit(10);
+	while (position.logSequenceNumber < 2) {
+		position = log.commit(10);
+	}
+	log.store->explicitFlushCompleted(10);
+	ASSERT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 2u);
+	while (position.logSequenceNumber < 4) {
+		position = log.commit(10);
+	}
+	log.store->close();
+
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	std::map<uint32_t, int> syncs;
+	for (uint32_t sequence = 1; sequence <= 4; sequence++) {
+		rocksdb_js::TransactionLogStoreTestPeer::logFile(*log.store, sequence)->beforeSyncForTests = [&syncs, sequence]() {
+			syncs[sequence]++;
+		};
+	}
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(syncs[1], 0);
+	EXPECT_EQ(syncs[2], 1);
+	EXPECT_EQ(syncs[3], 1);
+	EXPECT_EQ(syncs[4], 1);
+
+	log.store->explicitFlushCompleted(10);
+	EXPECT_EQ(syncs[2] + syncs[3] + syncs[4], 3);
+}
+
+TEST(TransactionLogFlushedState, ASegmentPurgedDuringTheWalkIsNotAFailedSync) {
+	FlushReportingStore log;
+	log.store->close();
+	log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+		"foo", log.storePath, 300, std::chrono::milliseconds(0), 0
+	);
+	log.commit(1);
+	log.commit(2);
+	log.store->explicitFlushCompleted(2);
+	ASSERT_EQ(log.store->getLastFlushedPosition().logSequenceNumber, 1u);
+	// A batch too large for what is left of segment 1 starts segment 2, which leaves the reported
+	// position at segment 1's end: the segment is wholly flushed, and a load still marks it.
+	std::string payload(280, 'x');
+	rocksdb_js::TransactionLogEntryBatch batch(1002.0);
+	batch.addEntry(std::make_unique<rocksdb_js::TransactionLogEntry>(
+		nullptr, payload.data(), static_cast<uint32_t>(payload.size())
+	));
+	rocksdb_js::LogPosition unflushed;
+	log.store->writeBatch(batch, unflushed);
+	log.store->commitFinished(unflushed, []() { return rocksdb::SequenceNumber(3); });
+	ASSERT_GT(std::filesystem::file_size(log.storePath / "2.txnlog"), payload.size());
+	log.store->close();
+
+	log.store = rocksdb_js::TransactionLogStore::load(log.storePath, 300, std::chrono::milliseconds(0), 0);
+	ASSERT_TRUE(log.store);
+	bool purged = false;
+	log.store->afterSyncWalkSnapshotForTests = [&]() {
+		uint64_t cutoff = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::milliseconds>(
+							  std::chrono::system_clock::now().time_since_epoch()
+						  )
+								  .count()) +
+			60000;
+		log.store->purge(nullptr, false, cutoff);
+		purged = !std::filesystem::exists(log.storePath / "1.txnlog");
+	};
+
+	// The walk's snapshot holds segment 1, closed and marked; reopening it to sync finds it gone.
+	log.store->explicitFlushCompleted(3);
+	EXPECT_TRUE(purged);
+	EXPECT_FALSE(rocksdb_js::TransactionLogStoreTestPeer::logSyncFailed(*log.store));
+
+	log.store->afterSyncWalkSnapshotForTests = nullptr;
+	log.commit(4);
+	log.store->explicitFlushCompleted(4);
+	EXPECT_GT(log.store->getLastFlushedPosition().logSequenceNumber, 1u);
+}
+
+TEST(TransactionLogFlushedState, AZeroRotationIntervalDoesNotRotateForever) {
+	struct Settings {
+		std::chrono::milliseconds retention;
+		float maxAgeThreshold;
+	};
+	// Retention off, a threshold that leaves no part of the retention, and a retention whose
+	// quarter is under a millisecond.
+	auto appends = std::async(std::launch::async, []() {
+		for (const auto& settings : { Settings{ std::chrono::milliseconds(0), 0.75f },
+				 Settings{ std::chrono::hours(72), 1.0f },
+				 Settings{ std::chrono::milliseconds(1), 0.75f } }) {
+			FlushReportingStore log;
+			log.store->close();
+			log.store = std::make_shared<rocksdb_js::TransactionLogStore>(
+				"foo", log.storePath, 0, settings.retention, settings.maxAgeThreshold
+			);
+			EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+			EXPECT_EQ(log.commit(10).logSequenceNumber, 1u);
+		}
+	});
+	if (appends.wait_for(std::chrono::seconds(60)) != std::future_status::ready) {
+		// The append holds its store's write mutex and never returns, so nothing can be joined.
+		std::fprintf(stderr, "AZeroRotationIntervalDoesNotRotateForever: an append is still rotating after 60 s\n");
+		std::fflush(nullptr);
+		std::_Exit(1);
+	}
+	appends.get();
 }
 
 TEST(TransactionLogFlushedState, BackupCaptureTreatsEmptyStateAsAbsentAndRejectsPartialRecords) {

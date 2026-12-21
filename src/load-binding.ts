@@ -309,6 +309,17 @@ export type TransactionLogStats = {
 		maxFileSize: number;
 		retentionMs: number;
 		maxAgeThreshold: number;
+		/**
+		 * The three settings above are this log's recorded policy (`transactionLogOptions`) rather
+		 * than the database options of the open that loaded it.
+		 */
+		policyRecorded: boolean;
+		/**
+		 * Automatic retention is off for this log: its recorded policy cannot be read, it has one and
+		 * the database was opened with `transactionLogRetention` off, or a read-only or secondary open
+		 * loaded it while a writable handle's `transactionLogOptions` entry for it is not applied yet.
+		 */
+		retentionHold: boolean;
 	};
 };
 
@@ -378,6 +389,18 @@ export type NativeIteratorAdvancedOptions = {
 };
 
 /**
+ * One `transactionLogOptions` entry in native form: `clear` removes the log's recorded policy, and
+ * a field left out keeps its recorded value.
+ */
+export type NativeTransactionLogPolicy = {
+	name: string;
+	clear?: boolean;
+	retentionMs?: number;
+	maxSize?: number;
+	maxAgeThreshold?: number;
+};
+
+/**
  * The result of a single native iterator step. A number value matches one of
  * the `ITERATOR_RESULT_*` constants. The slow-path object is returned when
  * the data does not fit in the shared key/value buffers, or when the decoder
@@ -420,6 +443,16 @@ export type NativeDatabaseOptions = {
 	 * 1 to 100, fractions allowed.
 	 */
 	bloomFilterBitsPerKey?: number;
+	/**
+	 * Whether RocksDB hints the operating system that access is random when it
+	 * opens a table or blob file (`advise_random_on_open`). `false` lets Linux
+	 * read ahead, which speeds full scans of large (blob-stored) values but can
+	 * make cold point reads read more than they need. Database-wide and fixed
+	 * for the life of the open database: unset keeps RocksDB's default (`true`)
+	 * on a first open and inherits the live value otherwise, and an explicit
+	 * value that differs from the live one throws. `null` counts as unset.
+	 */
+	adviseRandomOnOpen?: boolean | null;
 	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
@@ -490,6 +523,7 @@ export type NativeDatabaseOptions = {
 	/** Target segment size in bytes; defaults to 16 MiB. `0` is rejected. */
 	transactionLogMaxSize?: number;
 	transactionLogRetentionMs?: number;
+	transactionLogPolicies?: NativeTransactionLogPolicy[];
 	transactionLogsPath?: string;
 	/**
 	 * The name of the transaction log whose batch keys this process originates
@@ -1322,6 +1356,13 @@ export const setPrelogConflictCheckRetriesOnlyForTesting: (retriesOnly: boolean)
  */
 export const forceDropFailureForTesting: (mode: 0 | 1 | 2) => void =
 	binding.forceDropFailureForTesting;
+
+/**
+ * Test-only seam: makes every directory sync report this errno (`0` = inert). Process-global.
+ * Directory sync is a no-op on Windows, so it has no effect there.
+ */
+export const forceDirectorySyncErrorForTesting: (errno: number) => void =
+	binding.forceDirectorySyncErrorForTesting;
 
 /** Replaces enabled transaction read/write test delays with an untimed latch; false releases it. */
 export const setTransactionDelayLatchForTesting: (enabled: boolean) => void =

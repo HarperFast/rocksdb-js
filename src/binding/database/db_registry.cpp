@@ -807,6 +807,7 @@ void DBRegistry::OpenDB(
 
 	DBKey key{ identityPath, options.readOnly, options.secondaryPath };
 	auto entryIterator = instance->databases.end();
+	bool descriptorWasOpen = false;
 	// Armed on the first wait for a reclaiming generation, so time spent
 	// waiting for a closing database on this path does not count against it.
 	std::optional<std::chrono::steady_clock::time_point> reclaimDeadline;
@@ -975,6 +976,7 @@ void DBRegistry::OpenDB(
 		// 2. descriptor is nullptr (database doesn't exist)
 
 		if (entry.descriptor) {
+			descriptorWasOpen = true;
 			// database exists and is not closing, proceed with existing logic
 			// check if the database is already open with a different mode
 			if (options.mode != entry.descriptor->mode) {
@@ -1013,6 +1015,23 @@ void DBRegistry::OpenDB(
 						std::to_string(static_cast<int>(*options.infoLogLevel))
 					);
 				}
+				if (options.adviseRandomOnOpen.has_value() &&
+					current.advise_random_on_open != *options.adviseRandomOnOpen) {
+					throw rocksdb_js::DBException(
+						"Database \"" + path + "\" is already open with adviseRandomOnOpen " +
+						(current.advise_random_on_open ? "true" : "false") + "; cannot reopen it with " +
+						(*options.adviseRandomOnOpen ? "true" : "false")
+					);
+				}
+			}
+
+			// Checked before a column family can be created below, so an entry that conflicts with a
+			// log already loaded or an entry already kept leaves none behind. Admission itself runs
+			// after the last check that can refuse this open, and can still fail on a record write.
+			if (!options.readOnly) {
+				TransactionLogStoreRegistry::AdmitPolicies(
+					identityPath, options.transactionLogPolicies, TransactionLogPolicyAdmission::CheckOnly
+				);
 			}
 
 			DEBUG_LOG("%p DBRegistry::OpenDB Database already open \"%s\"\n", instance, path.c_str());
@@ -1207,6 +1226,12 @@ void DBRegistry::OpenDB(
 	}
 
 	throwIfVerificationTableConflict(columnDescriptor, options);
+	// A descriptor opened above admitted its own entries before it loaded its log stores.
+	if (descriptorWasOpen && !options.readOnly) {
+		TransactionLogStoreRegistry::AdmitPolicies(
+			identityPath, options.transactionLogPolicies, TransactionLogPolicyAdmission::Record
+		);
+	}
 	const bool optsOut = options.verificationTableExplicit && !options.verificationTable;
 	if (options.verificationTable && !columnDescriptor->verificationTable &&
 		columnDescriptor->nonVerifyingHandleDetached.load()) {

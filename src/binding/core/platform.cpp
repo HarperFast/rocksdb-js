@@ -346,15 +346,27 @@ bool syncFile(const std::filesystem::path& path) {
 #endif
 }
 
-bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported) {
+std::atomic<int> directorySyncErrnoForTesting{ 0 };
+
+bool syncDirectory(const std::filesystem::path& path, bool allowUnsupported, int* openErrno) {
+	if (openErrno) {
+		*openErrno = 0;
+	}
 #ifndef _WIN32
 	int fd = ::open(path.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
 	if (fd < 0) {
+		if (openErrno) {
+			*openErrno = errno;
+		}
 		return false;
 	}
 	int rc = syncDescriptor(fd, /*dataOnly=*/false);
 	int syncErrno = errno;
 	::close(fd);
+	if (int forced = directorySyncErrnoForTesting.load(std::memory_order_relaxed)) {
+		rc = -1;
+		syncErrno = forced;
+	}
 	if (rc != 0 && !(allowUnsupported && (syncErrno == EINVAL || syncErrno == ENOTSUP || syncErrno == EOPNOTSUPP))) {
 		return false;
 	}

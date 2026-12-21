@@ -262,7 +262,7 @@ void TransactionLogFile::flushSyncHeld() {
 		duplicate = ::open(this->path.c_str(), O_RDWR | O_CLOEXEC);
 		if (duplicate < 0) {
 			int error = errno;
-			throw rocksdb_js::DBException(
+			throw rocksdb_js::TransactionLogSyncNotAttempted(
 				"Failed to open file for sync: " + this->path.string() + ": " + std::string(::strerror(error))
 			);
 		}

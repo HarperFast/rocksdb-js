@@ -65,6 +65,7 @@ export {
 	type StorePutOptions,
 	type StoreRangeOptions,
 	type StoreRemoveOptions,
+	type TransactionLogOptions,
 } from './store.ts';
 export { ConflictKind, Transaction, TransactionAbortUnresolvedError } from './transaction.ts';
 

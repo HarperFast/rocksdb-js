@@ -4,6 +4,7 @@
 #include <exception>
 #include <sstream>
 #include <stdexcept>
+#include <system_error>
 #include <vector>
 #include "transaction_log_store.h"
 #include "core/debug.h"
@@ -853,6 +854,26 @@ std::vector<TransactionLogBackupEntry> TransactionLogStore::snapshotForBackup(
 		entries.push_back(std::move(*stateEntry));
 	}
 
+	// A restored log keeps its policy, or the first open after the restore would apply the database
+	// retention to it. An unreadable record is restored as an unreadable one, so the log stays on hold.
+	std::string policyImage;
+	if (this->policyRecorded.load(std::memory_order_relaxed)) {
+		policyImage = encodeTransactionLogPolicyRecord(this->policy());
+	} else if (this->policyUnreadable) {
+		// Not the file's bytes: it may be a link or a FIFO, which is why it could not be read.
+		policyImage.assign(1, '\0');
+	}
+	if (!policyImage.empty()) {
+		entries.push_back({
+			TRANSACTION_LOG_POLICY_RECORD_NAME,
+			this->path / TRANSACTION_LOG_POLICY_RECORD_NAME,
+			policyImage.size(),
+			std::filesystem::file_time_type::clock::now(),
+			false,
+			std::move(policyImage),
+		});
+	}
+
 	// A store with nothing to copy and nothing purged stays out of the backup: a restore recreates it
 	// as new, which is what it was.
 	if (!entries.empty() || !purgeRecordCapture.known || purgeRecordCapture.watermark > 0) {
@@ -894,6 +915,8 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	out.maxFileSize = this->maxFileSize;
 	out.retentionMs = static_cast<uint64_t>(this->retentionMs.count());
 	out.maxAgeThreshold = this->maxAgeThreshold;
+	out.policyRecorded = this->policyRecorded.load(std::memory_order_relaxed);
+	out.retentionHold = this->retentionHold;
 	out.pendingTransactions = this->pendingTransactionCount.load(std::memory_order_relaxed);
 	out.retentionPins = this->retentionPins.load(std::memory_order_relaxed);
 
@@ -923,7 +946,7 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 		out.lastCommittedTransaction = committed.transaction;
 	}
 
-	const bool retentionEnabled = this->retentionMs.count() > 0;
+	const bool retentionEnabled = this->ageRetentionEnabled(false);
 
 	for (const auto& [seq, logFile] : this->sequenceFiles) {
 		// A registered-but-never-opened older file still reads 0 here (see
@@ -999,17 +1022,17 @@ void TransactionLogStore::collectStats(TransactionLogStoreStats& out) {
 	}
 }
 
-void TransactionLogStore::purge(std::function<void(const std::filesystem::path&, uint32_t entryCount)> visitor, const bool all, const uint64_t before, const bool countEntries) {
+void TransactionLogStore::purge(std::function<void(const std::filesystem::path&, uint32_t entryCount)> visitor, const bool all, const uint64_t before, const bool countEntries, const bool suppressAge) {
 	auto scanDeadline = std::chrono::steady_clock::now() + purgeScanBudget();
 	if (!all) {
-		this->scanPurgeCandidates(before, scanDeadline);
+		this->scanPurgeCandidates(before, scanDeadline, this->ageRetentionEnabled(suppressAge));
 	}
 	std::lock_guard<std::mutex> lock(this->writeMutex);
 	std::lock_guard<std::mutex> dataSetsLock(this->dataSetsMutex);
-	this->doPurge(visitor, all, before, countEntries, scanDeadline);
+	this->doPurge(visitor, all, before, countEntries, scanDeadline, suppressAge);
 }
 
-bool TransactionLogStore::isPastRetention(TransactionLogFile& file, uint64_t before) {
+bool TransactionLogStore::isPastRetention(TransactionLogFile& file, uint64_t before, bool byAge) {
 	auto mtime = file.getLastWriteTime();
 	if (before > 0) {
 		auto mtimeMs = std::chrono::duration_cast<std::chrono::milliseconds>(mtime.time_since_epoch()).count();
@@ -1017,7 +1040,7 @@ bool TransactionLogStore::isPastRetention(TransactionLogFile& file, uint64_t bef
 			return true;
 		}
 	}
-	if (this->retentionMs.count() > 0) {
+	if (byAge) {
 		auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now() - mtime);
 		return fileAgeMs > this->retentionMs;
 	}
@@ -1074,8 +1097,8 @@ TransactionLogStore::MaxKeyResolution TransactionLogStore::resolveMaxKey(
 	return MaxKeyResolution::ReadFailed;
 }
 
-void TransactionLogStore::scanPurgeCandidates(uint64_t before, std::chrono::steady_clock::time_point deadline) {
-	if (before == 0 && this->retentionMs.count() == 0) {
+void TransactionLogStore::scanPurgeCandidates(uint64_t before, std::chrono::steady_clock::time_point deadline, bool byAge) {
+	if (before == 0 && !byAge) {
 		return;
 	}
 	std::vector<std::shared_ptr<TransactionLogFile>> unscanned;
@@ -1091,7 +1114,7 @@ void TransactionLogStore::scanPurgeCandidates(uint64_t before, std::chrono::stea
 				break;
 			}
 			try {
-				if (!this->isPastRetention(*logFile, before)) {
+				if (!this->isPastRetention(*logFile, before, byAge)) {
 					break;
 				}
 			} catch (...) {
@@ -1386,11 +1409,13 @@ void TransactionLogStore::doPurge(
 	const bool all,
 	const uint64_t before,
 	const bool countEntries,
-	std::optional<std::chrono::steady_clock::time_point> scanDeadline
+	std::optional<std::chrono::steady_clock::time_point> scanDeadline,
+	const bool suppressAge
 ) {
 	if (this->sequenceFiles.empty()) {
 		return;
 	}
+	const bool byAge = this->ageRetentionEnabled(suppressAge);
 	if (!all && this->retentionPins.load(std::memory_order_relaxed) > 0) {
 		return;
 	}
@@ -1429,9 +1454,9 @@ void TransactionLogStore::doPurge(
 		auto& logFile = entry.second;
 		bool shouldPurge = all;
 
-		if (!shouldPurge && (before > 0 || this->retentionMs.count() > 0)) {
+		if (!shouldPurge && (before > 0 || byAge)) {
 			try {
-				shouldPurge = this->isPastRetention(*logFile, before);
+				shouldPurge = this->isPastRetention(*logFile, before, byAge);
 			} catch (const std::filesystem::filesystem_error& e) {
 				if (e.code() == std::errc::no_such_file_or_directory) {
 					DEBUG_LOG("%p TransactionLogStore::purge Forgetting missing file: %s\n", this, logFile->path.string().c_str());
@@ -1838,15 +1863,15 @@ void TransactionLogStore::writeBatch(
 
 			// if the file is older than the retention threshold, rotate to the next file
 			if (this->maxAgeThreshold > 0) {
-				auto thresholdDuration = std::chrono::duration_cast<std::chrono::milliseconds>(
-					this->retentionMs * (1 - this->maxAgeThreshold)
-				);
+				auto thresholdDuration = transactionLogRotationInterval(this->retentionMs, this->maxAgeThreshold);
 				auto now = std::chrono::system_clock::now();
 				auto fileAgeMs = std::chrono::duration_cast<std::chrono::milliseconds>(now - logFile->fileLastWriteTime.load(std::memory_order_relaxed));
 				DEBUG_LOG("%p TransactionLogStore::writeBatch Max age threshold:  %f\n", this, this->maxAgeThreshold);
 				DEBUG_LOG("%p TransactionLogStore::writeBatch File age:           %lld ms (threshold %lld ms)\n",
 					this, fileAgeMs.count(), thresholdDuration.count());
-				if (fileAgeMs >= thresholdDuration) {
+				// An interval of zero (retention off, a threshold of 1, a retention of a few
+				// milliseconds) is one a fresh segment already meets: rotating by it never writes.
+				if (thresholdDuration.count() > 0 && fileAgeMs >= thresholdDuration) {
 					DEBUG_LOG("%p TransactionLogStore::writeBatch Log file is older than threshold (%lld ms >= %lld ms), advancing from %u to %u for store \"%s\"\n",
 						this, fileAgeMs.count(), thresholdDuration.count(), this->currentSequenceNumber.load(std::memory_order_relaxed), this->nextSequenceNumber, this->name.c_str());
 					this->rotateToNextSequence(logFile);
@@ -1879,6 +1904,7 @@ void TransactionLogStore::writeBatch(
 				continue;
 			} catch (...) {
 				this->writeFailures.fetch_add(1, std::memory_order_relaxed);
+				this->unsyncedAppends.store(true, std::memory_order_release);
 				if (logFile->appendBoundaryLost.load(std::memory_order_relaxed)) {
 					// Persist the logical boundary before the sequence becomes visible as
 					// rotated. A restart can then ignore every orphaned physical byte.
@@ -1888,6 +1914,9 @@ void TransactionLogStore::writeBatch(
 				throw;
 			}
 			logFile->fileLastWriteTime.store(std::chrono::system_clock::now(), std::memory_order_relaxed);
+			if (!this->unsyncedAppends.load(std::memory_order_acquire)) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
+			}
 
 			DEBUG_LOG("%p TransactionLogStore::writeBatch Wrote to log file for store \"%s\" (seq=%u, new size=%u)\n",
 				this, this->name.c_str(), logFile->sequenceNumber, logFile->size.load(std::memory_order_relaxed));
@@ -2202,8 +2231,34 @@ void TransactionLogStore::databaseFlushBegin(rocksdb::SequenceNumber rocksSequen
 		this->retryFailedCancellations();
 	}
 
-	std::vector<std::shared_ptr<TransactionLogFile>> logFilesToFlush;
+	this->syncSegments(/*onlyIfAppended=*/false);
+}
 
+std::string TransactionLogStore::syncSegments(bool onlyIfAppended) {
+	std::lock_guard<std::mutex> walkLock(this->syncWalkMutex);
+	// Taken before the sync: an append that lands during it sets the flag again for the next walk.
+	if (!this->unsyncedAppends.exchange(false, std::memory_order_acq_rel) && onlyIfAppended) {
+		return {};
+	}
+
+	// A walk that throws anywhere below has not synced everything it took the flag for, so the
+	// next one must not find the flag clear.
+	struct RestoreOnThrow final {
+		std::atomic<bool>& unsyncedAppends;
+		int exceptions = std::uncaught_exceptions();
+		~RestoreOnThrow() {
+			if (std::uncaught_exceptions() > this->exceptions) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
+			}
+		}
+	} restoreOnThrow{ this->unsyncedAppends };
+
+	std::vector<std::shared_ptr<TransactionLogFile>> logFilesToFlush;
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	if (this->beforeSyncWalkSnapshotForTests) {
+		this->beforeSyncWalkSnapshotForTests();
+	}
+#endif
 	{
 		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
 		// Copy the sequence files to a vector so we can release the lock
@@ -2212,19 +2267,100 @@ void TransactionLogStore::databaseFlushBegin(rocksdb::SequenceNumber rocksSequen
 			logFilesToFlush.push_back(logFile);
 		}
 	}
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+	if (this->afterSyncWalkSnapshotForTests) {
+		this->afterSyncWalkSnapshotForTests();
+	}
+#endif
 
+	// A purge unlinks a segment and forgets it under this mutex. One it removed since the snapshot
+	// has nothing left to sync, and its failed reopen is not a failed sync.
+	auto stillRegistered = [this](const std::shared_ptr<TransactionLogFile>& logFile) {
+		std::lock_guard<std::mutex> lock(this->dataSetsMutex);
+		auto registered = this->sequenceFiles.find(logFile->sequenceNumber);
+		return registered != this->sequenceFiles.end() && registered->second == logFile;
+	};
+	auto syncFailed = [&](const std::shared_ptr<TransactionLogFile>& logFile, const char* detail) {
+		if (stillRegistered(logFile)) {
+			this->unsyncedAppends.store(true, std::memory_order_release);
+			this->noteLogSyncFailure(logFile->sequenceNumber, detail);
+		}
+	};
+	// No sync ran for what could not be opened, so no error report was consumed and the next walk
+	// can still prove it durable. Latching would stop retention until reopen over a passing EMFILE.
+	std::string unopened;
 	// Flush all log files to ensure data is synced to disk (without holding the lock)
 	for (const auto& logFile : logFilesToFlush) {
 		try {
 			logFile->flush();
+		} catch (const TransactionLogSyncNotAttempted& e) {
+			if (stillRegistered(logFile)) {
+				this->unsyncedAppends.store(true, std::memory_order_release);
+				unopened = e.what();
+			}
 		} catch (const std::exception& e) {
-			DEBUG_LOG("%p TransactionLogStore::databaseFlushBegin ERROR: Failed to flush log file %u: %s\n",
+			DEBUG_LOG("%p TransactionLogStore::syncSegments ERROR: Failed to flush log file %u: %s\n",
 				this, logFile->sequenceNumber, e.what());
-			this->noteLogSyncFailure(logFile->sequenceNumber, e.what());
+			syncFailed(logFile, e.what());
 		} catch (...) {
-			this->noteLogSyncFailure(logFile->sequenceNumber, "unknown error");
+			syncFailed(logFile, "unknown error");
 		}
 	}
+
+	if (this->readOnly || logFilesToFlush.empty() || logFilesToFlush.back()->sequenceNumber <= this->directorySyncedThrough) {
+		return unopened;
+	}
+	// A segment is registered before its first write creates the file, and a directory synced in
+	// between does not hold the name yet.
+	uint32_t named = 0;
+	bool probed = true;
+	for (auto logFile = logFilesToFlush.rbegin(); logFile != logFilesToFlush.rend(); ++logFile) {
+		std::error_code probeError;
+		auto type = std::filesystem::status((*logFile)->path, probeError).type();
+		if (type == std::filesystem::file_type::not_found) {
+			continue;
+		}
+		named = (*logFile)->sequenceNumber;
+		// A file that cannot be told present from absent may be one whose name is not durable.
+		probed = type != std::filesystem::file_type::none && type != std::filesystem::file_type::unknown;
+		break;
+	}
+	if (named <= this->directorySyncedThrough) {
+		return unopened;
+	}
+	int openErrno = 0;
+	bool synced = probed && rocksdb_js::syncDirectory(this->path, /*allowUnsupported=*/true, &openErrno);
+	if (synced && !this->parentDirectorySynced) {
+		// A directory created by a release that did not sync its name, or by a process killed
+		// before it did. The same for the log root's own name, except that a root this process
+		// did not create may sit in a directory it may not open, which is not a failed sync.
+		const auto root = this->path.parent_path();
+		synced = rocksdb_js::syncDirectory(root, /*allowUnsupported=*/true, &openErrno);
+		if (synced && !root.parent_path().empty() && root.parent_path() != root) {
+			synced = rocksdb_js::syncDirectory(root.parent_path(), /*allowUnsupported=*/true, &openErrno) ||
+				openErrno == EACCES || openErrno == EPERM;
+		}
+		this->parentDirectorySynced = synced;
+	}
+	if (synced) {
+		this->directorySyncedThrough = named;
+#ifdef ROCKSDB_JS_NATIVE_TESTS
+		this->directorySyncsForTests++;
+#endif
+		return unopened;
+	}
+	// A directory a destroy removed meanwhile has no entries left to make durable.
+	std::error_code statusError;
+	if (std::filesystem::status(this->path, statusError).type() == std::filesystem::file_type::not_found) {
+		return unopened;
+	}
+	this->unsyncedAppends.store(true, std::memory_order_release);
+	if (openErrno != 0) {
+		return "a log directory could not be opened to sync it: " + std::generic_category().message(openErrno);
+	}
+	// Anything else, a status that cannot be read included, is a failed sync.
+	this->noteLogSyncFailure(named, "its directory could not be synced");
+	return unopened;
 }
 
 void TransactionLogStore::noteLogSyncFailure(uint32_t sequenceNumber, const char* detail) noexcept {
@@ -2251,7 +2387,7 @@ void TransactionLogStore::noteLogSyncFailure(uint32_t sequenceNumber, const char
 void TransactionLogStore::databaseFlushed(rocksdb::SequenceNumber rocksSequenceNumber) {
 	// Runs on RocksDB's flush thread, where an escaping exception ends the process.
 	try {
-		this->recordFlushedPosition(rocksSequenceNumber);
+		this->recordFlushedPosition(rocksSequenceNumber, /*quietWhenCurrent=*/false);
 	} catch (const std::exception& e) {
 		this->warnFlushedStateFailure("could not be updated", e.what());
 	} catch (...) {
@@ -2259,8 +2395,23 @@ void TransactionLogStore::databaseFlushed(rocksdb::SequenceNumber rocksSequenceN
 	}
 }
 
-void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSequenceNumber) {
-	if (this->isClosing.load(std::memory_order_relaxed) || this->logSyncFailed.load(std::memory_order_acquire)) {
+void TransactionLogStore::explicitFlushCompleted(rocksdb::SequenceNumber rocksSequenceNumber) {
+	try {
+		this->recordFlushedPosition(rocksSequenceNumber, /*quietWhenCurrent=*/true);
+	} catch (const std::exception& e) {
+		this->warnFlushedStateFailure("could not be updated", e.what());
+	} catch (...) {
+		this->warnFlushedStateFailure("could not be updated", "unknown error");
+	}
+}
+
+void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSequenceNumber, bool quietWhenCurrent) {
+	if (this->isClosing.load(std::memory_order_relaxed)) {
+		return;
+	}
+	if (this->logSyncFailed.load(std::memory_order_acquire)) {
+		// The position stays frozen, but entries appended since are still worth syncing.
+		this->syncSegments(/*onlyIfAppended=*/true);
 		return;
 	}
 
@@ -2276,6 +2427,30 @@ void TransactionLogStore::recordFlushedPosition(rocksdb::SequenceNumber rocksSeq
 				latestSequencePosition = sequencePosition.position;
 			}
 		}
+	}
+
+	bool current = false;
+	if (quietWhenCurrent) {
+		std::lock_guard<std::mutex> flushedLock(this->flushedStateMutex);
+		current = !(this->lastWrittenFlushedPosition < latestSequencePosition);
+	}
+
+	// The position was chosen first, so every byte before it was appended before this sync. An entry
+	// appended after an earlier sync can share the flush's sequence (a commit with no store write
+	// takes none of its own) and would otherwise be recorded as flushed while a crash could lose it.
+	// With nothing appended this only waits for a walk another thread has in progress, so a flush
+	// never returns ahead of the sync that covers an entry committed before it.
+	std::string unopened = this->syncSegments(/*onlyIfAppended=*/true);
+	if (this->logSyncFailed.load(std::memory_order_acquire)) {
+		return;
+	}
+	if (!unopened.empty()) {
+		// Reported even when the position is current: a new segment's name may not be durable yet.
+		this->warnFlushedStateFailure("could not be updated", unopened.c_str());
+		return;
+	}
+	if (current) {
+		return;
 	}
 
 	DEBUG_LOG("%p TransactionLogStore::databaseFlushed, flushed up to logId: %u position %u\n",
@@ -2396,8 +2571,19 @@ void TransactionLogStore::warnFlushedStateFailure(const char* what, const char* 
 	}
 }
 
+void TransactionLogStore::applyPolicyResolution(const TransactionLogPolicyResolution& resolution) {
+	this->maxFileSize = resolution.policy.maxFileSize > 0 ? resolution.policy.maxFileSize : DEFAULT_TRANSACTION_LOG_MAX_SIZE;
+	this->retentionMs = std::chrono::milliseconds(resolution.policy.retentionMs);
+	this->maxAgeThreshold = resolution.policy.maxAgeThreshold;
+	this->policyRecorded.store(resolution.recorded, std::memory_order_relaxed);
+	this->policyRecordSynced.store(resolution.action != TransactionLogPolicyResolution::Action::None, std::memory_order_relaxed);
+	this->policyUnreadable = resolution.unreadable;
+	this->retentionHold = resolution.hold;
+}
+
 bool TransactionLogStore::isDiscoverableName(const std::string& name) {
-	return !name.empty() && name[0] != '.' && std::filesystem::path(name).filename() == name;
+	return !name.empty() && name[0] != '.' && name.find('\0') == std::string::npos &&
+		std::filesystem::path(name).filename() == name;
 }
 
 std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
@@ -2405,7 +2591,8 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	const uint32_t maxFileSize,
 	const std::chrono::milliseconds& retentionMs,
 	const float maxAgeThreshold,
-	const bool readOnly
+	const bool readOnly,
+	const TransactionLogPolicyResolution* policy
 ) {
 	auto dirName = path.filename().string();
 	if (!isDiscoverableName(dirName)) {
@@ -2414,6 +2601,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 
 	std::shared_ptr<TransactionLogStore> store = std::make_shared<TransactionLogStore>(dirName, path, maxFileSize, retentionMs, maxAgeThreshold);
 	store->readOnly = readOnly;
+	if (policy) {
+		store->applyPolicyResolution(*policy);
+	}
 
 	// find `.txnlog` files in the directory
 	try {
@@ -2512,6 +2702,17 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// writer in another process whose append-owned `size` would keep appending
 	// past the new EOF (invariant 5), and this store will never append. Readers
 	// handle the unrecovered tail through the CorruptFrameError/resync protocol.
+	if (!readOnly && !store->sequenceFiles.empty()) {
+		// What an earlier process appended and never synced, and the names of its segments, are
+		// this process's to make durable before it publishes a position past them: its first sync
+		// walk must not find nothing to do. Everything before the recorded position was synced
+		// before that position was published, which bounds the files to sync.
+		store->unsyncedAppends.store(true, std::memory_order_release);
+		for (auto inherited = store->sequenceFiles.lower_bound(flushedPosition.logSequenceNumber);
+			inherited != store->sequenceFiles.end(); ++inherited) {
+			inherited->second->requireSync();
+		}
+	}
 	uint32_t storeCurrentSeq = store->currentSequenceNumber.load(std::memory_order_relaxed);
 	if (storeCurrentSeq > 0) {
 		auto currentIt = store->sequenceFiles.find(storeCurrentSeq);
@@ -2584,9 +2785,9 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	// unflagged files until a boundary is found. Once the flushed file has been
 	// scanned, older files cannot improve the floor and need not be read.
 	LogPosition recoveredPosition = { 0, 0 };
-	// The bytes the flushed segment holds. txn.state can name a log-only commit appended after
-	// databaseFlushBegin()'s sync (it has no RocksDB sequence of its own), which a power loss can take
-	// while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
+	// The bytes the flushed segment holds. A release that wrote txn.state without syncing first could
+	// name a log-only commit appended after databaseFlushBegin()'s sync (it has no RocksDB sequence of
+	// its own), which a power loss can take while txn.state survives. The next batch is appended at this size, so a watermark seeded past it
 	// would show that batch to committed readers before it commits.
 	uint32_t flushedSegmentEnd = UINT32_MAX;
 	for (auto it = store->sequenceFiles.rbegin(); it != store->sequenceFiles.rend(); ++it) {
@@ -2657,7 +2858,7 @@ std::shared_ptr<TransactionLogStore> TransactionLogStore::load(
 	}
 	// After the writer's next sequence is final: the baseline rule compares against it.
 	store->loadPurgeRecord();
-	if (retentionMs.count() > 0 && !readOnly) {
+	if (store->ageRetentionEnabled(false) && !readOnly) {
 		try {
 			store->purge(nullptr, false, 0, false);
 		} catch (const std::exception& e) {
