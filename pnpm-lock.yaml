@@ -1145,8 +1145,8 @@ packages:
     cpu: [x64, arm64]
     os: [win32]
 
-  node-abi@3.104.0:
-    resolution: {integrity: sha512-J2lVAHTQ8v1J7hl2k1eX70d/Fm+HE1EyUes2dOew59JgBlAW6NB7DABI8kdrgRPehhepJd18p1ivekA8BF7AOg==}
+  node-abi@3.106.0:
+    resolution: {integrity: sha512-+CZnaXAsONVtIsB75KZUvNNFnhyUsG8lpAO2Xq5zfLWFjEHNWSQNq6N+aBsqTX32gvCNCtCIrSZL9uNiU1rfJQ==}
     engines: {node: '>=10'}
 
   node-addon-api@6.1.0:
@@ -2156,7 +2156,7 @@ snapshots:
   napi-windows-process-start-time@0.1.0:
     optional: true
 
-  node-abi@3.104.0:
+  node-abi@3.106.0:
     dependencies:
       semver: 7.8.6
 
@@ -2257,7 +2257,7 @@ snapshots:
     dependencies:
       minimist: 1.2.8
       mkdirp-classic: 0.5.3
-      node-abi: 3.104.0
+      node-abi: 3.106.0
       npm-run-path: 3.1.0
       pump: 3.0.4
       tar-fs: 2.1.6
