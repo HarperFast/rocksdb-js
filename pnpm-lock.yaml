@@ -119,8 +119,8 @@ importers:
 
 packages:
 
-  '@babel/helper-string-parser@7.29.17':
-    resolution: {integrity: sha512-iY5lvqFhfgMXp4o4zWads4NvQZXizBxzCoADPOgFMcMwk1XefAdBJbc9i1y94aflY57lokjOjRTa3AOOW9R7BQ==}
+  '@babel/helper-string-parser@7.29.20':
+    resolution: {integrity: sha512-sPRQqeKNPZPktD7DhGmytVyH0Ay2SSAMww5db18ElaHSYjeQAJU6sDteBQSNRK9lJyOMPReVD5AzsFDAE2vhew==}
     engines: {node: '>=6.9.0'}
 
   '@babel/helper-string-parser@7.29.20':
@@ -1519,7 +1519,7 @@ packages:
 
 snapshots:
 
-  '@babel/helper-string-parser@7.29.17': {}
+  '@babel/helper-string-parser@7.29.20': {}
 
   '@babel/helper-string-parser@7.29.20': {}
 
@@ -1533,7 +1533,7 @@ snapshots:
 
   '@babel/types@7.29.18':
     dependencies:
-      '@babel/helper-string-parser': 7.29.17
+      '@babel/helper-string-parser': 7.29.20
       '@babel/helper-validator-identifier': 7.29.17
 
   '@babel/types@7.29.20':
