@@ -463,7 +463,7 @@ describe('adviseRandomOnOpen', () => {
 		dbRunner(
 			{
 				dbOptions: [
-					{},
+					{ minBlobSize: 2048 },
 					{ readOnly: true, adviseRandomOnOpen: false },
 					{ readOnly: true, adviseRandomOnOpen: true },
 					{ adviseRandomOnOpen: true },
