@@ -86,8 +86,8 @@
     "oxlint": "1.98.0",
     "prebuildify": "6.0.1",
     "semver": "7.8.6",
-    "tar": "8.1.9",
-    "tsdown": "0.23.10",
+    "tar": "8.1.10",
+    "tsdown": "0.23.11",
     "tslib": "2.9.1",
     "typescript": "7.1.2",
     "vitest": "5.1.2"
