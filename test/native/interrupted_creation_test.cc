@@ -270,6 +270,10 @@ TEST(InterruptedCreation, FilesInALogRootAreNotLogs) {
 	std::filesystem::remove(root / "1.txnlog");
 	std::ofstream(root / "txn.state") << "state";
 	EXPECT_FALSE(isInterruptedCreation(path, { root }));
+
+	// `useLog('..')` keeps it in the database directory.
+	std::ofstream(path / "1.txnlog") << "entries";
+	EXPECT_FALSE(isInterruptedCreation(path, {}));
 }
 
 TEST(InterruptedCreation, LinkedLogRootIsFollowed) {

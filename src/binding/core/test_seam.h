@@ -501,9 +501,11 @@ inline void initializeTestSeams() {
 		);
 		value = ::getenv("ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE");
 		openFileOpParkFile() = value ? value : "";
-		openFileOpParkFlag().store(
-			testDelayMs("ROCKSDB_JS_OPEN_FILE_OP_PARK"), std::memory_order_relaxed
-		);
+		if (!openFileOpParkFile().empty()) {
+			openFileOpParkFlag().store(
+				testDelayMs("ROCKSDB_JS_OPEN_FILE_OP_PARK"), std::memory_order_relaxed
+			);
+		}
 	});
 }
 

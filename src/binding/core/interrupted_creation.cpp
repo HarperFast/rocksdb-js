@@ -23,6 +23,10 @@ bool hasPrefix(const std::string& name, const char* prefix) {
 	return name.rfind(prefix, 0) == 0;
 }
 
+bool isLogFileName(const std::string& name) {
+	return hasSuffix(name, ".txnlog") || hasPrefix(name, "txn.");
+}
+
 // A creation that never finished has written a few hundred bytes of MANIFEST. The bound also
 // caps what the two MANIFEST reads below cost an open that is going to fail.
 constexpr uintmax_t MAX_UNWRITTEN_MANIFEST_SIZE = 1024 * 1024;
@@ -38,7 +42,8 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 		if (hasPrefix(name, "OPTIONS-") && !hasSuffix(name, ".dbtmp")) {
 			return false;
 		}
-		if (hasSuffix(name, ".sst") || hasSuffix(name, ".ldb") || hasSuffix(name, ".blob")) {
+		// A log named `..` keeps its store in the database directory.
+		if (hasSuffix(name, ".sst") || hasSuffix(name, ".ldb") || hasSuffix(name, ".blob") || isLogFileName(name)) {
 			return false;
 		}
 		const bool wal = hasSuffix(name, ".log");
@@ -55,10 +60,6 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 		}
 	}
 	return !error;
-}
-
-bool isLogFileName(const std::string& name) {
-	return hasSuffix(name, ".txnlog") || hasPrefix(name, "txn.");
 }
 
 // A root holds a log when it has a store directory, or the files of the store an empty log name

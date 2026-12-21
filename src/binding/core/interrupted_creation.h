@@ -34,7 +34,6 @@ public:
 	OpenLockCheck(const OpenLockCheck&) = delete;
 	OpenLockCheck& operator=(const OpenLockCheck&) = delete;
 
-	/** True once the check has failed an open. */
 	bool refused() const {
 		return this->refusedOpen;
 	}

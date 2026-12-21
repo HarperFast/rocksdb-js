@@ -27,11 +27,16 @@ void parkBeforeFileOp(const char* operation, const std::string& fileName) {
 		return;
 	}
 	std::error_code error;
-	{
-		std::ofstream parked(parkFile + ".tmp");
-		parked << operation << ' ' << std::filesystem::path(fileName).filename().string() << '\n';
+	std::ofstream parked(parkFile + ".tmp");
+	parked << operation << ' ' << std::filesystem::path(fileName).filename().string() << '\n';
+	parked.close();
+	if (parked.fail()) {
+		return;
 	}
 	std::filesystem::rename(parkFile + ".tmp", parkFile, error);
+	if (error) {
+		return;
+	}
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
 	while (std::chrono::steady_clock::now() < deadline && !std::filesystem::exists(parkFile + ".release", error)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));

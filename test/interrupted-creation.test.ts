@@ -42,10 +42,7 @@ type ChildOpen = {
 	kill(): Promise<void>;
 };
 
-/**
- * Opens `dbPath` in a child process that parks before its `park`th file operation, and resolves
- * once it is parked there or has exited.
- */
+/** Resolves once the child's open is parked before its `park`th file operation, or has exited. */
 function openInChild(
 	dbPath: string,
 	{ options = {}, park }: { options?: RocksDatabaseOptions; park: number }
@@ -64,7 +61,8 @@ function openInChild(
 				},
 			}
 		);
-		let output = '';
+		let stdout = '';
+		let stderr = '';
 		let timedOut = false;
 		const timeout = setTimeout(() => {
 			timedOut = true;
@@ -80,10 +78,10 @@ function openInChild(
 		const finished = closed.then(({ code, signal }) => {
 			if (timedOut || code !== 0 || signal !== null) {
 				throw new Error(
-					`open in a child process ${timedOut ? 'timed out' : `exited (code=${code} signal=${signal})`}\n${output}`
+					`open in a child process ${timedOut ? 'timed out' : `exited (code=${code} signal=${signal})`}\n${stdout}${stderr}`
 				);
 			}
-			return output;
+			return stdout;
 		});
 		// A child killed on purpose is not an unhandled rejection.
 		finished.catch(() => {});
@@ -96,13 +94,18 @@ function openInChild(
 			},
 		};
 		const parkPoll = setInterval(() => {
-			if (existsSync(parkFile)) {
-				clearInterval(parkPoll);
-				resolve({ parked: readFileSync(parkFile, 'utf8').trim(), ...open });
+			if (!existsSync(parkFile)) return;
+			clearInterval(parkPoll);
+			try {
+				const parked = readFileSync(parkFile, 'utf8').trim();
+				if (!parked) throw new Error(`empty park report ${parkFile}`);
+				resolve({ parked, ...open });
+			} catch (error) {
+				void open.kill().then(() => reject(error));
 			}
 		}, 5);
-		child.stdout!.on('data', (chunk) => (output += chunk));
-		child.stderr!.on('data', (chunk) => (output += chunk));
+		child.stdout!.on('data', (chunk) => (stdout += chunk));
+		child.stderr!.on('data', (chunk) => (stderr += chunk));
 		child.on('error', reject);
 		finished.then(() => resolve(open), reject);
 	});
