@@ -52,17 +52,33 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 	return !error;
 }
 
-bool isAbsentOrEmptyDirectory(const std::filesystem::path& path) {
+/** No store directory: log discovery ignores every other entry of a root. */
+bool holdsNoTransactionLog(const std::filesystem::path& root) {
 	std::error_code error;
-	const auto status = std::filesystem::symlink_status(path, error);
+	const auto status = std::filesystem::status(root, error);
 	if (status.type() == std::filesystem::file_type::not_found) {
 		return true;
 	}
 	if (error || !std::filesystem::is_directory(status)) {
 		return false;
 	}
-	std::filesystem::directory_iterator entries(path, error);
-	return !error && entries == std::filesystem::directory_iterator();
+	std::filesystem::directory_iterator entries(root, error);
+	if (error) {
+		return false;
+	}
+	for (const std::filesystem::directory_iterator end; entries != end; entries.increment(error)) {
+		const bool directory = entries->is_directory(error);
+		if (error || directory) {
+			return false;
+		}
+	}
+	return !error;
+}
+
+bool listsOnlyTheDefaultFamily(const std::filesystem::path& databasePath) {
+	std::vector<std::string> families;
+	rocksdb::Status listed = rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), databasePath.string(), &families);
+	return listed.ok() && families.size() == 1 && families[0] == rocksdb::kDefaultColumnFamilyName;
 }
 
 /** Sequence 0 and no table or blob file, read from the MANIFEST without writing. */
@@ -72,20 +88,24 @@ bool manifestRecordsNoWrite(const std::filesystem::path& databasePath) {
 	};
 	std::vector<rocksdb::ColumnFamilyHandle*> handles;
 	std::unique_ptr<rocksdb::DB> db;
-	// error_if_wal_file_exists: a WAL with records fails the probe instead of being replayed.
 	rocksdb::Status status = rocksdb::DB::OpenForReadOnly(
 		rocksdb::DBOptions(), databasePath.string(), families, &handles, &db, /*error_if_wal_file_exists=*/true
 	);
 	if (!status.ok()) {
 		return false;
 	}
+	// Declared after `db`: the handle must be destroyed before the database, on a throw too.
+	struct HandleOwner final {
+		rocksdb::DB* db;
+		rocksdb::ColumnFamilyHandle* handle;
+		~HandleOwner() {
+			this->db->DestroyColumnFamilyHandle(this->handle).PermitUncheckedError();
+		}
+	} family{ db.get(), handles[0] };
 	rocksdb::ColumnFamilyMetaData metadata;
-	db->GetColumnFamilyMetaData(handles[0], &metadata);
-	const bool noWrite = db->GetLatestSequenceNumber() == 0 && metadata.file_count == 0 &&
+	db->GetColumnFamilyMetaData(family.handle, &metadata);
+	return db->GetLatestSequenceNumber() == 0 && metadata.file_count == 0 &&
 		metadata.blob_file_count == 0 && metadata.blob_files.empty();
-	db->DestroyColumnFamilyHandle(handles[0]).PermitUncheckedError();
-	db.reset();
-	return noWrite;
 }
 
 thread_local OpenLockCheck* activeOpenLockCheck = nullptr;
@@ -97,21 +117,16 @@ bool isInterruptedCreation(
 	const std::vector<std::filesystem::path>& transactionLogRoots
 ) {
 	try {
-		std::vector<std::string> families;
-		rocksdb::Status listed = rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), databasePath.string(), &families);
-		if (!listed.ok() || families.size() != 1 || families[0] != rocksdb::kDefaultColumnFamilyName) {
-			return false;
-		}
-		// Cheapest first: a data-bearing database is refused before the probe opens it.
+		// Cheapest first: the last two read the whole MANIFEST.
 		if (!directoryHoldsNoData(databasePath)) {
 			return false;
 		}
 		for (const auto& root : transactionLogRoots) {
-			if (!root.empty() && !isAbsentOrEmptyDirectory(root)) {
+			if (!root.empty() && !holdsNoTransactionLog(root)) {
 				return false;
 			}
 		}
-		return manifestRecordsNoWrite(databasePath);
+		return listsOnlyTheDefaultFamily(databasePath) && manifestRecordsNoWrite(databasePath);
 	} catch (...) {
 		return false;
 	}

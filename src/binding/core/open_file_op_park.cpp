@@ -14,9 +14,11 @@ namespace rocksdb_js {
 
 namespace {
 
+thread_local int openParkScopes = 0;
+
 void parkBeforeFileOp(const char* operation, const std::string& fileName) {
 	const int target = openFileOpParkFlag().load(std::memory_order_relaxed);
-	if (target <= 0) {
+	if (target <= 0 || openParkScopes == 0) {
 		return;
 	}
 	static std::atomic<int> count{ 0 };
@@ -27,7 +29,8 @@ void parkBeforeFileOp(const char* operation, const std::string& fileName) {
 	std::fprintf(stderr, "rocksdb-js: parked before file operation %d: %s %s\n", target, operation, name.c_str());
 	std::fflush(stderr);
 	const std::string& release = openFileOpParkRelease();
-	for (;;) {
+	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
+	while (std::chrono::steady_clock::now() < deadline) {
 		std::error_code error;
 		if (!release.empty() && std::filesystem::exists(release, error)) {
 			return;
@@ -188,6 +191,14 @@ private:
 };
 
 } // namespace
+
+OpenFileOpParkScope::OpenFileOpParkScope() {
+	openParkScopes++;
+}
+
+OpenFileOpParkScope::~OpenFileOpParkScope() {
+	openParkScopes--;
+}
 
 rocksdb::Env* openFileOpParkEnv() {
 	static rocksdb::Env* env =

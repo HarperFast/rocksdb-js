@@ -1868,7 +1868,6 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 
 	std::unordered_map<std::string, PersistedColumnFamilyOptions> persisted;
 	std::string persistedOptionsError;
-	// Set only when this open finishes a first creation that never wrote its OPTIONS file.
 	std::function<bool()> stillInterruptedCreation;
 	if (existing) {
 		rocksdb::Status persistedStatus = loadPersistedColumnFamilyOptions(identityPath, persisted);
@@ -1880,9 +1879,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			persistedOptionsError = "Failed to load persisted column family options for \"" + path +
 				"\": " + persistedStatus.ToString();
 			// The one exception is a first creation that never finished: RocksDB
-			// writes OPTIONS last, so that directory lists the default family and
-			// holds nothing an option could apply to. Only a writable open can
-			// finish it, and it decides again once it holds the database lock.
+			// writes OPTIONS last, so that database holds nothing an option applies to.
 			const bool writable = !options.readOnly && options.secondaryPath.empty();
 			std::vector<std::filesystem::path> logRoots = {
 				std::filesystem::path(identityPath) / "transaction_logs",
@@ -1972,12 +1969,13 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	std::shared_ptr<rocksdb::DB> db;
 	std::unordered_map<std::string, std::shared_ptr<ColumnFamilyDescriptor>> columns;
 
+	std::optional<rocksdb_js::OpenFileOpParkScope> parkScope;
 	if (openFileOpParkFlag().load(std::memory_order_relaxed) > 0) {
 		dbOptions.env = rocksdb_js::openFileOpParkEnv();
+		parkScope.emplace();
 	}
-	// An unlocked check can be stale by the time RocksDB locks the database: another
-	// process may have finished the creation with its own options and written. Deciding
-	// again under that lock is what keeps this open from replacing them.
+	// The unlocked check is stale once another process finishes the creation with its
+	// own options and writes, so it runs again under RocksDB's lock.
 	std::optional<rocksdb_js::OpenLockCheck> lockCheck;
 	if (stillInterruptedCreation) {
 		dbOptions.env = rocksdb_js::openLockCheckEnv(dbOptions.env);

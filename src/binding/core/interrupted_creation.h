@@ -9,24 +9,11 @@
 namespace rocksdb_js {
 
 /**
- * True when `databasePath` is a database whose first creation never finished:
- * RocksDB writes its first OPTIONS file last, so a process that died (or a
- * `DB::Open` that failed) after `CURRENT` appeared leaves a directory that
- * lists column families and has no OPTIONS file.
- *
- * Every condition must hold, and any error reading one means false:
- * - the MANIFEST lists exactly the default column family;
- * - the directory has no `OPTIONS-*` entry other than a `.dbtmp` temp file,
- *   no table or blob file, and every WAL is a zero-length regular file;
- * - each transaction-log root is absent or empty (a log-only commit has no
- *   RocksDB sequence, so the sequence alone does not rule out durable data);
- * - a read-only open reports sequence 0 and no table or blob file. A database
- *   that was written and then cleared matches the directory checks, and only
- *   its recorded sequence tells it apart.
- *
- * It writes nothing. A database created and never durably written whose
- * OPTIONS files were then removed is indistinguishable and also matches; it
- * has no family whose persisted options hold data.
+ * True when `databasePath` is a database whose first creation never finished
+ * and that nothing was durably written to, so a writable open may finish the
+ * creation with its own options. The conditions and why each is needed are in
+ * `database/DESIGN.md`, "An interrupted creation is finished". Any error
+ * reading one means false, and nothing is written.
  */
 bool isInterruptedCreation(
 	const std::filesystem::path& databasePath,

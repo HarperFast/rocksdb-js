@@ -436,20 +436,27 @@ between leaves a directory that lists the default column family and has no OPTIO
 families that hold data with default options restamps them. It opens this one as a new database, and
 RocksDB's own recovery completes the creation in place. Nothing is deleted or recreated.
 
-- **The proof is that nothing was ever written, not that OPTIONS is missing.**
-  `isInterruptedCreation` (`core/interrupted_creation.cpp`) requires all of: only the default
-  family; no OPTIONS file (a `.dbtmp` is unpublished); no table or blob file; every WAL a
-  zero-length regular file; a read-only open reporting sequence 0; and both transaction-log roots
-  (the default one and the caller's `transactionLogsPath`) absent or empty. The sequence is what
-  excludes a database that was written and then cleared, which has no files and an empty WAL. The
-  log roots are checked because a commit that only appends log entries uses no sequence. Any error
-  reading one of them means no.
+- **The proof is that nothing durable was written, not that OPTIONS is missing.**
+  `isInterruptedCreation` (`core/interrupted_creation.cpp`) requires all of: no OPTIONS file (a
+  `.dbtmp` is unpublished); no table or blob file; every WAL a zero-length regular file; no store
+  directory in either transaction-log root (the default one and the caller's `transactionLogsPath`);
+  only the default family; and a read-only open reporting sequence 0. The sequence is what excludes
+  a database that was written and then cleared, which has no files and an empty WAL. The log roots
+  are checked because a commit that only appends log entries uses no sequence. Any error reading one
+  of them means no.
 - **The decision is made again under RocksDB's `LOCK`.** Without it, another process can finish the
   creation with its own options and write between the check and this open's lock, and this open
   would then reopen that data as a new database. `OpenLockCheck` runs the same check from
   `Env::LockFile` inside `DB::Open`, so the lock is never released between the check and recovery; a
-  refusal fails the open with the missing-OPTIONS error.
+  refusal fails the open with the missing-OPTIONS error. It depends on RocksDB taking `LOCK` through
+  `Env::LockFile`, which `OpenLockCheck.RunsWhileTheDatabaseLockIsHeld` pins.
 - **Only a writable open finishes it.** A read-only or secondary open of the same directory fails as
   before and writes nothing.
-- **A database created, never written, that then lost its OPTIONS files also matches.** It cannot be
-  told apart, and it has no family whose options apply to data.
+- **Three histories cannot be told apart from a creation that never finished, and also open.** None
+  leaves a family whose options apply to data: a database created and never written whose OPTIONS
+  files were then removed; one whose only writes used `disableWAL` and were lost with the process
+  before a flush; and one whose only history is log-only commits under a `transactionLogsPath` that
+  this open does not name, which the database directory does not record.
+- **The check reads the database directory only.** The binding sets no `wal_dir`, `db_paths` or
+  `cf_paths`; a change that does must pass them to `isInterruptedCreation`, or a WAL holding data
+  elsewhere goes unseen.

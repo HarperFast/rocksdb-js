@@ -155,8 +155,8 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      the non-target CFs with the base default and silently restamp them. The one exception is a
      first creation that never finished: RocksDB writes its first OPTIONS file last, so a process
      killed during `open()` leaves a database that lists the default family and has no OPTIONS file.
-     A writable open finishes that creation instead of failing, and only on proof that nothing was
-     ever written (`isInterruptedCreation`, checked again under RocksDB's `LOCK`; see
+     A writable open finishes that creation instead of failing, and only on proof that nothing
+     durable was written (`isInterruptedCreation`, checked again under RocksDB's `LOCK`; see
      `src/binding/database/DESIGN.md`, "An interrupted creation is finished"). A missing OPTIONS
      file is never that proof by itself. Applying an explicit algorithm **without** a level resets
      `compression_opts.level` to `kDefaultCompressionLevel` (it must not inherit the target CF's
@@ -392,11 +392,12 @@ cleanup; legacy mode stays as the documented operational escape hatch.
 - `ROCKSDB_JS_OPEN_FILE_OP_PARK` / `ROCKSDB_JS_OPEN_FILE_OP_PARK_RELEASE` - Test-only: the **count**
   of the file operation (create, append, truncate, rename, link, delete, mkdir, lock) a database
   open parks before, after printing `parked before file operation N: <operation> <file>` to stderr,
-  and the path of a file whose appearance ends the park. It parks rather than exits, so a variable
-  inherited by a production process cannot end it: the test kills the child there
-  (`test/interrupted-creation.test.ts`). The count is process-wide and the order of operations
-  belongs to RocksDB, so tests find an operation by its printed name, never by number. Snapshotted
-  in `initializeTestSeams()`
+  and the path of a file whose appearance ends the park. Only operations the opening thread makes
+  inside `DBDescriptor::open` are counted. It parks rather than exits and gives up after 60 seconds,
+  so a variable inherited by a production process delays one open and cannot end the process: the
+  test kills the child there (`test/interrupted-creation.test.ts`). The count is process-wide and
+  the order of operations belongs to RocksDB, so tests find an operation by its printed name, never
+  by number. Snapshotted in `initializeTestSeams()`
 - `ROCKSDB_JS_ITERATOR_NEXT_DELAY_MS` / `ROCKSDB_JS_COUNT_DELAY_MS` - Test-only: per-row delays in
   `DBIterator::Next()` and `DBIteratorHandle::countRemaining()`. Both are read **once** in
   `initializeTestSeams()` rather than per row: these are the two per-row native loops, and a

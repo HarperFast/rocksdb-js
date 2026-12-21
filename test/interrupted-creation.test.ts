@@ -35,7 +35,7 @@ afterAll(() => {
 type ChildOpen = {
 	/** The file operation the open is parked before, or undefined when it ran to its end. */
 	parked?: string;
-	/** What the fixture printed, once it has exited. */
+	/** What the fixture printed, once it has exited by itself. */
 	finished: Promise<string>;
 	kill(): Promise<void>;
 };
@@ -71,15 +71,21 @@ function openInChild(
 			timedOut = true;
 			child.kill('SIGKILL');
 		}, 30_000);
-		const finished = new Promise<string>((finish) => {
+		const closed = new Promise<void>((close) => {
 			child.on('close', () => {
 				clearTimeout(timeout);
-				finish(stdout);
+				close();
 			});
+		});
+		const finished = closed.then(() => {
+			if (timedOut) {
+				throw new Error(`open in a child process timed out\n${stdout}${stderr}`);
+			}
+			return stdout;
 		});
 		const kill = async () => {
 			child.kill('SIGKILL');
-			await finished;
+			await closed;
 		};
 		child.stdout!.on('data', (chunk) => (stdout += chunk));
 		child.stderr!.on('data', (chunk) => {
@@ -90,13 +96,7 @@ function openInChild(
 			}
 		});
 		child.on('error', reject);
-		void finished.then(() => {
-			if (timedOut) {
-				reject(new Error(`open in a child process timed out\n${stdout}${stderr}`));
-			} else {
-				resolve({ finished, kill });
-			}
-		});
+		finished.then(() => resolve({ finished, kill }), reject);
 	});
 }
 
@@ -161,7 +161,6 @@ function listing(path: string): string[] {
 		.sort();
 }
 
-/** Opens `path`, writes a key, and reads it back through a second open. */
 function useDatabase(path: string, options: RocksDatabaseOptions = {}): void {
 	let db = RocksDatabase.open(path, options);
 	try {
@@ -191,7 +190,7 @@ function unusable(points: KillPoint[], options: RocksDatabaseOptions = {}): stri
 	return failures;
 }
 
-/** What a failing open reports, with the directory checked to be left exactly as it was. */
+/** The open fails with the existing error and leaves the directory exactly as it was. */
 function expectRefused(path: string, options: RocksDatabaseOptions = {}): void {
 	const before = listing(path);
 	expect(() => RocksDatabase.open(path, options)).toThrow(optionsError);

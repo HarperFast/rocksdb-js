@@ -2,6 +2,7 @@
 // and above all what must not: every state here that has held data.
 #include <gtest/gtest.h>
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -15,6 +16,7 @@
 #include "rocksdb/env.h"
 #include "rocksdb/file_system.h"
 #include "rocksdb/options.h"
+#include "rocksdb/utilities/options_util.h"
 
 using rocksdb_js::isInterruptedCreation;
 using rocksdb_js::OpenLockCheck;
@@ -24,8 +26,9 @@ namespace {
 
 std::filesystem::path freshDirectory(const std::string& name) {
 	static std::atomic<int> next{ 0 };
+	static const auto run = std::chrono::steady_clock::now().time_since_epoch().count();
 	auto path = std::filesystem::temp_directory_path() /
-		("rocksdb-js-interrupted-creation-" + name + "-" + std::to_string(next.fetch_add(1)));
+		("rocksdb-js-interrupted-creation-" + name + "-" + std::to_string(run) + "-" + std::to_string(next.fetch_add(1)));
 	std::filesystem::remove_all(path);
 	return path;
 }
@@ -126,6 +129,10 @@ TEST(InterruptedCreation, FirstOpenThatFailedAfterCurrentIsRecognized) {
 	for (const auto& [name, size] : listing(path)) {
 		ASSERT_FALSE(isPublishedOptionsFile(name)) << name;
 	}
+	// The binding recovers only on this status; any other keeps the open failing.
+	rocksdb::DBOptions loadedOptions;
+	std::vector<rocksdb::ColumnFamilyDescriptor> loadedFamilies;
+	EXPECT_TRUE(rocksdb::LoadLatestOptions(rocksdb::ConfigOptions(), path.string(), &loadedOptions, &loadedFamilies).IsNotFound());
 
 	const auto before = listing(path);
 	EXPECT_TRUE(isInterruptedCreation(path, {}));
@@ -245,6 +252,35 @@ TEST(InterruptedCreation, TransactionLogEntriesAreNotRecognized) {
 
 	std::filesystem::create_directories(logs / "audit");
 	EXPECT_FALSE(isInterruptedCreation(path, { logs }));
+}
+
+TEST(InterruptedCreation, FilesInALogRootAreNotLogs) {
+	const auto path = freshDirectory("log-root-files");
+	openDatabase(path).reset();
+	removeOptionsFiles(path);
+	const auto root = freshDirectory("log-root-files-root");
+	std::filesystem::create_directories(root);
+	std::ofstream(root / ".keep") << "provisioned";
+
+	EXPECT_TRUE(isInterruptedCreation(path, { root }));
+}
+
+TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
+	const auto path = freshDirectory("log-root-link");
+	openDatabase(path).reset();
+	removeOptionsFiles(path);
+	const auto target = freshDirectory("log-root-link-target");
+	std::filesystem::create_directories(target);
+	const auto link = path / "transaction_logs";
+	std::error_code error;
+	std::filesystem::create_directory_symlink(target, link, error);
+	if (error) {
+		GTEST_SKIP() << "cannot create a directory link here: " << error.message();
+	}
+
+	EXPECT_TRUE(isInterruptedCreation(path, { link }));
+	std::filesystem::create_directories(target / "audit");
+	EXPECT_FALSE(isInterruptedCreation(path, { link }));
 }
 
 TEST(InterruptedCreation, DirectoryWithoutADatabaseIsNotRecognized) {
