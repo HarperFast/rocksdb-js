@@ -46,6 +46,19 @@ Creates a new database instance.
 - `path: string` The path to write the database files to. This path does not need to exist, but the
   parent directories do.
 - `options: object` [optional]
+  - `adviseRandomOnOpen: boolean` Whether RocksDB tells the operating system that access is random
+    when it opens a table (SST) or blob file. Values of 2 KB or more are stored in blob files, and
+    with the hint on, a full scan reads each of them with its own small read. `false` lets the
+    kernel read ahead, which can make such a scan many times faster, but a cold point read can then
+    read more than it needs. The hint has an effect on Linux only; elsewhere RocksDB accepts the
+    option and nothing changes. Use `false` for a database opened for a bulk scan, such as verifying
+    a restore. Defaults to RocksDB's own default, `true`; `null` counts as unset. Database-wide, so
+    it binds when the path is first opened in this process: a later open of the same path that
+    leaves it unset gets the live value, and one that asks for a different value throws. To return
+    to the default, close every handle on the path (column-family views included) and open a new
+    `RocksDatabase` without the option; reopening the same instance passes `false` again. Read-only
+    opens of a path share one database, and secondary opens share one per `secondaryPath`, each
+    separate from the writable one, so each can have its own value.
   - `arenaBlockSize: number` The size in bytes of the blocks a column family's memtable allocates
     from. Every column family that has been written to holds at least one block, and with a
     `writeBufferManagerSize` set, those blocks count against that shared budget even when the column

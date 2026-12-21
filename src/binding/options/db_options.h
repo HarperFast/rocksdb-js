@@ -28,6 +28,8 @@ enum class DBMode {
  * values passed in from public `open()` method.
  */
 struct DBOptions final {
+	// Unset must stay distinct from `true`, so an unset reopen inherits the live value.
+	std::optional<bool> adviseRandomOnOpen;
 	// Global memtable size trigger across all column families. When the sum of
 	// all memtables reaches this size, the largest memtable is flushed. With
 	// `atomic_flush = true`, this triggers flushes across every CF. 0 (the
