@@ -1,5 +1,6 @@
-// Opens the database once and reports how the open ended. With ROCKSDB_JS_OPEN_FILE_OP_PARK set,
-// the open parks before that file operation, where the test kills this process or releases it.
+// Opens the database once and reports how the open ended. With ROCKSDB_JS_OPEN_FILE_OP_PARK and
+// ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE set, the open parks before that file operation, where the test
+// kills this process or releases it.
 import { RocksDatabase } from '../../src/index.ts';
 import { writeSync } from 'node:fs';
 

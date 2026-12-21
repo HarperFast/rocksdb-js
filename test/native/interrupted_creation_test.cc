@@ -2,11 +2,11 @@
 // and above all what must not: every state here that has held data.
 #include <gtest/gtest.h>
 #include <atomic>
-#include <chrono>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -26,7 +26,7 @@ namespace {
 
 std::filesystem::path freshDirectory(const std::string& name) {
 	static std::atomic<int> next{ 0 };
-	static const auto run = std::chrono::steady_clock::now().time_since_epoch().count();
+	static const auto run = std::random_device{}();
 	auto path = std::filesystem::temp_directory_path() /
 		("rocksdb-js-interrupted-creation-" + name + "-" + std::to_string(run) + "-" + std::to_string(next.fetch_add(1)));
 	std::filesystem::remove_all(path);
@@ -263,6 +263,13 @@ TEST(InterruptedCreation, FilesInALogRootAreNotLogs) {
 	std::ofstream(root / ".keep") << "provisioned";
 
 	EXPECT_TRUE(isInterruptedCreation(path, { root }));
+
+	// `useLog('')` keeps its store in the root itself.
+	std::ofstream(root / "1.txnlog") << "entries";
+	EXPECT_FALSE(isInterruptedCreation(path, { root }));
+	std::filesystem::remove(root / "1.txnlog");
+	std::ofstream(root / "txn.state") << "state";
+	EXPECT_FALSE(isInterruptedCreation(path, { root }));
 }
 
 TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
@@ -281,6 +288,22 @@ TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
 	EXPECT_TRUE(isInterruptedCreation(path, { link }));
 	std::filesystem::create_directories(target / "audit");
 	EXPECT_FALSE(isInterruptedCreation(path, { link }));
+
+	std::filesystem::remove_all(target);
+	EXPECT_FALSE(isInterruptedCreation(path, { link })) << "a link to nothing may be an unmounted volume";
+}
+
+TEST(InterruptedCreation, LargeManifestIsNotRecognized) {
+	const auto path = freshDirectory("large-manifest");
+	openDatabase(path).reset();
+	removeOptionsFiles(path);
+	for (const auto& [name, size] : listing(path)) {
+		if (name.rfind("MANIFEST-", 0) == 0) {
+			std::filesystem::resize_file(path / name, 1024 * 1024 + 1);
+		}
+	}
+
+	EXPECT_FALSE(isInterruptedCreation(path, {}));
 }
 
 TEST(InterruptedCreation, DirectoryWithoutADatabaseIsNotRecognized) {

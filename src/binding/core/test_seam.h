@@ -397,8 +397,8 @@ inline std::atomic<int>& openFileOpParkFlag() {
 	return operation;
 }
 
-// The file whose existence ends that park. Written once, before any open can read it.
-inline std::string& openFileOpParkRelease() {
+// Where that park reports itself. Written once, before any open can read it.
+inline std::string& openFileOpParkFile() {
 	static std::string path;
 	return path;
 }
@@ -499,8 +499,8 @@ inline void initializeTestSeams() {
 		memoryMapBufferDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_MEMORY_MAP_BUFFER_DELAY_MS"), std::memory_order_relaxed
 		);
-		value = ::getenv("ROCKSDB_JS_OPEN_FILE_OP_PARK_RELEASE");
-		openFileOpParkRelease() = value ? value : "";
+		value = ::getenv("ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE");
+		openFileOpParkFile() = value ? value : "";
 		openFileOpParkFlag().store(
 			testDelayMs("ROCKSDB_JS_OPEN_FILE_OP_PARK"), std::memory_order_relaxed
 		);

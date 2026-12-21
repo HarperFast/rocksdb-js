@@ -1875,12 +1875,14 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			// The DB exists (we just listed its column families), so a missing or
 			// unparseable OPTIONS file is NOT the fresh-DB case — we cannot recover
 			// each CF's persisted settings, and opening them with the base
-			// defaults would silently restamp the non-target CFs. Fail loudly.
+			// defaults would silently restamp the non-target CFs. Fail loudly,
+			// unless this is a first creation that never finished and so holds
+			// nothing an option applies to.
 			persistedOptionsError = "Failed to load persisted column family options for \"" + path +
 				"\": " + persistedStatus.ToString();
-			// The one exception is a first creation that never finished: RocksDB
-			// writes OPTIONS last, so that database holds nothing an option applies to.
-			const bool writable = !options.readOnly && options.secondaryPath.empty();
+			// An empty log root puts stores in the working directory, which is not searched.
+			const bool recoverable = !options.readOnly && options.secondaryPath.empty() &&
+				!options.transactionLogsPath.empty() && persistedStatus.IsNotFound();
 			std::vector<std::filesystem::path> logRoots = {
 				std::filesystem::path(identityPath) / "transaction_logs",
 				options.transactionLogsPath,
@@ -1888,7 +1890,7 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			auto interruptedCreation = [identityPath, logRoots = std::move(logRoots)]() {
 				return rocksdb_js::isInterruptedCreation(identityPath, logRoots);
 			};
-			if (!writable || !persistedStatus.IsNotFound() || !interruptedCreation()) {
+			if (!recoverable || !interruptedCreation()) {
 				throw rocksdb_js::DBException(persistedOptionsError);
 			}
 			DEBUG_LOG("DBDescriptor::open Finishing the interrupted creation of \"%s\"\n", path.c_str());

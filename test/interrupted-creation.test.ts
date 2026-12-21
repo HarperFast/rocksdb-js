@@ -4,6 +4,7 @@ import { type ChildProcess, spawn } from 'node:child_process';
 import {
 	cpSync,
 	existsSync,
+	readFileSync,
 	readdirSync,
 	rmSync,
 	statSync,
@@ -35,8 +36,9 @@ afterAll(() => {
 type ChildOpen = {
 	/** The file operation the open is parked before, or undefined when it ran to its end. */
 	parked?: string;
-	/** What the fixture printed, once it has exited by itself. */
+	/** What the fixture printed, once it has exited cleanly by itself. */
 	finished: Promise<string>;
+	release(): void;
 	kill(): Promise<void>;
 };
 
@@ -46,12 +48,10 @@ type ChildOpen = {
  */
 function openInChild(
 	dbPath: string,
-	{
-		options = {},
-		park,
-		release = '',
-	}: { options?: RocksDatabaseOptions; park: number; release?: string }
+	{ options = {}, park }: { options?: RocksDatabaseOptions; park: number }
 ): Promise<ChildOpen> {
+	const parkFile = `${tempPath()}.park`;
+	tempPaths.push(parkFile, `${parkFile}.tmp`, `${parkFile}.release`);
 	return new Promise((resolve, reject) => {
 		const child: ChildProcess = spawn(
 			nodeExecutable,
@@ -60,43 +60,51 @@ function openInChild(
 				env: {
 					...process.env,
 					ROCKSDB_JS_OPEN_FILE_OP_PARK: String(park),
-					ROCKSDB_JS_OPEN_FILE_OP_PARK_RELEASE: release,
+					ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE: parkFile,
 				},
 			}
 		);
-		let stdout = '';
-		let stderr = '';
+		let output = '';
 		let timedOut = false;
 		const timeout = setTimeout(() => {
 			timedOut = true;
 			child.kill('SIGKILL');
 		}, 30_000);
-		const closed = new Promise<void>((close) => {
-			child.on('close', () => {
+		const closed = new Promise<{ code: number | null; signal: string | null }>((close) => {
+			child.on('close', (code, signal) => {
 				clearTimeout(timeout);
-				close();
+				clearInterval(parkPoll);
+				close({ code, signal });
 			});
 		});
-		const finished = closed.then(() => {
-			if (timedOut) {
-				throw new Error(`open in a child process timed out\n${stdout}${stderr}`);
+		const finished = closed.then(({ code, signal }) => {
+			if (timedOut || code !== 0 || signal !== null) {
+				throw new Error(
+					`open in a child process ${timedOut ? 'timed out' : `exited (code=${code} signal=${signal})`}\n${output}`
+				);
 			}
-			return stdout;
+			return output;
 		});
-		const kill = async () => {
-			child.kill('SIGKILL');
-			await closed;
+		// A child killed on purpose is not an unhandled rejection.
+		finished.catch(() => {});
+		const open = {
+			finished,
+			release: () => writeFileSync(`${parkFile}.release`, ''),
+			kill: async () => {
+				child.kill('SIGKILL');
+				await closed;
+			},
 		};
-		child.stdout!.on('data', (chunk) => (stdout += chunk));
-		child.stderr!.on('data', (chunk) => {
-			stderr += chunk;
-			const parked = /parked before file operation \d+: (.*)\r?\n/.exec(stderr);
-			if (parked) {
-				resolve({ parked: parked[1].trim(), finished, kill });
+		const parkPoll = setInterval(() => {
+			if (existsSync(parkFile)) {
+				clearInterval(parkPoll);
+				resolve({ parked: readFileSync(parkFile, 'utf8').trim(), ...open });
 			}
-		});
+		}, 5);
+		child.stdout!.on('data', (chunk) => (output += chunk));
+		child.stderr!.on('data', (chunk) => (output += chunk));
 		child.on('error', reject);
-		finished.then(() => resolve({ finished, kill }), reject);
+		finished.then(() => resolve(open), reject);
 	});
 }
 
@@ -177,7 +185,7 @@ function useDatabase(path: string, options: RocksDatabaseOptions = {}): void {
 	}
 }
 
-/** The kill points that leave a database no later open accepts, as `operation: error` lines. */
+/** The kill points that leave a database no later open accepts. */
 function unusable(points: KillPoint[], options: RocksDatabaseOptions = {}): string[] {
 	const failures: string[] = [];
 	for (const { operation, path } of points) {
@@ -308,15 +316,13 @@ describe('Interrupted creation', () => {
 		}, 120_000);
 
 		it('does not open with default options a database another process finished and wrote', async () => {
-			const release = `${tempPath()}.release`;
-			tempPaths.push(release);
 			let path: string;
 			let park = 1;
 			let open: ChildOpen;
 			// The child has already seen an interrupted creation when it parks before taking the lock.
 			for (;;) {
 				path = unpublishedCopy();
-				open = await openInChild(path, { park, release });
+				open = await openInChild(path, { park });
 				if (open.parked === undefined || open.parked.startsWith('lock ')) break;
 				await open.kill();
 				park++;
@@ -326,7 +332,7 @@ describe('Interrupted creation', () => {
 				const db = RocksDatabase.open(path, { compression: 'none' });
 				db.putSync('key', 'value');
 				db.close();
-				writeFileSync(release, '');
+				open.release();
 				expect(await open.finished).toMatch(/^failed: .*persisted column family options/);
 			} finally {
 				await open.kill();

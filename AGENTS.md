@@ -389,15 +389,15 @@ cleanup; legacy mode stays as the documented operational escape hatch.
   forced destroy cannot claim the descriptor during the former return/adopt/attach gap, and that
   nothing `OpenDB()` took under the lock outlives it; see invariant 28). Snapshotted in
   `initializeTestSeams()` so every open avoids a `getenv()` call
-- `ROCKSDB_JS_OPEN_FILE_OP_PARK` / `ROCKSDB_JS_OPEN_FILE_OP_PARK_RELEASE` - Test-only: the **count**
-  of the file operation (create, append, truncate, rename, link, delete, mkdir, lock) a database
-  open parks before, after printing `parked before file operation N: <operation> <file>` to stderr,
-  and the path of a file whose appearance ends the park. Only operations the opening thread makes
-  inside `DBDescriptor::open` are counted. It parks rather than exits and gives up after 60 seconds,
-  so a variable inherited by a production process delays one open and cannot end the process: the
-  test kills the child there (`test/interrupted-creation.test.ts`). The count is process-wide and
-  the order of operations belongs to RocksDB, so tests find an operation by its printed name, never
-  by number. Snapshotted in `initializeTestSeams()`
+- `ROCKSDB_JS_OPEN_FILE_OP_PARK` / `ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE` - Test-only: the **count** of
+  the file operation (create, append, truncate, rename, link, delete, mkdir, lock) a database open
+  parks before, and the path of the file it reports the park in (`<operation> <file>`). Both must be
+  set. The park ends when `<path>.release` exists or after 60 seconds, and only operations the
+  opening thread makes inside `DBDescriptor::open` are counted. It parks rather than exits, so a
+  variable inherited by a production process delays one open and cannot end the process: the test
+  kills the child there (`test/interrupted-creation.test.ts`). The count is process-wide and the
+  order of operations belongs to RocksDB, so tests find an operation by its reported name, never by
+  number. Snapshotted in `initializeTestSeams()`
 - `ROCKSDB_JS_ITERATOR_NEXT_DELAY_MS` / `ROCKSDB_JS_COUNT_DELAY_MS` - Test-only: per-row delays in
   `DBIterator::Next()` and `DBIteratorHandle::countRemaining()`. Both are read **once** in
   `initializeTestSeams()` rather than per row: these are the two per-row native loops, and a

@@ -438,12 +438,15 @@ RocksDB's own recovery completes the creation in place. Nothing is deleted or re
 
 - **The proof is that nothing durable was written, not that OPTIONS is missing.**
   `isInterruptedCreation` (`core/interrupted_creation.cpp`) requires all of: no OPTIONS file (a
-  `.dbtmp` is unpublished); no table or blob file; every WAL a zero-length regular file; no store
-  directory in either transaction-log root (the default one and the caller's `transactionLogsPath`);
-  only the default family; and a read-only open reporting sequence 0. The sequence is what excludes
-  a database that was written and then cleared, which has no files and an empty WAL. The log roots
-  are checked because a commit that only appends log entries uses no sequence. Any error reading one
-  of them means no.
+  `.dbtmp` is unpublished); no table or blob file; every WAL a zero-length regular file; no log in
+  either transaction-log root (the default one and the caller's `transactionLogsPath`); only the
+  default family; and a read-only open reporting sequence 0. The sequence is what excludes a
+  database that was written and then cleared, which has no files and an empty WAL. The log roots are
+  checked because a commit that only appends log entries uses no sequence: a store directory counts,
+  and so do log files in the root itself, where an empty log name keeps its store. Any error reading
+  one of them means no, as do a MANIFEST over 1 MiB (it bounds the work, and a database nothing was
+  written to has a few hundred bytes) and an empty `transactionLogsPath`, which puts stores in the
+  working directory.
 - **The decision is made again under RocksDB's `LOCK`.** Without it, another process can finish the
   creation with its own options and write between the check and this open's lock, and this open
   would then reopen that data as a new database. `OpenLockCheck` runs the same check from

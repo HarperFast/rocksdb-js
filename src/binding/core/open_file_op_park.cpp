@@ -2,8 +2,8 @@
 
 #include <atomic>
 #include <chrono>
-#include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <memory>
 #include <string>
 #include <thread>
@@ -18,23 +18,22 @@ thread_local int openParkScopes = 0;
 
 void parkBeforeFileOp(const char* operation, const std::string& fileName) {
 	const int target = openFileOpParkFlag().load(std::memory_order_relaxed);
-	if (target <= 0 || openParkScopes == 0) {
+	const std::string& parkFile = openFileOpParkFile();
+	if (target <= 0 || parkFile.empty() || openParkScopes == 0) {
 		return;
 	}
 	static std::atomic<int> count{ 0 };
 	if (count.fetch_add(1, std::memory_order_relaxed) + 1 != target) {
 		return;
 	}
-	const std::string name = std::filesystem::path(fileName).filename().string();
-	std::fprintf(stderr, "rocksdb-js: parked before file operation %d: %s %s\n", target, operation, name.c_str());
-	std::fflush(stderr);
-	const std::string& release = openFileOpParkRelease();
+	std::error_code error;
+	{
+		std::ofstream parked(parkFile + ".tmp");
+		parked << operation << ' ' << std::filesystem::path(fileName).filename().string() << '\n';
+	}
+	std::filesystem::rename(parkFile + ".tmp", parkFile, error);
 	const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(60);
-	while (std::chrono::steady_clock::now() < deadline) {
-		std::error_code error;
-		if (!release.empty() && std::filesystem::exists(release, error)) {
-			return;
-		}
+	while (std::chrono::steady_clock::now() < deadline && !std::filesystem::exists(parkFile + ".release", error)) {
 		std::this_thread::sleep_for(std::chrono::milliseconds(5));
 	}
 }

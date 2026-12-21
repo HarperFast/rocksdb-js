@@ -1,5 +1,6 @@
 #include "interrupted_creation.h"
 
+#include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -22,7 +23,10 @@ bool hasPrefix(const std::string& name, const char* prefix) {
 	return name.rfind(prefix, 0) == 0;
 }
 
-/** No published OPTIONS file, no table or blob file, and no WAL bytes. */
+// A creation that never finished has written a few hundred bytes of MANIFEST. The bound also
+// caps what the two MANIFEST reads below cost an open that is going to fail.
+constexpr uintmax_t MAX_UNWRITTEN_MANIFEST_SIZE = 1024 * 1024;
+
 bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 	std::error_code error;
 	std::filesystem::directory_iterator entries(databasePath, error);
@@ -37,14 +41,15 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 		if (hasSuffix(name, ".sst") || hasSuffix(name, ".ldb") || hasSuffix(name, ".blob")) {
 			return false;
 		}
-		if (hasSuffix(name, ".log")) {
+		const bool wal = hasSuffix(name, ".log");
+		if (wal || hasPrefix(name, "MANIFEST-")) {
 			// symlink_status: a link to an empty file is not a verified empty WAL.
 			const auto status = entries->symlink_status(error);
 			if (error || !std::filesystem::is_regular_file(status)) {
 				return false;
 			}
 			const auto size = entries->file_size(error);
-			if (error || size != 0) {
+			if (error || size > (wal ? 0 : MAX_UNWRITTEN_MANIFEST_SIZE)) {
 				return false;
 			}
 		}
@@ -52,14 +57,19 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 	return !error;
 }
 
-/** No store directory: log discovery ignores every other entry of a root. */
+bool isLogFileName(const std::string& name) {
+	return hasSuffix(name, ".txnlog") || hasPrefix(name, "txn.");
+}
+
+// A root holds a log when it has a store directory, or the files of the store an empty log name
+// puts in the root itself. Discovery ignores every other file, such as a provisioned `.keep`.
 bool holdsNoTransactionLog(const std::filesystem::path& root) {
 	std::error_code error;
-	const auto status = std::filesystem::status(root, error);
-	if (status.type() == std::filesystem::file_type::not_found) {
+	if (std::filesystem::symlink_status(root, error).type() == std::filesystem::file_type::not_found) {
 		return true;
 	}
-	if (error || !std::filesystem::is_directory(status)) {
+	// A link that does not resolve may name a volume that is not mounted.
+	if (error || !std::filesystem::is_directory(std::filesystem::status(root, error)) || error) {
 		return false;
 	}
 	std::filesystem::directory_iterator entries(root, error);
@@ -67,8 +77,8 @@ bool holdsNoTransactionLog(const std::filesystem::path& root) {
 		return false;
 	}
 	for (const std::filesystem::directory_iterator end; entries != end; entries.increment(error)) {
-		const bool directory = entries->is_directory(error);
-		if (error || directory) {
+		const auto status = entries->status(error);
+		if (error || !std::filesystem::is_regular_file(status) || isLogFileName(entries->path().filename().string())) {
 			return false;
 		}
 	}
@@ -81,12 +91,12 @@ bool listsOnlyTheDefaultFamily(const std::filesystem::path& databasePath) {
 	return listed.ok() && families.size() == 1 && families[0] == rocksdb::kDefaultColumnFamilyName;
 }
 
-/** Sequence 0 and no table or blob file, read from the MANIFEST without writing. */
 bool manifestRecordsNoWrite(const std::filesystem::path& databasePath) {
 	std::vector<rocksdb::ColumnFamilyDescriptor> families = {
 		rocksdb::ColumnFamilyDescriptor(rocksdb::kDefaultColumnFamilyName, rocksdb::ColumnFamilyOptions())
 	};
 	std::vector<rocksdb::ColumnFamilyHandle*> handles;
+	handles.reserve(families.size());
 	std::unique_ptr<rocksdb::DB> db;
 	rocksdb::Status status = rocksdb::DB::OpenForReadOnly(
 		rocksdb::DBOptions(), databasePath.string(), families, &handles, &db, /*error_if_wal_file_exists=*/true
@@ -117,7 +127,6 @@ bool isInterruptedCreation(
 	const std::vector<std::filesystem::path>& transactionLogRoots
 ) {
 	try {
-		// Cheapest first: the last two read the whole MANIFEST.
 		if (!directoryHoldsNoData(databasePath)) {
 			return false;
 		}
