@@ -427,3 +427,29 @@ waiting out the compaction that held them.
 - **Drop is not affected.** `drop()` of a named family uses `DropColumnFamily`; only `drop()` of the
   default family runs `clear()`, and gets this fix with it. `clear()` is the binding's only
   `DeleteFilesInRange` caller.
+
+# An interrupted creation is finished
+
+RocksDB publishes a new database's `CURRENT` before its first OPTIONS file, so a process killed in
+between leaves a directory that lists the default column family and has no OPTIONS file.
+`DBDescriptor::open` fails every other database whose OPTIONS file it cannot load, because opening
+families that hold data with default options restamps them. It opens this one as a new database, and
+RocksDB's own recovery completes the creation in place. Nothing is deleted or recreated.
+
+- **The proof is that nothing was ever written, not that OPTIONS is missing.**
+  `isInterruptedCreation` (`core/interrupted_creation.cpp`) requires all of: only the default
+  family; no OPTIONS file (a `.dbtmp` is unpublished); no table or blob file; every WAL a
+  zero-length regular file; a read-only open reporting sequence 0; and both transaction-log roots
+  (the default one and the caller's `transactionLogsPath`) absent or empty. The sequence is what
+  excludes a database that was written and then cleared, which has no files and an empty WAL. The
+  log roots are checked because a commit that only appends log entries uses no sequence. Any error
+  reading one of them means no.
+- **The decision is made again under RocksDB's `LOCK`.** Without it, another process can finish the
+  creation with its own options and write between the check and this open's lock, and this open
+  would then reopen that data as a new database. `OpenLockCheck` runs the same check from
+  `Env::LockFile` inside `DB::Open`, so the lock is never released between the check and recovery; a
+  refusal fails the open with the missing-OPTIONS error.
+- **Only a writable open finishes it.** A read-only or secondary open of the same directory fails as
+  before and writes nothing.
+- **A database created, never written, that then lost its OPTIONS files also matches.** It cannot be
+  told apart, and it has no family whose options apply to data.

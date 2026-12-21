@@ -42,8 +42,8 @@
   per-database lock buckets, concurrent commit threads, backup table verification, reading a
   backup's `txn.state` before its file listing, why pending lock/park wake TSFNs stay ref'd, the
   WriteBufferManager flush-policy and arena-size defaults, SST filters with where their blocks live,
-  why close cancels compaction instead of waiting for it, and how synchronous calls register on
-  their own handle.
+  why close cancels compaction instead of waiting for it, how synchronous calls register on their
+  own handle, and when an open finishes a creation that never wrote its OPTIONS file.
 - [Transaction state transitions](src/binding/transaction/DESIGN.md#state-transitions): `Committed`
   and `Aborted` are terminal; every change is a compare-exchange, because `close()` can settle
   `Aborted` from another thread.

@@ -173,7 +173,7 @@ export async function terminateWorker(worker: Worker): Promise<void> {
 	});
 }
 
-const nodeExecutable =
+export const nodeExecutable: string =
 	process.env.NODE_BINARY ??
 	(process.versions.bun || process.versions.deno
 		? (process.env.npm_node_execpath ?? 'node')
