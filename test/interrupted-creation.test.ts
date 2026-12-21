@@ -98,7 +98,7 @@ function openInChild(
 			clearInterval(parkPoll);
 			try {
 				const parked = readFileSync(parkFile, 'utf8').trim();
-				if (!parked) throw new Error(`empty park report ${parkFile}`);
+				if (!/^[a-z]+ \S/.test(parked)) throw new Error(`malformed park report "${parked}"`);
 				resolve({ parked, ...open });
 			} catch (error) {
 				void open.kill().then(() => reject(error));

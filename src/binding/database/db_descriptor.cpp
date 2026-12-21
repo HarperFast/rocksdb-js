@@ -1882,7 +1882,8 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 				"\": " + persistedStatus.ToString();
 			// An empty log root puts stores in the working directory, which is not searched.
 			const bool recoverable = !options.readOnly && options.secondaryPath.empty() &&
-				!options.transactionLogsPath.empty() && persistedStatus.IsNotFound();
+				!options.transactionLogsPath.empty() && persistedStatus.IsNotFound() &&
+				columnFamilyNames.size() == 1;
 			std::vector<std::filesystem::path> logRoots = {
 				std::filesystem::path(identityPath) / "transaction_logs",
 				options.transactionLogsPath,
