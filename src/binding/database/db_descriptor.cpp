@@ -1895,11 +1895,11 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 				cfo.compression_opts = it->second.compressionOpts;
 			}
 			const bool isTarget = cfName == name;
-			if (!isTarget) {
+			if (!isTarget || options.readOnly) {
 				applyBlobOptions(cfo, std::nullopt);
 				// WAL recovery and compaction can write to a family before its own open
-				// applies its minBlobSize. A reader writes nothing, and restoring there
-				// would make OpenDB compare a blob codec that reader never uses.
+				// applies its minBlobSize. A reader writes nothing, and blob files on
+				// there would make OpenDB compare a blob codec that reader never uses.
 				if (it != persisted.end() && !options.readOnly) {
 					cfo.enable_blob_files = it->second.enableBlobFiles;
 					cfo.min_blob_size = it->second.minBlobSize;

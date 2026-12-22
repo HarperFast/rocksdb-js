@@ -243,9 +243,9 @@ for many databases and column families, not for one.
 `buildColumnFamilyOptions` (`db_descriptor.cpp`) writes a whole-key Bloom filter into every SST
 (`bloomFilterBitsPerKey`, default 10, `0` = none). Whole-key only: a `prefix_extractor` would change
 which keys `Seek` and range reads visit, so none is set. The options are rebuilt from code on every
-open (only compression is restored from OPTIONS), so a database written without filters opens with
-them and its files gain filters as compaction rewrites them; every built-in filter policy reads
-every built-in filter, so mixed files are fine.
+open (only compression, and on writable opens the blob settings, are restored from OPTIONS), so a
+database written without filters opens with them and its files gain filters as compaction rewrites
+them; every built-in filter policy reads every built-in filter, so mixed files are fine.
 
 A filter only saves work for a file whose key range contains the key but whose data does not:
 RocksDB already skips files by their key bounds. A sequentially loaded database (Harper's YCSB load)

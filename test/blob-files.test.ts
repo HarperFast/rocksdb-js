@@ -135,7 +135,6 @@ describe('minBlobSize', () => {
 		const path = generateDBPath();
 		paths.push(path);
 
-		// Session 1:
 		const plain1 = RocksDatabase.open(path);
 		try {
 			const blobs1 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
@@ -153,7 +152,6 @@ describe('minBlobSize', () => {
 			plain1.close();
 		}
 
-		// Session 2:
 		const plain2 = RocksDatabase.open(path);
 		try {
 			const blobs2 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
@@ -176,7 +174,6 @@ describe('minBlobSize', () => {
 		expect(persistedBlobGcCutoff(path, 'default')).toBe(1);
 		expect(persistedBlobGcCutoff(path, 'blobs')).toBe(0.25);
 
-		// Session 3:
 		const blobs3 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
 		try {
 			const plain3 = RocksDatabase.open(path);
@@ -262,6 +259,13 @@ describe('minBlobSize', () => {
 			RocksDatabase.open(path, { name: 'blobs', readOnly: true, compression: algorithm }).close();
 		} finally {
 			reader.close();
+		}
+
+		const target = RocksDatabase.open(path, { name: 'blobs', readOnly: true, minBlobSize: 2048 });
+		try {
+			RocksDatabase.open(path, { name: 'blobs', readOnly: true, compression: algorithm }).close();
+		} finally {
+			target.close();
 		}
 	});
 
@@ -364,7 +368,6 @@ describe('minBlobSize', () => {
 				blobs1.close();
 			}
 
-			// No live handle holds `blobs`, so reopening it with a new threshold succeeds.
 			const blobs2 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 4096 });
 			try {
 				expect(() => RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 })).toThrow(
@@ -374,7 +377,6 @@ describe('minBlobSize', () => {
 				blobs2.close();
 			}
 
-			// Reopening `blobs` unset while `plain` keeps the database open resets it to drain.
 			const blobs3 = RocksDatabase.open(path, { name: 'blobs' });
 			try {
 				blobs3.compactSync({ bottommost: true });

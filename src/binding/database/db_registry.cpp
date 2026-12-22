@@ -1146,7 +1146,7 @@ void DBRegistry::OpenDB(
 					);
 				}
 			}
-			if (columnExists && !entry.descriptor->readOnly) {
+			if (canConfigureColumnBlobs || (columnExists && !entry.descriptor->readOnly && options.minBlobSize)) {
 				rocksdb::Options current = entry.descriptor->db->GetOptions(columns[name]->column.get());
 				if (liveColumnHandles > 0) {
 					if (options.minBlobSize &&
@@ -1230,6 +1230,8 @@ void DBRegistry::OpenDB(
 			if (needsBlobOptionsUpdate) {
 				throwIfVerificationTableConflict(columns[name], options);
 				rocksdb::ColumnFamilyHandle* cf = columns[name]->column.get();
+				// Set first, so a throw after RocksDB installs the values still retries.
+				columns[name]->blobOptionsPersistDirty = true;
 				std::ostringstream cutoffStream;
 				cutoffStream.imbue(std::locale::classic());
 				cutoffStream << wantBlobGcCutoff;
@@ -1241,12 +1243,13 @@ void DBRegistry::OpenDB(
 						{ "blob_garbage_collection_age_cutoff", cutoffStream.str() },
 					}
 				);
-				columns[name]->blobOptionsPersistDirty = !blobStatus.ok();
 				if (!blobStatus.ok()) {
 					throw rocksdb_js::DBException(
-						"Failed to set minBlobSize for column family \"" + name + "\": " + blobStatus.ToString()
+						"Failed to set minBlobSize for column family \"" + name +
+						"\" (it may be active but not saved; opening it again retries): " + blobStatus.ToString()
 					);
 				}
+				columns[name]->blobOptionsPersistDirty = false;
 			}
 		} else {
 			try {

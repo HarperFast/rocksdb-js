@@ -457,6 +457,7 @@ export type NativeDatabaseOptions = {
 	 * Values whose encoded size is at least this many bytes are stored in blob
 	 * files instead of SSTs; `0` stores every value whose encoding is at least
 	 * one byte in a blob file. Unset (the default) stores every value in SSTs.
+	 * Read-only and secondary opens ignore it.
 	 */
 	minBlobSize?: number;
 	/**
