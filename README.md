@@ -178,16 +178,21 @@ Creates a new database instance.
     value. A database written with blob files keeps reading them after it is reopened without
     `minBlobSize`; compaction moves their values back into SST files as it rewrites the files that
     reference them, and `compact({ bottommost: true })` on a writable handle moves all of them in
-    that handle's column family (run it once per column family). Moving them copies each value once,
-    so a compaction that moves them needs free space for that copy until it finishes and the old
-    blob files are deleted. `minBlobSize: 2048` keeps the layout of releases before this option,
-    which always used blob files at that threshold. Applies per column family: a writable open
-    applies its `minBlobSize` (or unset) to the target column family when no live handle holds that
-    family open. The other column families keep the setting they were last opened with until a
-    writable open of their own changes it, so a database upgraded from such a release moves blob
-    values only in the column families it opens. While a handle holds a column family open, opening
-    it again with a different explicit `minBlobSize` throws (omitting it reuses the live setting).
-    Read-only and secondary opens ignore `minBlobSize`.
+    that handle's column family (run it once per column family). Moving a value copies it, and a
+    blob file is deleted only once no SST file references it any more, so until then both copies are
+    on disk. `compact({ bottommost: true })` needs free space of about the column family's blob
+    values until it finishes. Ordinary compaction frees a blob file only after rewriting every SST
+    file that references it, which for rarely rewritten data can take indefinitely, so blob files
+    that are mostly moved can stay on disk in full. After upgrading without `minBlobSize`, either
+    run `compact({ bottommost: true })` on each column family while that free space is available, or
+    pass `minBlobSize: 2048` to keep using blob files. `minBlobSize: 2048` keeps the layout of
+    releases before this option, which always used blob files at that threshold. Applies per column
+    family: a writable open applies its `minBlobSize` (or unset) to the target column family when no
+    live handle holds that family open. The other column families keep the setting they were last
+    opened with until a writable open of their own changes it, so a database upgraded from such a
+    release moves blob values only in the column families it opens. While a handle holds a column
+    family open, opening it again with a different explicit `minBlobSize` throws (omitting it reuses
+    the live setting). Read-only and secondary opens ignore `minBlobSize`.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.
