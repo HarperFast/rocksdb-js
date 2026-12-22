@@ -10,7 +10,7 @@ importers:
     dependencies:
       '@harperfast/extended-iterable':
         specifier: ^1.0.5
-        version: 1.0.5
+        version: 1.0.7
       msgpackr:
         specifier: ^2.1.4
         version: 2.1.4
@@ -143,8 +143,8 @@ packages:
   '@epic-web/invariant@1.0.0':
     resolution: {integrity: sha512-lrTPqgvfFQtR/eY/qkIzp98OGdNJu0m5ji3q/nJI8v3SXkRKEnWiOxMmbvcSoAIzv/cGiuvRy57k4suKQSAdwA==}
 
-  '@harperfast/extended-iterable@1.0.5':
-    resolution: {integrity: sha512-4ScXlphaKEa49RpHmqwATq9QI9aUTdWVYDlJkzxhsD7ShJP+pHCYLznMO9n/wREY8jPjRZ59wLJY6HM5yB5Gkw==}
+  '@harperfast/extended-iterable@1.0.7':
+    resolution: {integrity: sha512-e2q9txmNwrRWx1Ftatl5HJrayT/EmMISTHVN2kYnNjvc3Yg8ckl+bW5Y5gKTUGTmL6lzVQ2z/jKwXB0E2ZYNnw==}
 
   '@harperfast/rocksdb-js-darwin-arm64@2.17.0':
     resolution: {integrity: sha512-xeYQDe7I5OBA41c3UQvHCtQzQkVSB2T3Nmw59utavbTJTw8VrAMZ7U1qIlBNtoAEX0yqKuNVbv9lXLHy0F7zNA==}
@@ -1530,7 +1530,7 @@ snapshots:
 
   '@epic-web/invariant@1.0.0': {}
 
-  '@harperfast/extended-iterable@1.0.5': {}
+  '@harperfast/extended-iterable@1.0.7': {}
 
   '@harperfast/rocksdb-js-darwin-arm64@2.17.0':
     optional: true
@@ -2107,7 +2107,7 @@ snapshots:
 
   lmdb@3.5.12:
     dependencies:
-      '@harperfast/extended-iterable': 1.0.5
+      '@harperfast/extended-iterable': 1.0.7
       msgpackr: 1.12.1
       node-addon-api: 6.1.0
       node-gyp-build-optional-packages: 5.2.2
