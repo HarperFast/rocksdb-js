@@ -1120,8 +1120,9 @@ void DBRegistry::OpenDB(
 					? *options.compressionLevel
 					: rocksdb::CompressionOptions::kDefaultCompressionLevel;
 				bool algorithmDiffers = current.compression != *options.compression;
-				// The request applies the algorithm to blob files too, so a CF that writes
-				// blobs (already, or once this open enables them) at a different algorithm
+				// The request applies the algorithm to blob files too, so a CF that will
+				// write blobs after this open (its live setting while a handle holds it,
+				// otherwise this open's minBlobSize) at a different algorithm
 				// (e.g. a legacy CF opened plainly with block=snappy but blob=none) is also
 				// a conflict — otherwise values at the minBlobSize threshold would stay
 				// uncompressed while the open appears to succeed.
