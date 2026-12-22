@@ -2261,8 +2261,8 @@ const db = RocksDatabase.open('/path/to/db', {
 - `native?: object` The provider addon's record filter: a Node-API external for a
   `rocksdb_js_record_filter_v1`, declared in `include/rocksdb_js_record_filter.h`. Anything else
   throws a `TypeError`. Without it nothing is removed.
-- `readBlobValues?: boolean` Also ask about values of 2 KB and more, which costs a blob read each.
-  Defaults to `false`, which keeps them.
+- `readBlobValues?: boolean` Also ask about values stored in blob files (see `minBlobSize`), which
+  costs a blob read each. Defaults to `false`, which keeps them.
 
 The open that first opens a database in the process must pass `compactionFilter` (an empty object is
 enough) before any of its column families can use one; a later request throws

@@ -196,6 +196,7 @@ describe('Compaction filter', () => {
 					dbOptions: [
 						{
 							...raw,
+							minBlobSize: 2048,
 							compactionFilter: { native: newFilter({ expiration: true }), readBlobValues },
 						},
 					],

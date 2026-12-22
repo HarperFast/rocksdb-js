@@ -145,7 +145,7 @@ export interface CompactionFilterOptions {
 	 */
 	native?: object;
 	/**
-	 * Also ask about values RocksDB stores in blob files (2 KB and larger). Each one costs a blob
+	 * Also ask about values RocksDB stores in blob files (see `minBlobSize`). Each one costs a blob
 	 * read during compaction; without this they are always kept.
 	 *
 	 * @default false

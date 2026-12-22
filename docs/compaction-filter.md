@@ -26,9 +26,10 @@ const db = RocksDatabase.open('/path/to/db', {
 - `native?: object` The provider's record filter: the JavaScript value its addon returns for a
   `rocksdb_js_record_filter_v1` (see [The provider interface](#the-provider-interface)). Without it
   nothing is removed.
-- `readBlobValues?: boolean` (default `false`) Values of 2 KB and more are stored in blob files. The
-  provider is not asked about those unless this is set, so they are kept. With it set, every
-  blob-stored value in a compaction is read and passed to the provider.
+- `readBlobValues?: boolean` (default `false`) Values at or above the `minBlobSize` open option are
+  stored in blob files, as are large values written by releases before that option. The provider is
+  not asked about those unless this is set, so they are kept. With it set, every blob-stored value
+  in a compaction is read and passed to the provider.
 
 Unknown option names throw, since a misspelled option would otherwise silently remove nothing. A
 `native` value that is not a record filter throws a `TypeError` (see
