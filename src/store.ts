@@ -874,7 +874,7 @@ export class Store {
 
 	/**
 	 * The encoded value size in bytes at which values go to blob files; unset
-	 * stores every value in SSTs.
+	 * stores every value in SSTs. Read-only and secondary opens ignore it.
 	 */
 	minBlobSize?: number;
 
