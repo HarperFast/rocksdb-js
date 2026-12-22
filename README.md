@@ -608,6 +608,14 @@ console.log(db.name); // 'users'
 Opens the database at the given path. This must be called before performing any data operations. A
 writable open of a database another process holds open throws with code `ERR_DATABASE_LOCKED`.
 
+A process killed while it creates a database for the first time leaves the creation unfinished. The
+next writable open finishes it, provided nothing was written to the database or to a transaction log
+under the default log directory or this open's `transactionLogsPath` (which must not be `''`). Any
+other database whose RocksDB OPTIONS file is missing or unreadable fails to open, because that file
+is the only record of each column family's compression. A database that was created and never
+durably written cannot be told apart from an unfinished creation, so it also opens if its OPTIONS
+file is lost, with the options of that open.
+
 ```typescript
 import { RocksDatabase } from '@harperfast/rocksdb-js';
 

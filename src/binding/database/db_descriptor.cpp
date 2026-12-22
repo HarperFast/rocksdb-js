@@ -1,6 +1,8 @@
 #include "core/assert.h"
 #include "core/background_error.h"
 #include "core/file_lock.h"
+#include "core/interrupted_creation.h"
+#include "core/open_file_op_park.h"
 #include "core/open_status.h"
 #include "core/platform.h"
 #include "core/test_seam.h"
@@ -24,6 +26,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <sstream>
@@ -280,7 +283,8 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 // does not restore per-CF options on open), so callers must treat a non-OK
 // status as fatal for an existing DB rather than falling back to defaults —
 // doing so would open the non-target CFs with the base default and silently
-// restamp their settings on the next OPTIONS write.
+// restamp their settings on the next OPTIONS write. A database that was
+// never written (`isInterruptedCreation`) has nothing to restamp.
 static rocksdb::Status loadPersistedColumnFamilyOptions(
 	const std::string& path,
 	std::unordered_map<std::string, PersistedColumnFamilyOptions>& result
@@ -1860,8 +1864,45 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	// try to list existing column families
 	DEBUG_LOG("DBDescriptor::open Listing column families for \"%s\"\n", path.c_str());
 	rocksdb::Status listStatus = rocksdb::DB::ListColumnFamilies(rocksdb::DBOptions(), identityPath, &columnFamilyNames);
-	if (listStatus.ok() && !columnFamilyNames.empty()) {
-		// Database exists. Compression is per-CF: opening one column family must
+	bool existing = listStatus.ok() && !columnFamilyNames.empty();
+
+	std::unordered_map<std::string, PersistedColumnFamilyOptions> persisted;
+	std::string persistedOptionsError;
+	std::function<bool()> stillInterruptedCreation;
+	if (existing) {
+		rocksdb::Status persistedStatus = loadPersistedColumnFamilyOptions(identityPath, persisted);
+		if (!persistedStatus.ok()) {
+			// The DB exists (we just listed its column families), so a missing or
+			// unparseable OPTIONS file is NOT the fresh-DB case — we cannot recover
+			// each CF's persisted settings, and opening them with the base
+			// defaults would silently restamp the non-target CFs. Fail loudly,
+			// unless this is a first creation that never finished and so holds
+			// nothing an option applies to.
+			persistedOptionsError = "Failed to load persisted column family options for \"" + path +
+				"\": " + persistedStatus.ToString();
+			// An empty log root puts stores in the working directory, which is not searched.
+			const bool recoverable = !options.readOnly && options.secondaryPath.empty() &&
+				!options.transactionLogsPath.empty() && persistedStatus.IsNotFound() &&
+				columnFamilyNames.size() == 1;
+			std::vector<std::filesystem::path> logRoots = {
+				std::filesystem::path(identityPath) / "transaction_logs",
+				options.transactionLogsPath,
+				// As spelled: resolving `link/../logs` drops a link that no longer resolves.
+				options.transactionLogsDisplayPath,
+			};
+			auto interruptedCreation = [identityPath, logRoots = std::move(logRoots)]() {
+				return rocksdb_js::isInterruptedCreation(identityPath, logRoots);
+			};
+			if (!recoverable || !interruptedCreation()) {
+				throw rocksdb_js::DBException(persistedOptionsError);
+			}
+			DEBUG_LOG("DBDescriptor::open Finishing the interrupted creation of \"%s\"\n", path.c_str());
+			stillInterruptedCreation = std::move(interruptedCreation);
+			existing = false;
+		}
+	}
+	if (existing) {
+		// Compression is per-CF: opening one column family must
 		// not change another's algorithm, and RocksDB requires opening every CF
 		// at once with the options we supply (it does not restore persisted
 		// per-CF options on its own). So preserve each CF's persisted compression,
@@ -1873,18 +1914,6 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		// the explicit request is applied to every family instead, which is how a
 		// caller expresses "this database uses one codec" for families it never
 		// names (see db_options.h).
-		std::unordered_map<std::string, PersistedColumnFamilyOptions> persisted;
-		rocksdb::Status persistedStatus = loadPersistedColumnFamilyOptions(identityPath, persisted);
-		if (!persistedStatus.ok()) {
-			// The DB exists (we just listed its column families), so a missing or
-			// unparseable OPTIONS file is NOT the fresh-DB case — we cannot recover
-			// each CF's persisted settings, and opening them with the base
-			// defaults would silently restamp the non-target CFs. Fail loudly.
-			throw rocksdb_js::DBException(
-				"Failed to load persisted column family options for \"" + path +
-				"\": " + persistedStatus.ToString()
-			);
-		}
 		for (const auto& cfName : columnFamilyNames) {
 			DEBUG_LOG("DBDescriptor::open Opening column family \"%s\"\n", cfName.c_str());
 			rocksdb::ColumnFamilyOptions cfo = cfOptions;
@@ -1944,6 +1973,19 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 	std::vector<rocksdb::ColumnFamilyHandle*> cfHandles;
 	std::shared_ptr<rocksdb::DB> db;
 	std::unordered_map<std::string, std::shared_ptr<ColumnFamilyDescriptor>> columns;
+
+	std::optional<rocksdb_js::OpenFileOpParkScope> parkScope;
+	if (openFileOpParkFlag().load(std::memory_order_relaxed) > 0) {
+		dbOptions.env = rocksdb_js::openFileOpParkEnv();
+		parkScope.emplace();
+	}
+	// The unlocked check is stale once another process finishes the creation with its
+	// own options and writes, so it runs again under RocksDB's lock.
+	std::optional<rocksdb_js::OpenLockCheck> lockCheck;
+	if (stillInterruptedCreation) {
+		dbOptions.env = rocksdb_js::openLockCheckEnv(dbOptions.env);
+		lockCheck.emplace(stillInterruptedCreation);
+	}
 
 	if (!options.secondaryPath.empty()) {
 		// RocksDB requires every table (and blob) file opened and held for the
@@ -2058,6 +2100,9 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		rocksdb::Status status = rocksdb::TransactionDB::Open(dbOptions, txndbOptions, identityPath, cfDescriptors, &cfHandles, &rdb);
 		if (!status.ok()) {
 			DEBUG_LOG("DBDescriptor::open Failed to open pessimistic transaction db for \"%s\": %s\n", path.c_str(), status.ToString().c_str());
+			if (lockCheck && lockCheck->refused()) {
+				throw rocksdb_js::DBException(persistedOptionsError);
+			}
 			throwIfDatabaseLocked(status);
 			throw rocksdb_js::DBException(status.ToString());
 		}
@@ -2075,12 +2120,17 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		rocksdb::Status status = rocksdb::OptimisticTransactionDB::Open(dbOptions, occOptions, identityPath, cfDescriptors, &cfHandles, &rdb);
 		if (!status.ok()) {
 			DEBUG_LOG("DBDescriptor::open Failed to open optimistic transaction db for \"%s\": %s\n", path.c_str(), status.ToString().c_str());
+			if (lockCheck && lockCheck->refused()) {
+				throw rocksdb_js::DBException(persistedOptionsError);
+			}
 			throwIfDatabaseLocked(status);
 			throw rocksdb_js::DBException(status.ToString());
 		}
 		DEBUG_LOG("DBDescriptor::open Opened optimistic transaction db for \"%s\"\n", path.c_str());
 		db = std::shared_ptr<rocksdb::DB>(rdb, DBDeleter{});
 	}
+
+	lockCheck.reset();
 
 	for (size_t n = 0; n < cfHandles.size(); ++n) {
 		auto column = std::shared_ptr<rocksdb::ColumnFamilyHandle>(cfHandles[n]);

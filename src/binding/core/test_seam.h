@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 #include <thread>
 
 // Deterministic test seams that widen a race window are gated on a millisecond
@@ -390,6 +391,18 @@ inline std::atomic<bool>& prelogConflictCheckRetriesOnlyDefault() {
 	return retriesOnly;
 }
 
+// Parks an open before its Nth mutating file operation (core/open_file_op_park.h). 0 = off.
+inline std::atomic<int>& openFileOpParkFlag() {
+	static std::atomic<int> operation{ 0 };
+	return operation;
+}
+
+// Where that park reports itself. Written once, before any open can read it.
+inline std::string& openFileOpParkFile() {
+	static std::string path;
+	return path;
+}
+
 inline void initializeTestSeams() {
 	static std::once_flag initialized;
 	std::call_once(initialized, []() {
@@ -486,6 +499,13 @@ inline void initializeTestSeams() {
 		memoryMapBufferDelayMsFlag().store(
 			testDelayMs("ROCKSDB_JS_MEMORY_MAP_BUFFER_DELAY_MS"), std::memory_order_relaxed
 		);
+		value = ::getenv("ROCKSDB_JS_OPEN_FILE_OP_PARK_FILE");
+		openFileOpParkFile() = value ? value : "";
+		if (!openFileOpParkFile().empty()) {
+			openFileOpParkFlag().store(
+				testDelayMs("ROCKSDB_JS_OPEN_FILE_OP_PARK"), std::memory_order_relaxed
+			);
+		}
 	});
 }
 
