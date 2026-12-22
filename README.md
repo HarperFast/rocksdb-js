@@ -47,18 +47,19 @@ Creates a new database instance.
   parent directories do.
 - `options: object` [optional]
   - `adviseRandomOnOpen: boolean` Whether RocksDB tells the operating system that access is random
-    when it opens a table (SST) or blob file. Values of 2 KB or more are stored in blob files, and
-    with the hint on, a full scan reads each of them with its own small read. `false` lets the
-    kernel read ahead, which can make such a scan many times faster, but a cold point read can then
-    read more than it needs. The hint has an effect on Linux only; elsewhere RocksDB accepts the
-    option and nothing changes. Use `false` for a database opened for a bulk scan, such as verifying
-    a restore. Defaults to RocksDB's own default, `true`; `null` counts as unset. Database-wide, so
-    it binds when the path is first opened in this process: a later open of the same path that
-    leaves it unset gets the live value, and one that asks for a different value throws. To return
-    to the default, close every handle on the path (column-family views included) and open a new
-    `RocksDatabase` without the option; reopening the same instance passes `false` again. Read-only
-    opens of a path share one database, and secondary opens share one per `secondaryPath`, each
-    separate from the writable one, so each can have its own value.
+    when it opens a table (SST) or blob file. When values are stored in blob files (see
+    `minBlobSize`, or databases written by earlier releases), a full scan with the hint on reads
+    each blob value with its own small read. `false` lets the kernel read ahead, which can make such
+    a scan many times faster, but a cold point read can then read more than it needs. The hint has
+    an effect on Linux only; elsewhere RocksDB accepts the option and nothing changes. Use `false`
+    for a database opened for a bulk scan, such as verifying a restore. Defaults to RocksDB's own
+    default, `true`; `null` counts as unset. Database-wide, so it binds when the path is first
+    opened in this process: a later open of the same path that leaves it unset gets the live value,
+    and one that asks for a different value throws. To return to the default, close every handle on
+    the path (column-family views included) and open a new `RocksDatabase` without the option;
+    reopening the same instance passes `false` again. Read-only opens of a path share one database,
+    and secondary opens share one per `secondaryPath`, each separate from the writable one, so each
+    can have its own value.
   - `arenaBlockSize: number` The size in bytes of the blocks a column family's memtable allocates
     from. Every column family that has been written to holds at least one block, and with a
     `writeBufferManagerSize` set, those blocks count against that shared budget even when the column
@@ -90,11 +91,11 @@ Creates a new database instance.
     algorithm for this column family. Pass an algorithm name — one of `'none'`, `'snappy'`,
     `'zlib'`, `'bzip2'`, `'lz4'`, `'lz4hc'`, or `'zstd'` — or an object with an `algorithm` and an
     optional `level` (forwarded to RocksDB's `compression_opts.level`; the meaning is
-    algorithm-specific). Applies to both SST data blocks and blob files (large values). Defaults to
-    `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy when linked,
-    else no compression). See [Compression](#compression). Throws if the algorithm is not compiled
-    into the native build — check [`supportedCompression`](#supportedcompression) for the available
-    list.
+    algorithm-specific). Applies to both SST data blocks and blob files (see `minBlobSize`).
+    Defaults to `'lz4'` when the native build supports it, otherwise RocksDB's own default (Snappy
+    when linked, else no compression). See [Compression](#compression). Throws if the algorithm is
+    not compiled into the native build — check [`supportedCompression`](#supportedcompression) for
+    the available list.
   - `compressionForAllColumnFamilies: boolean` When `true`, applies `compression` to every column
     family opened for the database rather than only the column family specified by `name`. Requires
     an explicit `compression`. Defaults to `false`. See [Compression](#compression).
@@ -168,6 +169,32 @@ Creates a new database instance.
     until that family's next write. An explicit positive value is honored as-is; sizing it against
     the budget and the column-family count is then yours, and a configuration whose known families
     already reach the budget is reported on the [`'log.warn'`](#event-api) channel.
+  - `minBlobSize: number` Values whose encoded size is at least this many bytes are stored in
+    separate blob files instead of in SST files, so compaction usually rewrites only a small
+    reference to each one (blob garbage collection, and `compact({ bottommost: true })` on every
+    blob file, copy the values themselves). Unset (the default) stores every value in SST files; `0`
+    stores every value whose encoding is at least one byte in a blob file. Blob files suit large
+    values that are written once and rarely overwritten; they add a read of a second file per large
+    value. A database written with blob files keeps reading them after it is reopened without
+    `minBlobSize`; compaction moves their values back into SST files as it rewrites the files that
+    reference them, and `compact({ bottommost: true })` on a writable handle moves all of them in
+    that handle's column family (run it once per column family). Moving a value copies it, and a
+    blob file is deleted only once no SST file references it any more, so until then both copies are
+    on disk. `compact({ bottommost: true })` also rewrites every SST file, so until it finishes it
+    needs free space of about the column family's SST files plus its blob values (more if the open
+    also selects weaker compression). Ordinary compaction frees a blob file only after rewriting
+    every SST file that references it, which for rarely rewritten data can take indefinitely, so
+    blob files that are mostly moved can stay on disk in full. After upgrading without
+    `minBlobSize`, either run `compact({ bottommost: true })` on each column family while that free
+    space is available, or pass `minBlobSize: 2048` to keep using blob files. `minBlobSize: 2048`
+    keeps the layout of releases before this option, which always used blob files at that threshold.
+    Applies per column family: a writable open applies its `minBlobSize` (or unset) to the target
+    column family when no live handle holds that family open. The other column families keep the
+    setting they were last opened with until a writable open of their own changes it, so a database
+    upgraded from such a release moves blob values only in the column families it opens. While a
+    handle holds a column family open, opening it again with a different explicit `minBlobSize`
+    throws (omitting it reuses the live setting). Read-only and secondary opens ignore
+    `minBlobSize`.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.
@@ -213,8 +240,9 @@ Creates a new database instance.
     `maxOpenFiles` other than `-1` is rejected). Column families created by the primary after the
     secondary opens are invisible until the secondary reopens. Note: RocksDB upstream documents
     secondary instances as unsupported in combination with integrated BlobDB (which this library
-    enables for values ≥ 2KB); the pinned RocksDB build handles blob files in secondary mode —
-    covered by native regression tests — but upstream does not guarantee the combination.
+    enables when the primary sets `minBlobSize`); the pinned RocksDB build handles blob files in
+    secondary mode — covered by native regression tests — but upstream does not guarantee the
+    combination.
   - `statsLevel: StatsLevel` Controls which type of statistics to skip and reduce statistic
     overhead. Defaults to `StatsLevel.ExceptDetailedTimers`.
   - `store: Store` A custom store that handles all interaction between the `RocksDatabase` or
@@ -684,14 +712,15 @@ on a backlogged follower can exhaust the default four-thread pool and stall unre
 per timer tick.
 
 **Known issue ([#1189](https://github.com/HarperFast/rocksdb-js/issues/1189)):** a RocksDB bug can
-stop a secondary from picking up flushed data. Values of 2KB or more live in blob files. If the
-primary deletes a blob file the secondary never saw while an older blob file is still in use, every
-later catch-up succeeds but brings in nothing the primary has flushed since. The secondary keeps
-replaying the primary's WAL, so it can show newer unflushed writes while older flushed ones are
-missing, and it keeps those replayed memtables in memory (the `rocksdb.num-immutable-mem-table` stat
-from `db.getStats()` can grow with each primary flush). Reopening the secondary does not help: it is
-just as stale, and it loses what it had replayed from the WAL. Two things on the primary clear it,
-after which the next catch-up advances:
+stop a secondary from picking up flushed data. It applies only when the primary writes blob files
+(`minBlobSize`, or blob files still live from an earlier open that set it or from a release before
+this option, which always wrote them). If the primary deletes a blob file the secondary never saw
+while an older blob file is still in use, every later catch-up succeeds but brings in nothing the
+primary has flushed since. The secondary keeps replaying the primary's WAL, so it can show newer
+unflushed writes while older flushed ones are missing, and it keeps those replayed memtables in
+memory (the `rocksdb.num-immutable-mem-table` stat from `db.getStats()` can grow with each primary
+flush). Reopening the secondary does not help: it is just as stale, and it loses what it had
+replayed from the WAL. Two things on the primary clear it, after which the next catch-up advances:
 
 - Closing and reopening the primary database, which writes a new MANIFEST without the dropped file.
   Every handle on that path in the process must close first (all column families and
@@ -2031,9 +2060,9 @@ An object is a record with the following properties:
 
 ## Compression
 
-RocksDB compresses data blocks in SST files (and, in `rocksdb-js`, blob files that hold large
-values) using a configurable algorithm. Compression trades CPU for disk space and, because it
-reduces bytes read from disk, often improves read throughput on I/O-bound workloads.
+RocksDB compresses data blocks in SST files (and blob files that hold large values, when
+`minBlobSize` is set) using a configurable algorithm. Compression trades CPU for disk space and,
+because it reduces bytes read from disk, often improves read throughput on I/O-bound workloads.
 
 The following algorithm names are recognized. Which ones are actually usable depends on the native
 build — see **Availability** below.
@@ -2098,8 +2127,8 @@ targets one column family (`name`), and its `compression` applies only to that C
 never changes another's algorithm, regardless of open order. A column family keeps its own
 compression across a close/reopen (a plain reopen inherits it); the algorithm is dynamically
 changeable, so an explicit change governs files written afterward while existing SST/blob files keep
-their original compression until rewritten by compaction. It also applies to blob files (large
-values), whose compression otherwise defaults to none.
+their original compression until rewritten by compaction. It also applies to blob files (see
+`minBlobSize`), whose compression otherwise defaults to none.
 
 Because an open-time `compression` option applies only when a column family is first opened in a
 process, if the same column family is opened a second time in the same process (another

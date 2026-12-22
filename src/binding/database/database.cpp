@@ -3068,6 +3068,16 @@ static napi_value openDatabase(napi_env env, napi_callback_info info) {
 		::napi_throw_error(env, nullptr, "bloomFilterBitsPerKey must be 0 (no filter) or a number from 1 to 100");
 		return nullptr;
 	}
+	std::optional<double> minBlobSizeValue;
+	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "minBlobSize", minBlobSizeValue));
+	if (minBlobSizeValue) {
+		if (!std::isfinite(*minBlobSizeValue) || *minBlobSizeValue != std::trunc(*minBlobSizeValue) ||
+			*minBlobSizeValue < 0.0 || *minBlobSizeValue > 9007199254740991.0) {
+			::napi_throw_error(env, nullptr, "minBlobSize must be a non-negative safe integer");
+			return nullptr;
+		}
+		dbHandleOptions.minBlobSize = static_cast<uint64_t>(*minBlobSizeValue);
+	}
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "maxWriteBufferSizeToMaintain", dbHandleOptions.maxWriteBufferSizeToMaintain));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxAgeThreshold", dbHandleOptions.transactionLogMaxAgeThreshold));
 	NAPI_STATUS_THROWS(rocksdb_js::getProperty(env, options, "transactionLogMaxSize", dbHandleOptions.transactionLogMaxSize));
