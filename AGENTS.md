@@ -162,17 +162,18 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      never overrides an existing CF and a plain reopen inherits the live value.
    - A second in-process open of an already-open CF (the `DBDescriptor` is process-global, shared
      across handles/`worker_threads`) with an **explicitly different** algorithm, blob algorithm
-     (compared only when the CF writes blob files, or will once this open applies its
-     `minBlobSize`), _or_ level is **rejected** (throws in `DBRegistry::OpenDB`, comparing them
-     against the live `GetOptions`). The level compared is the _effective_ request — omitting a
-     level means `kDefaultCompressionLevel`, not "inherit" — and the blob check catches a legacy CF
-     opened plainly with `block=snappy`/`blob=none` that a later explicit `snappy` open would
-     otherwise leave with uncompressed blobs. `minBlobSize` is per column family: a writable cold
-     open applies it only to the target family (the others keep the blob settings in the OPTIONS
-     file, as with compression), a read-only or secondary open leaves blob files off for every
-     family, and a writable warm open applies its setting via `SetOptions` when no live handle holds
-     the target family open; while a handle holds the family open, a different explicit
-     `minBlobSize` is rejected the same way (omitting it reuses the live setting).
+     (compared only when the CF will write blob files after this open: its live setting while a
+     handle holds it open, otherwise this open's `minBlobSize`), _or_ level is **rejected** (throws
+     in `DBRegistry::OpenDB`, comparing them against the live `GetOptions`). The level compared is
+     the _effective_ request — omitting a level means `kDefaultCompressionLevel`, not "inherit" —
+     and the blob check catches a legacy CF opened plainly with `block=snappy`/`blob=none` that a
+     later explicit `snappy` open would otherwise leave with uncompressed blobs. `minBlobSize` is
+     per column family: a writable cold open applies it only to the target family (the others keep
+     the blob settings in the OPTIONS file, as with compression), a read-only or secondary open
+     leaves blob files off for every family, and a writable warm open applies its setting via
+     `SetOptions` when no live handle holds the target family open; while a handle holds the family
+     open, a different explicit `minBlobSize` is rejected the same way (omitting it reuses the live
+     setting).
    - `supportedCompression` (module constant from `rocksdb::GetSupportedCompressions()`) is the
      source of truth; name↔enum mapping lives in the Node-free `core/compression.{h,cpp}`
      (GoogleTest-covered). The `db.compression` getter returns `{ algorithm, level? }` read live via

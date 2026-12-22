@@ -1913,10 +1913,8 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			cfDescriptors.emplace_back(cfName, cfo);
 		}
 	} else {
-		// Database doesn't exist or no column families found. Create the default
-		// column family; apply the requested compression and minBlobSize to it only
-		// when it is the target (a freshly-created CF gets the request — default or
-		// explicit).
+		// An implicitly created `default` must not inherit the compression or
+		// minBlobSize requested for another column family.
 		DEBUG_LOG("DBDescriptor::open Database doesn't exist or no column families found, using default\n");
 		rocksdb::ColumnFamilyOptions cfo = cfOptions;
 		if (name == rocksdb::kDefaultColumnFamilyName) {
