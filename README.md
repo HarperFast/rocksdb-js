@@ -181,10 +181,11 @@ Creates a new database instance.
     that handle's column family (run it once per column family). Moving them copies each value once,
     so a compaction that moves them needs free space for that copy until it finishes and the old
     blob files are deleted. `minBlobSize: 2048` keeps the layout of releases before this option,
-    which always used blob files at that threshold. Like `writeBufferSize`, this applies to every
-    column family when a database is first opened in the process and to column families created
-    later; a column family that is already open keeps its setting, and opening it again with a
-    different explicit `minBlobSize` throws (omitting it reuses the live setting).
+    which always used blob files at that threshold. Applies per column family: a writable open
+    applies its `minBlobSize` (or unset) to the target column family when no live handle holds that
+    family open (non-target families start unset until opened with their own handle). While a handle
+    holds a column family open, opening it again with a different explicit `minBlobSize` throws
+    (omitting it reuses the live setting). Read-only and secondary opens ignore `minBlobSize`.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.

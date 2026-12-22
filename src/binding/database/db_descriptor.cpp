@@ -223,6 +223,21 @@ public:
 	const char* Name() const override { return "rocksdb-js.KeyDelayCompactionFilter"; }
 };
 
+void applyBlobOptions(
+	rocksdb::ColumnFamilyOptions& cfOptions,
+	const std::optional<uint64_t>& minBlobSize
+) {
+	cfOptions.enable_blob_files = minBlobSize.has_value();
+	cfOptions.min_blob_size = minBlobSize.value_or(0);
+	// GC stays on with blob files off so compaction moves older blob values
+	// inline, and a cutoff of 1.0 lets it move them from every blob file. Set
+	// in both branches so creating or resetting a family overwrites whatever
+	// base options it started from.
+	cfOptions.enable_blob_garbage_collection = true;
+	cfOptions.blob_garbage_collection_age_cutoff =
+		minBlobSize ? rocksdb::ColumnFamilyOptions().blob_garbage_collection_age_cutoff : 1.0;
+}
+
 } // namespace
 
 rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
@@ -242,14 +257,7 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 		tableOptions.filter_policy.reset(rocksdb::NewBloomFilterPolicy(options.bloomFilterBitsPerKey));
 	}
 
-	cfOptions.enable_blob_files = options.minBlobSize.has_value();
-	cfOptions.min_blob_size = options.minBlobSize.value_or(0);
-	// GC stays on with blob files off so compaction moves older blob values
-	// inline, and a cutoff of 1.0 lets it move them from every blob file. Set
-	// either way: a family created later starts from the first open's options.
-	cfOptions.enable_blob_garbage_collection = true;
-	cfOptions.blob_garbage_collection_age_cutoff =
-		options.minBlobSize ? rocksdb::ColumnFamilyOptions().blob_garbage_collection_age_cutoff : 1.0;
+	applyBlobOptions(cfOptions, options.minBlobSize);
 	cfOptions.write_buffer_size = static_cast<size_t>(options.writeBufferSize);
 	cfOptions.arena_block_size = resolveArenaBlockSize(options, writeBufferManagerBudget);
 	cfOptions.max_write_buffer_number = options.maxWriteBufferNumber;
@@ -1881,6 +1889,11 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 				cfo.compression_opts = it->second.compressionOpts;
 			}
 			const bool isTarget = cfName == name;
+			if (!isTarget) {
+				// Non-target families start with blob files off until opened with their
+				// own handle (DBRegistry::OpenDB applies their minBlobSize via SetOptions).
+				applyBlobOptions(cfo, std::nullopt);
+			}
 			if ((isTarget || options.compressionForAllColumnFamilies) && options.compression &&
 				options.compressionExplicit) {
 				applyCompression(cfo, *options.compression, options.compressionLevel);
@@ -1889,12 +1902,17 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		}
 	} else {
 		// Database doesn't exist or no column families found. Create the default
-		// column family; apply the requested compression to it only when it is the
-		// target (a freshly-created CF gets the request — default or explicit).
+		// column family; apply the requested compression and minBlobSize to it only
+		// when it is the target (a freshly-created CF gets the request — default or
+		// explicit).
 		DEBUG_LOG("DBDescriptor::open Database doesn't exist or no column families found, using default\n");
 		rocksdb::ColumnFamilyOptions cfo = cfOptions;
-		if (options.compression && name == rocksdb::kDefaultColumnFamilyName) {
-			applyCompression(cfo, *options.compression, options.compressionLevel);
+		if (name == rocksdb::kDefaultColumnFamilyName) {
+			if (options.compression) {
+				applyCompression(cfo, *options.compression, options.compressionLevel);
+			}
+		} else {
+			applyBlobOptions(cfo, std::nullopt);
 		}
 		cfDescriptors = { rocksdb::ColumnFamilyDescriptor(rocksdb::kDefaultColumnFamilyName, cfo) };
 	}
