@@ -302,7 +302,11 @@ TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
 	EXPECT_FALSE(isInterruptedCreation(path, { link })) << "a link to nothing may be an unmounted volume";
 	EXPECT_FALSE(isInterruptedCreation(path, { link / "" })) << "the same link with a trailing separator";
 	EXPECT_FALSE(isInterruptedCreation(path, { link / "logs" })) << "a root below that link";
+#ifndef _WIN32
+	// Windows folds `link\..` out of a path before the file system sees it, so there the
+	// spelling never names the link's target.
 	EXPECT_FALSE(isInterruptedCreation(path, { link / ".." / "logs" })) << "a root spelled through that link";
+#endif
 }
 
 TEST(InterruptedCreation, LargeManifestIsNotRecognized) {
