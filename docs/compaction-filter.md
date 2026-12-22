@@ -28,8 +28,9 @@ const db = RocksDatabase.open('/path/to/db', {
   nothing is removed.
 - `readBlobValues?: boolean` (default `false`) Values at or above the `minBlobSize` open option are
   stored in blob files, as are large values written by releases before that option. The provider is
-  not asked about those unless this is set, so they are kept. With it set, every blob-stored value
-  in a compaction is read and passed to the provider.
+  not asked about those unless this is set, so they are kept while they stay in blob files (a
+  compaction that moves a value back into an SST file makes it an ordinary value). With it set,
+  every blob-stored value in a compaction is read and passed to the provider.
 
 Unknown option names throw, since a misspelled option would otherwise silently remove nothing. A
 `native` value that is not a record filter throws a `TypeError` (see
