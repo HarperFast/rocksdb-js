@@ -2118,8 +2118,8 @@ targets one column family (`name`), and its `compression` applies only to that C
 never changes another's algorithm, regardless of open order. A column family keeps its own
 compression across a close/reopen (a plain reopen inherits it); the algorithm is dynamically
 changeable, so an explicit change governs files written afterward while existing SST/blob files keep
-their original compression until rewritten by compaction. It also applies to blob files (large
-values), whose compression otherwise defaults to none.
+their original compression until rewritten by compaction. It also applies to blob files (see
+`minBlobSize`), whose compression otherwise defaults to none.
 
 Because an open-time `compression` option applies only when a column family is first opened in a
 process, if the same column family is opened a second time in the same process (another

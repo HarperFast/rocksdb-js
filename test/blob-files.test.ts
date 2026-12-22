@@ -130,7 +130,7 @@ describe('minBlobSize', () => {
 		const path = generateDBPath();
 		paths.push(path);
 
-		// Session 1: create mixed families on one path.
+		// Session 1:
 		const plain1 = RocksDatabase.open(path);
 		try {
 			const blobs1 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
@@ -148,7 +148,7 @@ describe('minBlobSize', () => {
 			plain1.close();
 		}
 
-		// Session 2: plain opens first, then blobs requests minBlobSize: 2048.
+		// Session 2:
 		const plain2 = RocksDatabase.open(path);
 		try {
 			const blobs2 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
@@ -171,7 +171,7 @@ describe('minBlobSize', () => {
 		expect(persistedBlobGcCutoff(path, 'default')).toBe(1);
 		expect(persistedBlobGcCutoff(path, 'blobs')).toBe(0.25);
 
-		// Session 3: blobs opens first with minBlobSize: 2048, then plain opens unset.
+		// Session 3:
 		const blobs3 = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
 		try {
 			const plain3 = RocksDatabase.open(path);

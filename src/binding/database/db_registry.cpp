@@ -1151,8 +1151,6 @@ void DBRegistry::OpenDB(
 				if (liveColumnHandles > 0) {
 					if (options.minBlobSize &&
 						(!current.enable_blob_files || current.min_blob_size != *options.minBlobSize)) {
-						// Another live handle holds this family open, so a different explicit
-						// request cannot take effect on the reused handle.
 						std::string live = current.enable_blob_files ? std::to_string(current.min_blob_size) : "unset";
 						throw rocksdb_js::DBException(
 							"Column family \"" + name + "\" is already open with minBlobSize " + live +
@@ -1229,7 +1227,6 @@ void DBRegistry::OpenDB(
 				entry.descriptor->optionsFileStale = false;
 			}
 			if (needsBlobOptionsUpdate) {
-				// Reject verification-table conflicts before mutating live options.
 				throwIfVerificationTableConflict(columns[name], options);
 				rocksdb::ColumnFamilyHandle* cf = columns[name]->column.get();
 				std::ostringstream cutoffStream;
@@ -1244,12 +1241,6 @@ void DBRegistry::OpenDB(
 					}
 				);
 				if (!blobStatus.ok()) {
-					rocksdb::Options liveAfterFailure = entry.descriptor->db->GetOptions(cf);
-					if (liveAfterFailure.enable_blob_files == wantBlobFiles &&
-						(!wantBlobFiles || liveAfterFailure.min_blob_size == wantMinBlobSize) &&
-						liveAfterFailure.blob_garbage_collection_age_cutoff == wantBlobGcCutoff) {
-						entry.descriptor->optionsFileStale = true;
-					}
 					throw rocksdb_js::DBException(
 						"Failed to set minBlobSize for column family \"" + name + "\": " + blobStatus.ToString()
 					);
