@@ -1887,6 +1887,8 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			std::vector<std::filesystem::path> logRoots = {
 				std::filesystem::path(identityPath) / "transaction_logs",
 				options.transactionLogsPath,
+				// As spelled: resolving `link/../logs` drops a link that no longer resolves.
+				options.transactionLogsDisplayPath,
 			};
 			auto interruptedCreation = [identityPath, logRoots = std::move(logRoots)]() {
 				return rocksdb_js::isInterruptedCreation(identityPath, logRoots);

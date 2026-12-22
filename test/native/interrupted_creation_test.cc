@@ -302,6 +302,7 @@ TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
 	EXPECT_FALSE(isInterruptedCreation(path, { link })) << "a link to nothing may be an unmounted volume";
 	EXPECT_FALSE(isInterruptedCreation(path, { link / "" })) << "the same link with a trailing separator";
 	EXPECT_FALSE(isInterruptedCreation(path, { link / "logs" })) << "a root below that link";
+	EXPECT_FALSE(isInterruptedCreation(path, { link / ".." / "logs" })) << "a root spelled through that link";
 }
 
 TEST(InterruptedCreation, LargeManifestIsNotRecognized) {
