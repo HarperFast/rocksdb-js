@@ -167,9 +167,10 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      _effective_ request — omitting a level means `kDefaultCompressionLevel`, not "inherit" — and
      the blob check catches a legacy CF opened plainly with `block=snappy`/`blob=none` that a later
      explicit `snappy` open would otherwise leave with uncompressed blobs. `minBlobSize` is per
-     column family: a cold open applies it only to the target family (non-target families start
-     unset), and a writable warm open applies its setting via `SetOptions` when no live handle holds
-     the target family open; while a handle holds the family open, a different explicit
+     column family: a cold open applies it only to the target family (on a writable open the others
+     keep the blob settings in the OPTIONS file, as with compression; a read-only or secondary open
+     leaves theirs off), and a writable warm open applies its setting via `SetOptions` when no live
+     handle holds the target family open; while a handle holds the family open, a different explicit
      `minBlobSize` is rejected the same way (omitting it reuses the live setting).
    - `supportedCompression` (module constant from `rocksdb::GetSupportedCompressions()`) is the
      source of truth; name↔enum mapping lives in the Node-free `core/compression.{h,cpp}`

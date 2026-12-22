@@ -45,13 +45,16 @@ static uint64_t nextVtEpoch() {
 	return vtEpochCounter.fetch_add(1, std::memory_order_relaxed);
 }
 
-// A column family's persisted compression, recovered from the on-disk OPTIONS
-// file so a cold open of one CF does not clobber the others (compression is
-// per-CF).
-struct PersistedCompression {
+// A column family's persisted compression and blob settings, recovered from the
+// on-disk OPTIONS file so a cold open of one CF does not clobber the others
+// (both are per-CF).
+struct PersistedColumnFamilyOptions {
 	rocksdb::CompressionType compression;
 	rocksdb::CompressionType blobCompression;
 	rocksdb::CompressionOptions compressionOpts;
+	bool enableBlobFiles;
+	uint64_t minBlobSize;
+	double blobGcAgeCutoff;
 };
 
 // RocksDB words lock contention differently per platform, so callers get a
@@ -271,19 +274,19 @@ rocksdb::ColumnFamilyOptions buildColumnFamilyOptions(
 	return cfOptions;
 }
 
-// Reads each existing column family's persisted compression from the database's
-// latest OPTIONS file into `result`, returning the RocksDB status. The OPTIONS
-// file is the ONLY authoritative source for a CF's stored compression (RocksDB
+// Reads each existing column family's persisted compression and blob settings
+// from the database's latest OPTIONS file into `result`, returning the RocksDB
+// status. The OPTIONS file is the ONLY authoritative source for them (RocksDB
 // does not restore per-CF options on open), so callers must treat a non-OK
 // status as fatal for an existing DB rather than falling back to defaults —
 // doing so would open the non-target CFs with the base default and silently
-// restamp their compression on the next OPTIONS write.
-static rocksdb::Status loadPersistedCompression(
+// restamp their settings on the next OPTIONS write.
+static rocksdb::Status loadPersistedColumnFamilyOptions(
 	const std::string& path,
-	std::unordered_map<std::string, PersistedCompression>& result
+	std::unordered_map<std::string, PersistedColumnFamilyOptions>& result
 ) {
 	rocksdb::ConfigOptions configOptions;
-	// Be permissive: we only read compression fields, so unknown/unsupported
+	// Be permissive: we only read a few fields, so unknown/unsupported
 	// options in the persisted file must not fail the load.
 	configOptions.ignore_unknown_options = true;
 	configOptions.ignore_unsupported_options = true;
@@ -293,10 +296,13 @@ static rocksdb::Status loadPersistedCompression(
 		rocksdb::LoadLatestOptions(configOptions, path, &loadedDbOptions, &loadedCfDescriptors);
 	if (status.ok()) {
 		for (const auto& descriptor : loadedCfDescriptors) {
-			result[descriptor.name] = PersistedCompression{
+			result[descriptor.name] = PersistedColumnFamilyOptions{
 				descriptor.options.compression,
 				descriptor.options.blob_compression_type,
 				descriptor.options.compression_opts,
+				descriptor.options.enable_blob_files,
+				descriptor.options.min_blob_size,
+				descriptor.options.blob_garbage_collection_age_cutoff,
 			};
 		}
 	}
@@ -1867,12 +1873,12 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 		// the explicit request is applied to every family instead, which is how a
 		// caller expresses "this database uses one codec" for families it never
 		// names (see db_options.h).
-		std::unordered_map<std::string, PersistedCompression> persisted;
-		rocksdb::Status persistedStatus = loadPersistedCompression(identityPath, persisted);
+		std::unordered_map<std::string, PersistedColumnFamilyOptions> persisted;
+		rocksdb::Status persistedStatus = loadPersistedColumnFamilyOptions(identityPath, persisted);
 		if (!persistedStatus.ok()) {
 			// The DB exists (we just listed its column families), so a missing or
 			// unparseable OPTIONS file is NOT the fresh-DB case — we cannot recover
-			// each CF's persisted compression, and opening them with the base
+			// each CF's persisted settings, and opening them with the base
 			// defaults would silently restamp the non-target CFs. Fail loudly.
 			throw rocksdb_js::DBException(
 				"Failed to load persisted column family options for \"" + path +
@@ -1890,9 +1896,15 @@ std::shared_ptr<DBDescriptor> DBDescriptor::open(
 			}
 			const bool isTarget = cfName == name;
 			if (!isTarget) {
-				// Non-target families start with blob files off until opened with their
-				// own handle (DBRegistry::OpenDB applies their minBlobSize via SetOptions).
 				applyBlobOptions(cfo, std::nullopt);
+				// WAL recovery and compaction can write to a family before its own open
+				// applies its minBlobSize. A reader writes nothing, and restoring there
+				// would make OpenDB compare a blob codec that reader never uses.
+				if (it != persisted.end() && !options.readOnly) {
+					cfo.enable_blob_files = it->second.enableBlobFiles;
+					cfo.min_blob_size = it->second.minBlobSize;
+					cfo.blob_garbage_collection_age_cutoff = it->second.blobGcAgeCutoff;
+				}
 			}
 			if ((isTarget || options.compressionForAllColumnFamilies) && options.compression &&
 				options.compressionExplicit) {

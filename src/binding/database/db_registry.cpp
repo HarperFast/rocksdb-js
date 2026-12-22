@@ -1157,7 +1157,8 @@ void DBRegistry::OpenDB(
 							"; cannot reopen it with minBlobSize " + std::to_string(*options.minBlobSize)
 						);
 					}
-				} else if (current.enable_blob_files != wantBlobFiles ||
+				} else if (columns[name]->blobOptionsPersistDirty ||
+					current.enable_blob_files != wantBlobFiles ||
 					(wantBlobFiles && current.min_blob_size != wantMinBlobSize) ||
 					current.blob_garbage_collection_age_cutoff != wantBlobGcCutoff) {
 					needsBlobOptionsUpdate = true;
@@ -1240,6 +1241,7 @@ void DBRegistry::OpenDB(
 						{ "blob_garbage_collection_age_cutoff", cutoffStream.str() },
 					}
 				);
+				columns[name]->blobOptionsPersistDirty = !blobStatus.ok();
 				if (!blobStatus.ok()) {
 					throw rocksdb_js::DBException(
 						"Failed to set minBlobSize for column family \"" + name + "\": " + blobStatus.ToString()

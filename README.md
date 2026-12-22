@@ -183,9 +183,11 @@ Creates a new database instance.
     blob files are deleted. `minBlobSize: 2048` keeps the layout of releases before this option,
     which always used blob files at that threshold. Applies per column family: a writable open
     applies its `minBlobSize` (or unset) to the target column family when no live handle holds that
-    family open (non-target families start unset until opened with their own handle). While a handle
-    holds a column family open, opening it again with a different explicit `minBlobSize` throws
-    (omitting it reuses the live setting). Read-only and secondary opens ignore `minBlobSize`.
+    family open. The other column families keep the setting they were last opened with until a
+    writable open of their own changes it, so a database upgraded from such a release moves blob
+    values only in the column families it opens. While a handle holds a column family open, opening
+    it again with a different explicit `minBlobSize` throws (omitting it reuses the live setting).
+    Read-only and secondary opens ignore `minBlobSize`.
   - `name: string` The column family name. Defaults to `"default"`.
   - `noBlockCache: boolean` When `true`, disables the block cache. Block caching is enabled by
     default and the cache is shared across all database instances.

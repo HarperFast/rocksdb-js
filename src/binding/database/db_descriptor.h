@@ -1320,6 +1320,9 @@ struct ColumnFamilyDescriptor final {
 	// Forces a persist retry after SetOptions changes memory but not OPTIONS.
 	std::atomic<bool> compressionPersistDirty{ false };
 
+	// The same for the blob settings an open applies. Guarded by `databasesMutex`.
+	bool blobOptionsPersistDirty = false;
+
 	/**
 	 * Verification-table participation (AGENTS invariant 39). Sticky: slots
 	 * outlive the handles that seeded them. Only an explicit

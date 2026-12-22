@@ -1,6 +1,6 @@
 import { getRegistryStatus, RocksDatabase } from '../src/index.ts';
 import { dbRunner, generateDBPath, resolveIdentity } from './lib/util.ts';
-import { readdirSync, readFileSync, rmSync } from 'node:fs';
+import { chmodSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, describe, expect, it } from 'vitest';
 
@@ -20,17 +20,22 @@ function blobFileCount(db: RocksDatabase): number {
 	return db.getDBIntProperty('rocksdb.num-blob-files') as number;
 }
 
-function persistedBlobGcCutoff(path: string, cf: string): number {
-	const optionsFile = readdirSync(path)
+function latestOptionsFile(path: string): string {
+	return readdirSync(path)
 		.filter((f) => f.startsWith('OPTIONS-'))
 		.sort()
 		.at(-1)!;
-	const stanzas = readFileSync(join(path, optionsFile), 'utf8').split('[CFOptions ');
-	return Number(
-		stanzas
-			.find((s) => s.startsWith(`"${cf}"`))
-			?.match(/blob_garbage_collection_age_cutoff=([\d.]+)/)?.[1]
-	);
+}
+
+function persistedOption(path: string, cf: string, option: string): string | undefined {
+	return readFileSync(join(path, latestOptionsFile(path)), 'utf8')
+		.split('[CFOptions ')
+		.find((s) => s.startsWith(`"${cf}"`))
+		?.match(new RegExp(`\\b${option}=(\\S+)`))?.[1];
+}
+
+function persistedBlobGcCutoff(path: string, cf: string): number {
+	return Number(persistedOption(path, cf, 'blob_garbage_collection_age_cutoff'));
 }
 
 describe('minBlobSize', () => {
@@ -189,6 +194,139 @@ describe('minBlobSize', () => {
 		}
 		expect(persistedBlobGcCutoff(path, 'default')).toBe(1);
 		expect(persistedBlobGcCutoff(path, 'blobs')).toBe(0.25);
+	});
+
+	it('should keep the saved blob settings of a family the cold open does not target', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
+
+		const plain = RocksDatabase.open(path);
+		try {
+			expect(persistedOption(path, 'blobs', 'enable_blob_files')).toBe('true');
+			expect(persistedOption(path, 'blobs', 'min_blob_size')).toBe('2048');
+			expect(persistedBlobGcCutoff(path, 'blobs')).toBe(0.25);
+			expect(persistedOption(path, 'default', 'enable_blob_files')).toBe('false');
+
+			const optionsFile = latestOptionsFile(path);
+			RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
+			expect(latestOptionsFile(path)).toBe(optionsFile);
+		} finally {
+			plain.close();
+		}
+	});
+
+	// Root ignores the directory mode.
+	it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+		'should save the blob settings again after an open could not save them',
+		() => {
+			const path = generateDBPath();
+			paths.push(path);
+			const plain = RocksDatabase.open(path);
+			try {
+				RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 }).close();
+				const reopen = () => RocksDatabase.open(path, { name: 'blobs', minBlobSize: 4096 }).close();
+				chmodSync(path, 0o555);
+				try {
+					expect(reopen).toThrow('Failed to set minBlobSize for column family "blobs"');
+				} finally {
+					chmodSync(path, 0o755);
+				}
+				expect(persistedOption(path, 'blobs', 'min_blob_size')).toBe('2048');
+				reopen();
+				expect(persistedOption(path, 'blobs', 'min_blob_size')).toBe('4096');
+			} finally {
+				plain.close();
+			}
+		}
+	);
+
+	it('should not compare the blob codec of a family opened read-only', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		const writer = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
+		const { algorithm } = writer.compression;
+		writer.close();
+		// Releases before blob compression was applied saved blob files as uncompressed.
+		const optionsPath = join(path, latestOptionsFile(path));
+		writeFileSync(
+			optionsPath,
+			readFileSync(optionsPath, 'utf8').replaceAll(
+				/blob_compression_type=\w+/g,
+				'blob_compression_type=kNoCompression'
+			)
+		);
+
+		const reader = RocksDatabase.open(path, { readOnly: true });
+		try {
+			RocksDatabase.open(path, { name: 'blobs', readOnly: true, compression: algorithm }).close();
+		} finally {
+			reader.close();
+		}
+	});
+
+	it('should not move the blob values of an unopened family when compactOnClose runs', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		const writer = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
+		try {
+			// Overlapping files, so the compaction rewrites them instead of moving one down.
+			for (let pass = 0; pass < 2; pass++) {
+				for (let i = 0; i < 20; i++) writer.putSync(i, `${largeValue}-${pass}-${i}`);
+				writer.flushSync();
+			}
+		} finally {
+			writer.close();
+		}
+
+		RocksDatabase.config({ compactOnClose: true });
+		try {
+			RocksDatabase.open(path).close();
+		} finally {
+			RocksDatabase.config({ compactOnClose: false });
+		}
+
+		const blobs = RocksDatabase.open(path, { name: 'blobs', minBlobSize: 2048 });
+		try {
+			expect(blobFileCount(blobs)).toBeGreaterThan(0);
+			for (let i = 0; i < 20; i++) expect(blobs.getSync(i)).toBe(`${largeValue}-1-${i}`);
+		} finally {
+			blobs.close();
+		}
+	});
+
+	it('should drain every family reopened without minBlobSize, not only the first opened', () => {
+		const path = generateDBPath();
+		paths.push(path);
+		// Releases before `minBlobSize` wrote blob files in every family.
+		for (const name of ['default', 'other']) {
+			const db = RocksDatabase.open(path, { name, minBlobSize: 2048 });
+			try {
+				for (let i = 0; i < 20; i++) db.putSync(i, `${largeValue}-${i}`);
+				db.flushSync();
+				expect(blobFileCount(db)).toBeGreaterThan(0);
+			} finally {
+				db.close();
+			}
+		}
+
+		const plain = RocksDatabase.open(path);
+		try {
+			const other = RocksDatabase.open(path, { name: 'other' });
+			try {
+				for (const db of [plain, other]) {
+					db.compactSync({ bottommost: true });
+					expect(blobFileCount(db)).toBe(0);
+					for (let i = 0; i < 20; i++) expect(db.getSync(i)).toBe(`${largeValue}-${i}`);
+				}
+			} finally {
+				other.close();
+			}
+		} finally {
+			plain.close();
+		}
+		expect(persistedOption(path, 'other', 'enable_blob_files')).toBe('false');
+		expect(persistedBlobGcCutoff(path, 'other')).toBe(1);
 	});
 
 	it('should not apply a non-default target minBlobSize to default on a fresh database', () => {
