@@ -17,9 +17,11 @@
   "files": [
     "dist",
     "docs/backups.md",
+    "docs/compaction-filter.md",
     "docs/performance/multi-get.md",
     "docs/stats.md",
-    "docs/transaction-log.md"
+    "docs/transaction-log.md",
+    "include"
   ],
   "type": "module",
   "main": "./dist/index.cjs",

@@ -21,6 +21,7 @@ import {
 } from './encoding.ts';
 import {
 	constants,
+	type NativeCompactionFilterOptions,
 	NativeDatabase,
 	type NativeDatabaseOptions,
 	NativeIterator,
@@ -34,6 +35,7 @@ import {
 import { type MaybePromise, parseDuration, when } from './util.ts';
 import { ExtendedIterable } from '@harperfast/extended-iterable';
 import { Encoder as MsgpackEncoder } from 'msgpackr';
+import { types } from 'node:util';
 
 const {
 	ONLY_IF_IN_MEMORY_CACHE_FLAG,
@@ -128,6 +130,77 @@ export type CompressionAlgorithm =
 export type CompressionOption =
 	| CompressionAlgorithm
 	| { algorithm: CompressionAlgorithm; level?: number };
+
+/**
+ * The `compactionFilter` open option: lets RocksDB remove records from this column family while
+ * it compacts, asking a native function supplied by another addon which ones. See
+ * `docs/compaction-filter.md`.
+ */
+export interface CompactionFilterOptions {
+	/**
+	 * The record filter: a type-tagged external a provider addon returned, carrying a
+	 * `rocksdb_js_record_filter_v1` (`include/rocksdb_js_record_filter.h`). Its `removable_after`
+	 * function is asked, for each value a compaction rewrites, when that value may be removed.
+	 * Without it nothing is removed.
+	 */
+	native?: object;
+	/**
+	 * Also ask about values RocksDB stores in blob files (see `minBlobSize`). Each one costs a blob
+	 * read during compaction; without this they are always kept.
+	 *
+	 * @default false
+	 */
+	readBlobValues?: boolean;
+}
+
+/**
+ * Validates the shape of the public `compactionFilter` option. A misspelled key throws rather
+ * than being ignored, since this option decides what a compaction deletes. Only the binding can
+ * check that `native` is a provider's filter.
+ */
+export function normalizeCompactionFilter(
+	option: CompactionFilterOptions | undefined
+): NativeCompactionFilterOptions | undefined {
+	if (option === undefined || option === null) {
+		return undefined;
+	}
+	// A provider's filter passed as the option itself has no keys, and would read as `{}`.
+	if (typeof option !== 'object' || Array.isArray(option) || types.isExternal(option)) {
+		throw new TypeError('compactionFilter must be an object');
+	}
+
+	// Own enumerable keys only, read from their own descriptors: nothing a prototype carries
+	// can name a filter, even when a getter removes or hides an own key during the loop. The
+	// binding receives a fresh object holding plain values.
+	const normalized: NativeCompactionFilterOptions = {};
+	for (const key of Object.keys(option)) {
+		if (key !== 'native' && key !== 'readBlobValues') {
+			throw new TypeError(`Unknown compactionFilter option "${key}"`);
+		}
+		const descriptor = Object.getOwnPropertyDescriptor(option, key);
+		if (!descriptor?.enumerable) {
+			continue;
+		}
+		const value: unknown = descriptor.get ? descriptor.get.call(option) : descriptor.value;
+		if (value === undefined) {
+			continue;
+		}
+		if (key === 'native') {
+			if (typeof value !== 'object' || value === null) {
+				throw new TypeError(
+					'compactionFilter.native must be the record filter external its provider returned'
+				);
+			}
+			normalized.native = value;
+		} else {
+			if (typeof value !== 'boolean') {
+				throw new TypeError('compactionFilter.readBlobValues must be a boolean');
+			}
+			normalized.readBlobValues = value;
+		}
+	}
+	return normalized;
+}
 
 /**
  * The compression currently in effect for a column family, as returned by the
@@ -356,12 +429,39 @@ export function normalizeTransactionLogOptions(
  */
 export interface StoreOptions extends Omit<
 	NativeDatabaseOptions,
+	| 'compactionFilter'
 	| 'compression'
 	| 'compressionLevel'
 	| 'mode'
 	| 'transactionLogPolicies'
 	| 'transactionLogRetentionMs'
 > {
+	/**
+	 * Lets RocksDB remove records from this column family while it compacts, instead of the
+	 * application scanning for them. Off unless set. `native` is a filter supplied by another
+	 * addon, which says when each record may be removed; rocksdb-js compares that with the time.
+	 *
+	 * The open that first opens a database in the process must pass this option (an empty
+	 * object is enough) for any of its column families to use one, because RocksDB cannot add a
+	 * filter to a column family that is already open. A later open that asks for one on a
+	 * database opened without it throws `ERR_COMPACTION_FILTER_UNAVAILABLE`.
+	 *
+	 * The filter is not stored in the database: pass it on every open. It stays in effect for
+	 * the column family until the database closes, and an open that omits the option inherits
+	 * it. While another handle has the column family open with a filter, an open that passes a
+	 * different one throws `ERR_COMPACTION_FILTER_CONFLICT`; otherwise it replaces it.
+	 * Ignored by read-only and secondary opens, which never compact.
+	 *
+	 * A record is removed only when the filter's time for it is earlier than a cutoff that is
+	 * never later than the oldest open snapshot. So, while the provider's rules do not change, a
+	 * record that was live when that snapshot was taken is not removed while it is open. A rule
+	 * change, or a compaction that got its answers before one, can remove such a record
+	 * (`docs/compaction-filter.md`).
+	 *
+	 * `use()` does not pass this option on to the column family it opens.
+	 */
+	compactionFilter?: CompactionFilterOptions;
+
 	/**
 	 * The block/blob compression algorithm for this column family. Accepts an
 	 * algorithm name (`'lz4'`, `'zstd'`, `'none'`, ...) or an object with an
@@ -609,6 +709,11 @@ export class Store {
 	 * store's column family. Normalized and applied when the database opens.
 	 */
 	compression?: CompressionOption;
+
+	/**
+	 * The compaction filter requested for this store's column family.
+	 */
+	compactionFilter?: CompactionFilterOptions;
 
 	/**
 	 * Whether `compression` applies to every column family in the database rather than just this
@@ -905,6 +1010,7 @@ export class Store {
 
 		this.db = new NativeDatabase();
 		this.compression = options?.compression;
+		this.compactionFilter = options?.compactionFilter;
 		this.compressionForAllColumnFamilies = options?.compressionForAllColumnFamilies === true;
 		this.dbWriteBufferSize = options?.dbWriteBufferSize;
 		this.decoder = options?.decoder ?? null;
@@ -987,8 +1093,11 @@ export class Store {
 	 * @returns A new, independent `Store` bound to `name`.
 	 */
 	createColumnFamilyStore(name: string, options?: StoreOptions): Store {
+		// A filter describes one column family's records, so a view never
+		// inherits it.
 		const derived: StoreOptions = {
 			...this.#columnFamilyOptions,
+			compactionFilter: undefined,
 			...options,
 			name,
 		};
@@ -1653,6 +1762,7 @@ export class Store {
 		const { compression, compressionLevel } = normalizeCompression(this.compression);
 
 		this.db.open(this.path, {
+			compactionFilter: normalizeCompactionFilter(this.compactionFilter),
 			compression,
 			compressionLevel,
 			compressionForAllColumnFamilies: this.compressionForAllColumnFamilies,

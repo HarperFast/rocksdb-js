@@ -400,6 +400,15 @@ export type NativeTransactionLogPolicy = {
 	maxAgeThreshold?: number;
 };
 
+export interface NativeCompactionFilterOptions {
+	/**
+	 * The type-tagged external a record filter provider returned. The binding checks the tag and
+	 * the struct behind it.
+	 */
+	native?: object;
+	readBlobValues?: boolean;
+}
+
 /**
  * The result of a single native iterator step. A number value matches one of
  * the `ITERATOR_RESULT_*` constants. The slow-path object is returned when
@@ -460,6 +469,10 @@ export type NativeDatabaseOptions = {
 	 * Read-only and secondary opens ignore it.
 	 */
 	minBlobSize?: number;
+	/**
+	 * See `StoreOptions.compactionFilter`.
+	 */
+	compactionFilter?: NativeCompactionFilterOptions;
 	/**
 	 * The friendly name of a compression algorithm compiled into this RocksDB
 	 * build (see `supportedCompression`), e.g. `'lz4'`, `'zstd'`, `'none'`. The
