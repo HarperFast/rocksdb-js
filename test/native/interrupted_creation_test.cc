@@ -293,8 +293,15 @@ TEST(InterruptedCreation, LinkedLogRootIsFollowed) {
 	std::filesystem::create_directories(target / "audit");
 	EXPECT_FALSE(isInterruptedCreation(path, { link }));
 
+	const auto holder = freshDirectory("log-root-holder");
+	std::filesystem::create_directories(holder);
+	EXPECT_TRUE(isInterruptedCreation(path, { holder / "never" / "created" }));
+	EXPECT_TRUE(isInterruptedCreation(path, { link / "never-created" }));
+
 	std::filesystem::remove_all(target);
 	EXPECT_FALSE(isInterruptedCreation(path, { link })) << "a link to nothing may be an unmounted volume";
+	EXPECT_FALSE(isInterruptedCreation(path, { link / "" })) << "the same link with a trailing separator";
+	EXPECT_FALSE(isInterruptedCreation(path, { link / "logs" })) << "a root below that link";
 }
 
 TEST(InterruptedCreation, LargeManifestIsNotRecognized) {

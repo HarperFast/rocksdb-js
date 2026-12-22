@@ -62,12 +62,33 @@ bool directoryHoldsNoData(const std::filesystem::path& databasePath) {
 	return !error;
 }
 
+// A missing root was never created only when the nearest path that does exist is a directory.
+// Below a link that does not resolve it may sit on a volume that is not mounted, and a trailing
+// separator makes that link itself read as missing.
+bool isMissingBelowADirectory(const std::filesystem::path& root) {
+	std::error_code error;
+	auto probe = std::filesystem::absolute(root, error);
+	if (error) {
+		return false;
+	}
+	for (;;) {
+		const auto parent = probe.parent_path();
+		const bool found = probe.has_filename() &&
+			std::filesystem::symlink_status(probe, error).type() != std::filesystem::file_type::not_found;
+		if (found || parent == probe) {
+			error.clear();
+			return std::filesystem::is_directory(std::filesystem::status(probe, error)) && !error;
+		}
+		probe = parent;
+	}
+}
+
 // A root holds a log when it has a store directory, or the files of the store an empty log name
 // puts in the root itself. Discovery ignores every other file, such as a provisioned `.keep`.
 bool holdsNoTransactionLog(const std::filesystem::path& root) {
 	std::error_code error;
 	if (std::filesystem::symlink_status(root, error).type() == std::filesystem::file_type::not_found) {
-		return true;
+		return isMissingBelowADirectory(root);
 	}
 	// A link that does not resolve may name a volume that is not mounted.
 	if (error || !std::filesystem::is_directory(std::filesystem::status(root, error)) || error) {

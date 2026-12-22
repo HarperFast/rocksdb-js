@@ -444,9 +444,11 @@ RocksDB's own recovery completes the creation in place. Nothing is deleted or re
   database that was written and then cleared, which has no files and an empty WAL. The log roots are
   checked because a commit that only appends log entries uses no sequence: a store directory counts,
   and so do log files in the root itself or in the database directory, where a log named `''` or
-  `..` keeps its store. Any error reading one of them means no, as do a MANIFEST over 1 MiB (it
-  bounds the work, and a database nothing was written to has a few hundred bytes) and an empty
-  `transactionLogsPath`, which puts stores in the working directory.
+  `..` keeps its store. A missing root means no log only when the nearest existing path above it is
+  a directory: below a link that does not resolve, it may sit on a volume that is not mounted. Any
+  error reading one of them means no, as do a MANIFEST over 1 MiB (it bounds the work, and a
+  database nothing was written to has a few hundred bytes) and an empty `transactionLogsPath`, which
+  puts stores in the working directory.
 - **The decision is made again under RocksDB's `LOCK`.** Without it, another process can finish the
   creation with its own options and write between the check and this open's lock, and this open
   would then reopen that data as a new database. `OpenLockCheck` runs the same check from
