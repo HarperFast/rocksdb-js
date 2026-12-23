@@ -6,13 +6,16 @@ interface Call {
 	body: URLSearchParams;
 }
 
-function fakeFetch(responses: Response[]): { fetch: typeof fetch; calls: Call[] } {
+function fakeFetch(responses: Array<Response | Error>): { fetch: typeof fetch; calls: Call[] } {
 	const calls: Call[] = [];
 	const fetch = (async (url: string, init: RequestInit) => {
 		calls.push({ url: String(url), body: new URLSearchParams(String(init.body ?? '')) });
 		const response = responses.shift();
 		if (!response) {
 			throw new Error('unexpected request');
+		}
+		if (response instanceof Error) {
+			throw response;
 		}
 		return response;
 	}) as unknown as typeof fetch;
@@ -84,6 +87,34 @@ describe('deviceFlowToken', () => {
 		const { clock, delay, now } = fakeClock();
 		await deviceFlowToken('c', { fetch, delay, now, onCode: () => {} });
 		expect(clock.waits).toEqual([5000, 10_000, 20_000]);
+	});
+
+	it('keeps polling with a longer interval when a poll fails or is not JSON', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			new TypeError('fetch failed'),
+			new Response('<html>Bad gateway</html>', { status: 502 }),
+			json({ error: 'authorization_pending' }),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).resolves.toBe(
+			'ghu_token'
+		);
+		expect(clock.waits).toEqual([5000, 10_000, 20_000, 20_000]);
+	});
+
+	it('caps the backoff and reports the last failure once the code expires', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode({ expires_in: 200 }),
+			...Array.from({ length: 8 }, () => new TypeError('fetch failed')),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			'Could not reach GitHub before the code expired: fetch failed'
+		);
+		expect(clock.waits).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+		expect(calls).toHaveLength(7);
 	});
 
 	it('stops when the user declines', async () => {

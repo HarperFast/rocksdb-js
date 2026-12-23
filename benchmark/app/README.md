@@ -48,13 +48,14 @@ The scan walks the indexed `visibleOrder` key newest first, so a read costs at m
 however many runs are stored. A series response is also capped at 4 MiB, by whole runs. Each worker
 thread runs two reads at once and queues 32 more for up to 5 s, at most four per client address
 (requests with no address count as one address); past that a read answers 503 `busy` without
-spending its quota. When either cap cuts the window, the response says `truncated: true` and
-`coveredFrom` names the oldest run it includes (runs submitted in that same millisecond may be only
-partly included), and the page says how far back it reaches. Each read is fresh; the page loads the
-machine list once, so a machine whose last run was just hidden stays in the picker until a reload.
-Rows stored before the dashboard existed have no `visibleOrder` or per-result stats and never
-appear; resubmitting the same document returns the stored run as a duplicate, so it does not repair
-them.
+spending its quota. `GET /status` has its own gate with the same limits, so a burst of either kind
+of read cannot starve the other. When either cap cuts the window, the response says
+`truncated: true` and `coveredFrom` names the oldest run it includes (runs submitted in that same
+millisecond may be only partly included), and the page says how far back it reaches. Each read is
+fresh; the page loads the machine list once, so a machine whose last run was just hidden stays in
+the picker until a reload. Rows stored before the dashboard existed have no `visibleOrder` or
+per-result stats and never appear; resubmitting the same document returns the stored run as a
+duplicate, so it does not repair them.
 
 ## Layout
 

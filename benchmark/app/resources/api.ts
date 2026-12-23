@@ -1,7 +1,7 @@
 import { DASHBOARD_ROUTES, parseSeriesQuery, readProfiles, readSeries } from '../lib/dashboard.ts';
 import { ApiError } from '../lib/errors.ts';
 import { exchangeToken } from '../lib/exchange.ts';
-import { createGate } from '../lib/gate.ts';
+import { createGate, type Gate } from '../lib/gate.ts';
 import { isRecord } from '../lib/http.ts';
 import { RATE_RULES, addressSubject, reserve, reserveForAddress } from '../lib/rate-limit.ts';
 import { githubAuthResponse } from '../lib/settings.ts';
@@ -120,21 +120,23 @@ export class Status extends ApiResource {
 	static async get(target: RequestTarget, context: RequestContext): Promise<Response> {
 		return respond(async () => {
 			const query = parseStatusQuery(target);
-			await reserveForAddress(
-				counters,
-				RATE_RULES.statusAddress,
-				context.ip,
-				Date.now(),
-				RATE_RULES.statusUnaddressed
-			);
-			// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
-			logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
-			const response = await inTransaction((context) =>
-				readStatus(query, (statusQuery, version) =>
-					runStore.candidates(statusQuery, version, context)
-				)
-			);
-			return json(200, response);
+			return gatedRead(statusReads, context, async () => {
+				await reserveForAddress(
+					counters,
+					RATE_RULES.statusAddress,
+					context.ip,
+					Date.now(),
+					RATE_RULES.statusUnaddressed
+				);
+				// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
+				logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
+				const response = await inTransaction((context) =>
+					readStatus(query, (statusQuery, version) =>
+						runStore.candidates(statusQuery, version, context)
+					)
+				);
+				return json(200, response);
+			});
 		});
 	}
 }
@@ -157,15 +159,26 @@ async function reserveRead(context: RequestContext): Promise<void> {
 	);
 }
 
+/** Separate gates, so a burst of either read cannot starve the other. */
 const dashboardReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWaitMs: 5000 });
+const statusReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWaitMs: 5000 });
 
 /**
- * Per worker thread: a burst of reads would otherwise hold that many decoded windows at once. It
- * admits before the quota write, so a refused burst spends neither quota nor a counter transaction,
- * and keys the per-client share by the same subject as the quota; requests with no address share one.
+ * Per worker thread: a burst of reads would otherwise hold that many decoded windows or status
+ * bodies at once. Callers reserve quota inside `work`, so a refused burst spends neither quota nor a
+ * counter transaction; the per-client share is keyed by the same subject as the quota, and requests
+ * with no address share one.
  */
+function gatedRead(
+	gate: Gate,
+	context: RequestContext,
+	work: () => Promise<Response>
+): Promise<Response> {
+	return gate.run(context.ip ? addressSubject(context.ip) : 'unaddressed', work);
+}
+
 function dashboardRead(context: RequestContext, work: () => Promise<Response>): Promise<Response> {
-	return dashboardReads.run(context.ip ? addressSubject(context.ip) : 'unaddressed', async () => {
+	return gatedRead(dashboardReads, context, async () => {
 		await reserveRead(context);
 		return work();
 	});

@@ -9,6 +9,7 @@ const REQUEST_TIMEOUT_MS = 30_000;
 /** RFC 8628: a `slow_down` answer adds five seconds to the polling interval. */
 const SLOW_DOWN_MS = 5_000;
 const DEFAULT_INTERVAL_S = 5;
+const MAX_BACKOFF_MS = 60_000;
 const LOGIN = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 
 export interface DeviceCode {
@@ -95,16 +96,31 @@ export async function deviceFlowToken(
 	const deadline = now() + code.expires_in * 1000;
 	let intervalMs = (isPositiveNumber(code.interval) ? code.interval : DEFAULT_INTERVAL_S) * 1000;
 	options.onCode({ userCode: code.user_code, verificationUri: code.verification_uri });
+	let failure: Error | undefined;
 	for (;;) {
 		await delay(intervalMs);
 		if (now() >= deadline) {
-			throw new Error('The GitHub code expired before it was authorized; run setup again');
+			throw failure
+				? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
+						cause: failure,
+					})
+				: new Error('The GitHub code expired before it was authorized; run setup again');
 		}
-		const reply = await postForm(
-			ACCESS_TOKEN_URL,
-			{ client_id: clientId, device_code: code.device_code, grant_type: DEVICE_GRANT_TYPE },
-			doFetch
-		);
+		let reply: Record<string, unknown>;
+		try {
+			reply = await postForm(
+				ACCESS_TOKEN_URL,
+				{ client_id: clientId, device_code: code.device_code, grant_type: DEVICE_GRANT_TYPE },
+				doFetch
+			);
+		} catch (error) {
+			// RFC 8628 §3.5: a failed poll backs off rather than ending the flow, since the user may
+			// already have entered the code.
+			failure = error instanceof Error ? error : new Error(String(error));
+			intervalMs = Math.max(intervalMs, Math.min(intervalMs * 2, MAX_BACKOFF_MS));
+			continue;
+		}
+		failure = undefined;
 		if (reply.error === undefined && isNonemptyString(reply.access_token)) {
 			return reply.access_token;
 		}
