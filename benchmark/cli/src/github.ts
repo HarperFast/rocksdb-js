@@ -22,6 +22,8 @@ export interface DeviceFlowOptions {
 	onCode: (code: DeviceCode) => void;
 	/** Called on the first of a run of failed polls; polling continues until the code expires. */
 	onPollFailure?: (error: Error) => void;
+	/** Called when a poll gets through after `onPollFailure`. */
+	onPollRecovery?: () => void;
 	fetch?: typeof fetch;
 	delay?: (ms: number) => Promise<unknown>;
 	now?: () => number;
@@ -39,6 +41,9 @@ function isPositiveNumber(value: unknown): value is number {
 	return typeof value === 'number' && Number.isFinite(value) && value > 0;
 }
 
+/** A 4xx reply that is not an OAuth error; polling again cannot change it. */
+class GithubRefusal extends Error {}
+
 /** GitHub answers device-flow errors with HTTP 200 and an `error` field, so both are returned. */
 async function postForm(
 	url: string,
@@ -55,17 +60,21 @@ async function postForm(
 		redirect: 'error',
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
-	if (response.status >= 500) {
+	if (response.status === 429 || response.status >= 500) {
+		await response.body?.cancel();
 		throw new Error(`GitHub returned HTTP ${response.status} from ${url}`);
 	}
+	const Failure = response.ok ? Error : GithubRefusal;
 	let body: unknown;
 	try {
 		body = JSON.parse(await response.text());
 	} catch {
-		throw new Error(`GitHub returned non-JSON (HTTP ${response.status}) from ${url}`);
+		throw new Failure(`GitHub returned non-JSON (HTTP ${response.status}) from ${url}`);
 	}
 	if (!isRecord(body) || (!response.ok && typeof body.error !== 'string')) {
-		throw new Error(`GitHub returned an unexpected response (HTTP ${response.status}) from ${url}`);
+		throw new Failure(
+			`GitHub returned an unexpected response (HTTP ${response.status}) from ${url}`
+		);
 	}
 	return body;
 }
@@ -104,7 +113,9 @@ export async function deviceFlowToken(
 	options.onCode({ userCode: code.user_code, verificationUri: code.verification_uri });
 	let failure: Error | undefined;
 	for (;;) {
-		await delay(Math.min(waitMs, Math.max(0, deadline - now())));
+		const remainingMs = Math.max(0, deadline - now());
+		// A backed-off wait still leaves room for one more poll before the code expires.
+		await delay(Math.min(waitMs, Math.max(intervalMs, remainingMs - intervalMs), remainingMs));
 		if (now() >= deadline) {
 			throw failure
 				? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
@@ -120,6 +131,9 @@ export async function deviceFlowToken(
 				doFetch
 			);
 		} catch (error) {
+			if (error instanceof GithubRefusal) {
+				throw error;
+			}
 			// RFC 8628 §3.5: a failed poll backs off rather than ending the flow, since the user may
 			// already have entered the code.
 			const first = !failure;
@@ -130,7 +144,10 @@ export async function deviceFlowToken(
 			waitMs = Math.max(waitMs, Math.min(waitMs * 2, MAX_BACKOFF_MS));
 			continue;
 		}
-		failure = undefined;
+		if (failure) {
+			failure = undefined;
+			options.onPollRecovery?.();
+		}
 		waitMs = intervalMs;
 		if (reply.error === undefined && isNonemptyString(reply.access_token)) {
 			return reply.access_token;

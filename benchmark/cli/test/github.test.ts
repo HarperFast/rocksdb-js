@@ -98,32 +98,58 @@ describe('deviceFlowToken', () => {
 			json({ access_token: 'ghu_token' }),
 		]);
 		const { clock, delay, now } = fakeClock();
-		const failures: string[] = [];
+		const events: string[] = [];
 		await expect(
 			deviceFlowToken('c', {
 				fetch,
 				delay,
 				now,
 				onCode: () => {},
-				onPollFailure: (error) => failures.push(error.message),
+				onPollFailure: (error) => events.push(error.message),
+				onPollRecovery: () => events.push('recovered'),
 			})
 		).resolves.toBe('ghu_token');
 		// Back to the base interval once a poll gets through; one report per run of failures.
 		expect(clock.waits).toEqual([5000, 10_000, 20_000, 5000]);
-		expect(failures).toEqual(['fetch failed']);
+		expect(events).toEqual(['fetch failed', 'recovered']);
 	});
 
-	it('retries a 5xx even when its body is JSON with an error field', async () => {
+	it('retries a 5xx or 429 even when its body is JSON with an error field', async () => {
 		const { fetch } = fakeFetch([
 			deviceCode(),
 			json({ error: 'server_error' }, 503),
+			json({ error: 'rate_limited' }, 429),
 			json({ access_token: 'ghu_token' }),
 		]);
 		const { clock, delay, now } = fakeClock();
 		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).resolves.toBe(
 			'ghu_token'
 		);
-		expect(clock.waits).toEqual([5000, 10_000]);
+		expect(clock.waits).toEqual([5000, 10_000, 20_000]);
+	});
+
+	it('stops on a 4xx that is not an OAuth error', async () => {
+		const { fetch, calls } = fakeFetch([deviceCode(), json({ message: 'Forbidden' }, 403)]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/unexpected response \(HTTP 403\)/
+		);
+		expect(calls).toHaveLength(2);
+	});
+
+	it('shortens a backed-off wait to leave one poll before the code expires', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode({ expires_in: 100 }),
+			...Array.from({ length: 4 }, () => new TypeError('fetch failed')),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).resolves.toBe(
+			'ghu_token'
+		);
+		// 75 s in, 25 s remain: wait 20 s rather than the 60 s backoff, then poll at 95 s.
+		expect(clock.waits).toEqual([5000, 10_000, 20_000, 40_000, 20_000]);
+		expect(calls).toHaveLength(6);
 	});
 
 	it('caps the backoff and reports the last failure once the code expires', async () => {

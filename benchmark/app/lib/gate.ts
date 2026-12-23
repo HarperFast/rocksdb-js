@@ -49,9 +49,10 @@ export function createGate(limits: GateLimits): Gate {
 			held.set(subject, (held.get(subject) ?? 0) + 1);
 			try {
 				if (running >= limits.running) {
+					const deadline = performance.now() + limits.maxWaitMs;
 					await new Promise<void>((resolve, reject) => {
 						const waiter = {
-							deadline: performance.now() + limits.maxWaitMs,
+							deadline,
 							admit: () => {
 								clearTimeout(timer);
 								resolve();
@@ -67,6 +68,11 @@ export function createGate(limits: GateLimits): Gate {
 						}, limits.maxWaitMs);
 						waiting.push(waiter);
 					});
+					// Other continuations can run between the handoff and this one.
+					if (performance.now() >= deadline) {
+						release();
+						throw busy();
+					}
 				} else {
 					running++;
 				}
