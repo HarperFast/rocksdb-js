@@ -104,11 +104,14 @@ const npm = createServer(async (request, response) => {
 		return;
 	}
 	let upstream: Response;
+	let body: Buffer;
 	try {
 		upstream = await fetch(`${UPSTREAM}${url.pathname}${url.search}`, {
 			headers: { accept: request.headers.accept ?? 'application/json' },
 			redirect: 'manual',
+			signal: AbortSignal.timeout(30_000),
 		});
+		body = Buffer.from(await upstream.arrayBuffer());
 	} catch (error) {
 		response.writeHead(502, { 'content-type': 'text/plain' });
 		response.end(`npm could not be reached: ${(error as Error).message}`);
@@ -117,7 +120,7 @@ const npm = createServer(async (request, response) => {
 	response.writeHead(upstream.status, {
 		'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
 	});
-	response.end(Buffer.from(await upstream.arrayBuffer()));
+	response.end(body);
 });
 await new Promise<void>((ready) => npm.listen(Number(values['npm-port']), '127.0.0.1', ready));
 const npmUrl = `http://127.0.0.1:${(npm.address() as AddressInfo).port}/`;

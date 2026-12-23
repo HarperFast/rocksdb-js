@@ -593,6 +593,7 @@ describe('setupCommand', () => {
 		await vi.waitFor(() => expect(events).toContain('raw true'));
 		input.write('\x03');
 		await expect(asked).rejects.toThrow('Cancelled');
+		expect(events.indexOf('raw false')).toBeGreaterThan(0);
 		expect(events.indexOf('raw false')).toBeLessThan(events.indexOf('exit 130'));
 	});
 
