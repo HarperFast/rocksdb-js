@@ -139,7 +139,7 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
    layer (`normalizeCompression` — string | `{algorithm, level}` → native string + validated int32
    level) and applied to the target CF's options. Non-obvious points:
    - The algorithm is applied to **both** `ColumnFamilyOptions::compression` (SST blocks) **and**
-     `blob_compression_type` — this codebase enables blob files for values ≥ 2KB, and blob
+     `blob_compression_type` — blob files hold values ≥ `minBlobSize` when that is set, and blob
      compression defaults to none, so setting only block compression leaves large values
      uncompressed. `compression_opts.level` carries an optional level.
    - **Per-CF preservation is load-bearing and easy to get wrong.** RocksDB requires opening _every_
@@ -161,12 +161,19 @@ stderr write, so call them after releasing lifecycle locks. The publish workflow
      isn't linked. The default is marked **non-explicit** (`DBOptions::compressionExplicit`) so it
      never overrides an existing CF and a plain reopen inherits the live value.
    - A second in-process open of an already-open CF (the `DBDescriptor` is process-global, shared
-     across handles/`worker_threads`) with an **explicitly different** algorithm, blob algorithm,
-     _or_ level is **rejected** (throws in `DBRegistry::OpenDB`, comparing all three against the
-     live `GetOptions`). The level compared is the _effective_ request — omitting a level means
-     `kDefaultCompressionLevel`, not "inherit" — and the blob check catches a legacy CF opened
-     plainly with `block=snappy`/`blob=none` that a later explicit `snappy` open would otherwise
-     leave with uncompressed blobs.
+     across handles/`worker_threads`) with an **explicitly different** algorithm, blob algorithm
+     (compared only when the CF will write blob files after this open: its live setting while a
+     handle holds it open, otherwise this open's `minBlobSize`), _or_ level is **rejected** (throws
+     in `DBRegistry::OpenDB`, comparing them against the live `GetOptions`). The level compared is
+     the _effective_ request — omitting a level means `kDefaultCompressionLevel`, not "inherit" —
+     and the blob check catches a legacy CF opened plainly with `block=snappy`/`blob=none` that a
+     later explicit `snappy` open would otherwise leave with uncompressed blobs. `minBlobSize` is
+     per column family: a writable cold open applies it only to the target family (the others keep
+     the blob settings in the OPTIONS file, as with compression), a read-only or secondary open
+     leaves blob files off for every family, and a writable warm open applies its setting via
+     `SetOptions` when no live handle holds the target family open; while a handle holds the family
+     open, a different explicit `minBlobSize` is rejected the same way (omitting it reuses the live
+     setting).
    - `supportedCompression` (module constant from `rocksdb::GetSupportedCompressions()`) is the
      source of truth; name↔enum mapping lives in the Node-free `core/compression.{h,cpp}`
      (GoogleTest-covered). The `db.compression` getter returns `{ algorithm, level? }` read live via
@@ -1175,21 +1182,21 @@ cleanup; legacy mode stays as the documented operational escape hatch.
     scan in `OpenDB`, cross-process by a kernel advisory lock on `<secondaryPath>/.secondary.lock`
     (invariant 7's lock utility; released in `finishClose()` after `db.reset()`). Upstream documents
     secondary+BlobDB as unsupported (facebook/rocksdb#13296) while this codebase enables blob files
-    unconditionally — the pinned build fd-holds blob files like SSTs (verified empirically), so
-    `secondary_blob_test.cc` is the regression net that must stay green on every RocksDB upgrade. It
-    also pins one known upstream failure of that pairing (#1189): once the primary drops a blob file
-    the secondary never saw, numbered above one still in use, the point-in-time replay counts every
-    later version as incomplete. Catch-up then returns OK but installs no flushed data; WAL tailing
-    continues, so the view has holes (newer unflushed writes, older flushed ones missing) and
-    retained memtables grow. A fresh secondary open is just as stale until the primary writes a new
-    MANIFEST (reopen) or rewrites every blob file. `DroppedNewerBlobFileStallsCatchUp` asserts the
-    stale result (and `PrimaryReopenClearsStalledCatchUp` asserts the stall as its precondition), so
-    flip both when an upgrade fixes the bug. The missing-file open race classifier
-    (`core/open_status.cpp`, `ERR_CONCURRENT_COMPACTION`) matches `.sst`, `.blob`, AND `.log` at a
-    filename-token boundary — a live writer reclaims all three (compaction inputs, blob GC, flushed
-    WAL segments) and each was observed as the file the read-only open tripped on. (A secondary open
-    rarely needs it: its point-in-time replay falls back to the last fully-present version instead
-    of failing.)
+    whenever `minBlobSize` is set — the pinned build fd-holds blob files like SSTs (verified
+    empirically), so `secondary_blob_test.cc` is the regression net that must stay green on every
+    RocksDB upgrade. It also pins one known upstream failure of that pairing (#1189): once the
+    primary drops a blob file the secondary never saw, numbered above one still in use, the
+    point-in-time replay counts every later version as incomplete. Catch-up then returns OK but
+    installs no flushed data; WAL tailing continues, so the view has holes (newer unflushed writes,
+    older flushed ones missing) and retained memtables grow. A fresh secondary open is just as stale
+    until the primary writes a new MANIFEST (reopen) or rewrites every blob file.
+    `DroppedNewerBlobFileStallsCatchUp` asserts the stale result (and
+    `PrimaryReopenClearsStalledCatchUp` asserts the stall as its precondition), so flip both when an
+    upgrade fixes the bug. The missing-file open race classifier (`core/open_status.cpp`,
+    `ERR_CONCURRENT_COMPACTION`) matches `.sst`, `.blob`, AND `.log` at a filename-token boundary —
+    a live writer reclaims all three (compaction inputs, blob GC, flushed WAL segments) and each was
+    observed as the file the read-only open tripped on. (A secondary open rarely needs it: its
+    point-in-time replay falls back to the last fully-present version instead of failing.)
 
     Two adjacent rules the mode forced into existence. **A read-only or secondary open must not
     mutate the primary's transaction logs**: `DiscoverStores(path, callerReadOnly)` loads stores

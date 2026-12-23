@@ -14,9 +14,9 @@ const ALGORITHMS = ['none', 'snappy', 'zlib', 'bzip2', 'lz4', 'lz4hc', 'xpress',
 type Record = { key: number; value: unknown };
 
 // Compressible, realistic-ish JSON records: repetitive text compresses well,
-// which is what makes the algorithm differences observable. Values exceed the
-// 2 KB blob threshold so blob-file compression is exercised alongside SST
-// block compression.
+// which is what makes the algorithm differences observable. Values exceed
+// `minBlobSize` so blob-file compression is exercised alongside SST block
+// compression; 2048 matches the fixed threshold of older releases being compared.
 function makeRecords(count: number): Record[] {
 	const filler = 'the quick brown fox jumps over the lazy dog '.repeat(48);
 	const records: Record[] = [];
@@ -41,7 +41,7 @@ describe(`compression - write ${RECORD_COUNT} compressible records`, () => {
 			requires: ['compression'],
 			skipIf: (target) =>
 				target.supportedCompression?.includes(algorithm) ? undefined : 'unsupported-by-build',
-			dbOptions: { compression: algorithm },
+			dbOptions: { compression: algorithm, minBlobSize: 2048 },
 			setup(ctx) {
 				ctx.records = makeRecords(RECORD_COUNT);
 			},
@@ -62,7 +62,7 @@ describe(`compression - read ${RECORD_COUNT} compressible records`, () => {
 			requires: ['compression'],
 			skipIf: (target) =>
 				target.supportedCompression?.includes(algorithm) ? undefined : 'unsupported-by-build',
-			dbOptions: { compression: algorithm },
+			dbOptions: { compression: algorithm, minBlobSize: 2048 },
 			setup(ctx) {
 				const records = makeRecords(RECORD_COUNT);
 				for (const r of records) {

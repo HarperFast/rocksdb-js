@@ -7,6 +7,7 @@ import { parentPort, workerData } from 'node:worker_threads';
 // files — the deletions the parent's read-only opens race.
 const db = new RocksDatabase(workerData.dbPath, {
 	writeBufferSize: workerData.writeBufferSize,
+	minBlobSize: 2048,
 });
 db.open();
 

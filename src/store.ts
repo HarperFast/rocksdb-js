@@ -366,7 +366,7 @@ export interface StoreOptions extends Omit<
 	 * The block/blob compression algorithm for this column family. Accepts an
 	 * algorithm name (`'lz4'`, `'zstd'`, `'none'`, ...) or an object with an
 	 * `algorithm` and optional `level`. Applies to both SST blocks and blob
-	 * files (large values). Which algorithms are available depends on the native
+	 * files (see `minBlobSize`). Which algorithms are available depends on the native
 	 * build — see `supportedCompression`.
 	 *
 	 * When omitted, defaults to `lz4` if the build supports it, otherwise
@@ -474,8 +474,8 @@ export interface StoreOptions extends Omit<
 	 * secondary opens are invisible until the secondary reopens.
 	 *
 	 * Note: RocksDB upstream documents secondary instances as unsupported in
-	 * combination with integrated BlobDB (which this library enables for
-	 * values >= 2KB); this library's pinned RocksDB build handles blob files
+	 * combination with integrated BlobDB (which this library uses when the
+	 * primary sets `minBlobSize`); this library's pinned RocksDB build handles blob files
 	 * in secondary mode and it is covered by tests, but the combination is
 	 * not guaranteed by upstream.
 	 */
@@ -873,6 +873,12 @@ export class Store {
 	adviseRandomOnOpen?: boolean | null;
 
 	/**
+	 * The encoded value size in bytes at which values go to blob files; unset
+	 * stores every value in SSTs. Read-only and secondary opens ignore it.
+	 */
+	minBlobSize?: number;
+
+	/**
 	 * The function used to encode keys using the shared `keyBuffer`.
 	 */
 	writeKey: WriteKeyFunction;
@@ -948,6 +954,7 @@ export class Store {
 		this.arenaBlockSize = options?.arenaBlockSize;
 		this.bloomFilterBitsPerKey = options?.bloomFilterBitsPerKey;
 		this.adviseRandomOnOpen = options?.adviseRandomOnOpen;
+		this.minBlobSize = options?.minBlobSize;
 		this.writeKey = writeKey;
 		if (options) {
 			// Not a rest destructure: Node 22 calls the getter of the key it excludes.
@@ -1678,6 +1685,7 @@ export class Store {
 			arenaBlockSize: this.arenaBlockSize,
 			bloomFilterBitsPerKey: this.bloomFilterBitsPerKey,
 			adviseRandomOnOpen: this.adviseRandomOnOpen,
+			minBlobSize: this.minBlobSize,
 		});
 
 		this.identityPath = this.db.identityPath;

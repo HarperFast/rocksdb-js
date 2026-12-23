@@ -10,7 +10,7 @@ const [dbPath, roundsArg, valueSizeArg] = process.argv.slice(2);
 const rounds = Number(roundsArg);
 const value = 'v'.repeat(Number(valueSizeArg));
 
-const db = new RocksDatabase(dbPath, { writeBufferSize: 64 * 1024 });
+const db = new RocksDatabase(dbPath, { minBlobSize: 2048, writeBufferSize: 64 * 1024 });
 db.open();
 try {
 	// 'existing' was created before the follower opened; 'late' appears only

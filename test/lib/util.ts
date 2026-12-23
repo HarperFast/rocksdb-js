@@ -7,7 +7,7 @@ import { join, resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Worker } from 'node:worker_threads';
 
-function resolveIdentity(path: string): string {
+export function resolveIdentity(path: string): string {
 	try {
 		return realpathSync(path);
 	} catch {

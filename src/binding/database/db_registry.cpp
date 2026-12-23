@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <chrono>
+#include <locale>
 #include <optional>
 #include <cstdio>
 #include <cstdlib>
@@ -1092,6 +1093,15 @@ void DBRegistry::OpenDB(
 					columnExists = true;
 				}
 			}
+			const uint32_t liveColumnHandles = columnExists
+				? columns[name]->verifyingHandles.load() + columns[name]->nonVerifyingHandles.load()
+				: 0;
+			const bool canConfigureColumnBlobs = columnExists && !entry.descriptor->readOnly && liveColumnHandles == 0;
+			const bool wantBlobFiles = options.minBlobSize.has_value();
+			const uint64_t wantMinBlobSize = options.minBlobSize.value_or(0);
+			const double wantBlobGcCutoff =
+				wantBlobFiles ? rocksdb::ColumnFamilyOptions().blob_garbage_collection_age_cutoff : 1.0;
+			bool needsBlobOptionsUpdate = false;
 			if (columnExists && options.compressionExplicit && options.compression) {
 				// The column family is already open in this process (the DBDescriptor
 				// is process-global and shared across handles/envs). Compression is
@@ -1110,24 +1120,49 @@ void DBRegistry::OpenDB(
 					? *options.compressionLevel
 					: rocksdb::CompressionOptions::kDefaultCompressionLevel;
 				bool algorithmDiffers = current.compression != *options.compression;
-				// The request applies the algorithm to blob files too, so a live CF whose
-				// blobs are at a different algorithm (e.g. a legacy CF opened plainly with
-				// block=snappy but blob=none) is also a conflict — otherwise values at the
-				// 2KB blob threshold would stay uncompressed while the open appears to succeed.
-				bool blobDiffers = current.blob_compression_type != *options.compression;
+				// The request applies the algorithm to blob files too, so a CF that will
+				// write blobs after this open (its live setting while a handle holds it,
+				// otherwise this open's minBlobSize) at a different algorithm
+				// (e.g. a legacy CF opened plainly with block=snappy but blob=none) is also
+				// a conflict — otherwise values at the minBlobSize threshold would stay
+				// uncompressed while the open appears to succeed.
+				const bool effectiveEnableBlobFiles =
+					canConfigureColumnBlobs ? wantBlobFiles : current.enable_blob_files;
+				bool blobDiffers =
+					effectiveEnableBlobFiles && current.blob_compression_type != *options.compression;
 				bool levelDiffers = current.compression_opts.level != requestedLevel;
 				if (algorithmDiffers || blobDiffers || levelDiffers) {
 					std::string requested = rocksdb_js::compressionNameFromType(*options.compression);
 					if (options.compressionLevel) {
 						requested += " (level " + std::to_string(*options.compressionLevel) + ")";
 					}
+					std::string blob = effectiveEnableBlobFiles
+						? "blob " + rocksdb_js::compressionNameFromType(current.blob_compression_type) + ", "
+						: "";
 					throw rocksdb_js::DBException(
 						"Column family \"" + name + "\" is already open with compression \"" +
-						rocksdb_js::compressionNameFromType(current.compression) + " (blob " +
-						rocksdb_js::compressionNameFromType(current.blob_compression_type) + ", level " +
+						rocksdb_js::compressionNameFromType(current.compression) + " (" + blob + "level " +
 						std::to_string(current.compression_opts.level) + ")\"; cannot reopen it with \"" +
 						requested + "\""
 					);
+				}
+			}
+			if (canConfigureColumnBlobs || (columnExists && !entry.descriptor->readOnly && options.minBlobSize)) {
+				rocksdb::Options current = entry.descriptor->db->GetOptions(columns[name]->column.get());
+				if (liveColumnHandles > 0) {
+					if (options.minBlobSize &&
+						(!current.enable_blob_files || current.min_blob_size != *options.minBlobSize)) {
+						std::string live = current.enable_blob_files ? std::to_string(current.min_blob_size) : "unset";
+						throw rocksdb_js::DBException(
+							"Column family \"" + name + "\" is already open with minBlobSize " + live +
+							"; cannot reopen it with minBlobSize " + std::to_string(*options.minBlobSize)
+						);
+					}
+				} else if (columns[name]->blobOptionsPersistDirty ||
+					current.enable_blob_files != wantBlobFiles ||
+					(wantBlobFiles && current.min_blob_size != wantMinBlobSize) ||
+					current.blob_garbage_collection_age_cutoff != wantBlobGcCutoff) {
+					needsBlobOptionsUpdate = true;
 				}
 			}
 			// A listed family whose previous generation is retiring is left to its own
@@ -1192,6 +1227,30 @@ void DBRegistry::OpenDB(
 					);
 				}
 				entry.descriptor->optionsFileStale = false;
+			}
+			if (needsBlobOptionsUpdate) {
+				throwIfVerificationTableConflict(columns[name], options);
+				rocksdb::ColumnFamilyHandle* cf = columns[name]->column.get();
+				// Set first, so a throw after RocksDB installs the values still retries.
+				columns[name]->blobOptionsPersistDirty = true;
+				std::ostringstream cutoffStream;
+				cutoffStream.imbue(std::locale::classic());
+				cutoffStream << wantBlobGcCutoff;
+				rocksdb::Status blobStatus = entry.descriptor->db->SetOptions(
+					cf,
+					{
+						{ "enable_blob_files", wantBlobFiles ? "true" : "false" },
+						{ "min_blob_size", std::to_string(wantMinBlobSize) },
+						{ "blob_garbage_collection_age_cutoff", cutoffStream.str() },
+					}
+				);
+				if (!blobStatus.ok()) {
+					throw rocksdb_js::DBException(
+						"Failed to set minBlobSize for column family \"" + name +
+						"\" (it may be active but not saved; opening it again retries): " + blobStatus.ToString()
+					);
+				}
+				columns[name]->blobOptionsPersistDirty = false;
 			}
 		} else {
 			try {

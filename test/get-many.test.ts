@@ -279,7 +279,7 @@ describe('getMany()', () => {
 		}));
 
 	it('reads large batches, keys and values', () =>
-		dbRunner(async ({ db }) => {
+		dbRunner({ dbOptions: [{ minBlobSize: 2048 }] }, async ({ db }) => {
 			// ~300 KB of keys outgrows the initial batch buffer; values cross the 2 KB blob threshold
 			const keys = Array.from({ length: 1000 }, (_, i) => `${'k'.repeat(300)}-${i}`);
 			const value = 'v'.repeat(5000);

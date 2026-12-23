@@ -112,8 +112,8 @@ TEST(OpenStatus, MissingCurrentFileIsNotTheRace) {
 	EXPECT_FALSE(isMissingSstOpenRace(status));
 }
 
-// Blob files race at least as readily as SSTs: values >= 2KB live in blob
-// files and blob GC deletes rewritten ones continuously under write traffic.
+// Blob GC deletes rewritten blob files under write traffic, so a blob file can
+// vanish mid-open just like an SST.
 TEST(OpenStatus, IOErrorNamingMissingBlobIsTheRace) {
 	rocksdb::Status status = rocksdb::Status::IOError(
 		"While open a file for random read: /data/db/000926.blob",
