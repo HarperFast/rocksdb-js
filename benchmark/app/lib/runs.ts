@@ -33,6 +33,7 @@ export interface RunRecord {
 	submittedAt: number;
 	visibleOrder: string;
 	statusOrder: string;
+	statusMajorOrder: string;
 }
 
 /**
@@ -44,26 +45,42 @@ export function visibleOrder(hidden: boolean, submittedAt: number, id: string): 
 	return `${hidden ? 0 : 1}:${String(submittedAt).padStart(15, '0')}:${id}`;
 }
 
-/** Every run of one account, release, runtime and visibility shares this `statusOrder` prefix. */
+/**
+ * The prefix every run of one account, release, runtime and visibility shares in `statusOrder`, or,
+ * given a runtime major, in `statusMajorOrder`.
+ */
 export function statusPrefix(
 	githubId: number,
 	version: string,
 	runtime: string,
+	major: number | undefined,
 	hidden: boolean = false
 ): string {
-	return `${githubId}:${version}:${runtime}:${hidden ? 0 : 1}:`;
+	const majorPart = major === undefined ? '' : `${major}:`;
+	return `${githubId}:${version}:${runtime}:${majorPart}${hidden ? 0 : 1}:`;
 }
 
+type StatusKeyFields = Pick<
+	RunRecord,
+	'githubId' | 'rocksdbJsVersion' | 'runtimeName' | 'runtimeMajor' | 'submittedAt' | 'id'
+>;
+
 /**
- * The status index key: like `visibleOrder`, but grouped by account, release and runtime first, so a
- * status lookup is one reverse range over that group's visible runs that stops at its limit.
+ * The status index keys: like `visibleOrder`, but grouped by account, release, runtime and (in
+ * `statusMajorOrder`) runtime major first, so a status lookup is one reverse range over that group's
+ * visible runs that stops at its limit.
  */
-export function statusOrder(
-	run: Pick<RunRecord, 'githubId' | 'rocksdbJsVersion' | 'runtimeName' | 'submittedAt' | 'id'>,
+export function statusKeys(
+	run: StatusKeyFields,
 	hidden: boolean
-): string {
-	const prefix = statusPrefix(run.githubId, run.rocksdbJsVersion, run.runtimeName, hidden);
-	return `${prefix}${String(run.submittedAt).padStart(15, '0')}:${run.id}`;
+): Pick<RunRecord, 'statusOrder' | 'statusMajorOrder'> {
+	const suffix = `${String(run.submittedAt).padStart(15, '0')}:${run.id}`;
+	const prefix = (major: number | undefined) =>
+		statusPrefix(run.githubId, run.rocksdbJsVersion, run.runtimeName, major, hidden);
+	return {
+		statusOrder: `${prefix(undefined)}${suffix}`,
+		statusMajorOrder: `${prefix(run.runtimeMajor)}${suffix}`,
+	};
 }
 
 export function runRecord(
@@ -74,7 +91,7 @@ export function runRecord(
 	submittedAt: number
 ): RunRecord {
 	const { machine } = document;
-	const record: Omit<RunRecord, 'statusOrder'> = {
+	const record: Omit<RunRecord, 'statusOrder' | 'statusMajorOrder'> = {
 		id,
 		githubId,
 		login,
@@ -118,7 +135,7 @@ export function runRecord(
 		submittedAt,
 		visibleOrder: visibleOrder(false, submittedAt, id),
 	};
-	return { ...record, statusOrder: statusOrder(record, false) };
+	return { ...record, ...statusKeys(record, false) };
 }
 
 export function runSummary(record: RunRecord): RunSummary {

@@ -45,6 +45,8 @@ decoded rows.
 
 Status lookups follow the same rule with `statusOrder`: the account, release, runtime and visibility
 come before the `visibleOrder` fields, so `runStore.candidates` is one reverse range over a prefix
-that stops at `MAX_STATUS_REQUEST_ROWS + 1`. Profile, runtime major and mode are filtered in
+that stops one past the request's remaining row budget. A query on a runtime major uses
+`statusMajorOrder`, which adds the major after the runtime; without it, newer runs on another major
+would spend the budget before the match (`lib/runs.ts statusKeys`). Profile and mode are filtered in
 `readStatus` after the row is charged to that budget, never as search conditions. Both writers of
-`hidden` set `statusOrder` too.
+`hidden` set both keys too.

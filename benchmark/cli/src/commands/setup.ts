@@ -276,7 +276,12 @@ export async function installIssuedToken(
 				'The token it replaced was not revoked: both stay valid until they expire. Run `rocksdb-js-bench setup` again if the new one keeps failing.'
 			);
 		}
-		warnEnvironmentToken();
+		if (revokedAll) {
+			// The user asked for every token gone; the replaced one may be another account's.
+			await retire(serverUrl, issued.token, replaced, doFetch);
+		} else {
+			warnEnvironmentToken();
+		}
 		return refused ? 1 : 0;
 	}
 	if (!identity.member) {

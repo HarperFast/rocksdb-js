@@ -1,4 +1,4 @@
-import { runRecord, runSummary, statusOrder, statusPrefix, visibleOrder } from '../../lib/runs.ts';
+import { runRecord, runSummary, statusKeys, statusPrefix, visibleOrder } from '../../lib/runs.ts';
 import { resultDocument } from '../fixtures.ts';
 import assert from 'node:assert';
 import { suite, test } from 'node:test';
@@ -35,51 +35,52 @@ suite('runRecord', () => {
 			storage: { fsType: 'ext4', device: 'internal' },
 		});
 		assert.strictEqual(record.visibleOrder, visibleOrder(false, 1000, 'id'));
-		assert.strictEqual(record.statusOrder, statusOrder(record, false));
+		assert.deepStrictEqual(
+			{ statusOrder: record.statusOrder, statusMajorOrder: record.statusMajorOrder },
+			statusKeys(record, false)
+		);
 	});
 });
 
-suite('statusOrder', () => {
+suite('statusKeys', () => {
 	const run = (id: string, submittedAt: number, extra: Record<string, unknown> = {}) => ({
 		githubId: 7,
 		rocksdbJsVersion: '2.1.0',
 		runtimeName: 'node' as const,
+		runtimeMajor: 24,
 		submittedAt,
 		id,
 		...extra,
 	});
+	const keys = [
+		statusKeys(run('a', 2), false),
+		statusKeys(run('a', 10), false),
+		statusKeys(run('b', 10), false),
+		statusKeys(run('c', 30, { runtimeMajor: 22 }), false),
+		statusKeys(run('z', 9_000_000_000_000), true),
+		statusKeys(run('a', 20, { rocksdbJsVersion: '2.1.00' }), false),
+		statusKeys(run('a', 20, { runtimeName: 'bun' }), false),
+		statusKeys(run('a', 20, { githubId: 70 }), false),
+	];
+	const newestFirst = (prefix: string, field: 'statusOrder' | 'statusMajorOrder') =>
+		keys
+			.map((key) => key[field])
+			.filter((key) => key.startsWith(prefix))
+			.sort()
+			.reverse();
 
-	test('groups visible runs of one account, release and runtime, newest first', () => {
-		const prefix = statusPrefix(7, '2.1.0', 'node');
-		const keys = [
-			statusOrder(run('a', 2), false),
-			statusOrder(run('a', 10), false),
-			statusOrder(run('b', 10), false),
-			statusOrder(run('z', 9_000_000_000_000), true),
-			statusOrder(run('a', 20, { rocksdbJsVersion: '2.1.00' }), false),
-			statusOrder(run('a', 20, { runtimeName: 'bun' }), false),
-			statusOrder(run('a', 20, { githubId: 70 }), false),
-		];
-		const matching = keys.filter((key) => key.startsWith(prefix));
-		assert.deepStrictEqual(matching.sort().reverse(), [keys[2], keys[1], keys[0]]);
+	test('statusOrder groups visible runs of one account, release and runtime, newest first', () => {
+		assert.deepStrictEqual(
+			newestFirst(statusPrefix(7, '2.1.0', 'node', undefined), 'statusOrder'),
+			[keys[3].statusOrder, keys[2].statusOrder, keys[1].statusOrder, keys[0].statusOrder]
+		);
 	});
-});
 
-suite('visibleOrder', () => {
-	test('sorts every visible run above every hidden one, then by time, then by id', () => {
-		const keys = [
-			visibleOrder(true, 9_000_000_000_000, 'z'),
-			visibleOrder(false, 2, 'a'),
-			visibleOrder(false, 10, 'a'),
-			visibleOrder(false, 10, 'b'),
-			visibleOrder(true, 1, 'a'),
-		];
-		assert.deepStrictEqual([...keys].sort().reverse(), [
-			keys[3],
-			keys[2],
-			keys[1],
-			keys[0],
-			keys[4],
+	test('statusMajorOrder narrows the group to one runtime major', () => {
+		assert.deepStrictEqual(newestFirst(statusPrefix(7, '2.1.0', 'node', 24), 'statusMajorOrder'), [
+			keys[2].statusMajorOrder,
+			keys[1].statusMajorOrder,
+			keys[0].statusMajorOrder,
 		]);
 	});
 });

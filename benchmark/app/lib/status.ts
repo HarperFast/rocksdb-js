@@ -4,6 +4,7 @@ import {
 	type RunSummary,
 	type StatusQuery,
 	type StatusResponse,
+	TOO_MANY_RUNS_CODE,
 } from '../shared/contract.ts';
 import { runMatches, STABLE_VERSION } from '../shared/rules.ts';
 import { ApiError } from './errors.ts';
@@ -72,10 +73,15 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 }
 
 /**
- * The visible runs of `query.githubId` for one release on `query.runtime`, newest first. Runs
- * `couldMatch` refuses are skipped, though they still count against the request's row budget.
+ * The visible runs of `query.githubId` for one release on `query.runtime` (and `query.runtimeMajor`,
+ * when set), newest first, at most `limit` of them. Runs `couldMatch` refuses are skipped, though
+ * they still count against the request's row budget.
  */
-type RunCandidates = (query: StatusQuery, version: string) => AsyncIterable<RunRecord>;
+type RunCandidates = (
+	query: StatusQuery,
+	version: string,
+	limit: number
+) => AsyncIterable<RunRecord>;
 
 function couldMatch(record: RunRecord, query: StatusQuery): boolean {
 	return (
@@ -89,7 +95,7 @@ function couldMatch(record: RunRecord, query: StatusQuery): boolean {
 function tooManyRows(): ApiError {
 	return new ApiError(
 		422,
-		'too-many-runs',
+		TOO_MANY_RUNS_CODE,
 		`More than ${MAX_STATUS_REQUEST_ROWS} runs to search for this request; ask for fewer versions`
 	);
 }
@@ -117,7 +123,8 @@ export async function readStatus(
 		}
 	};
 	const find = async (version: string): Promise<RunSummary | null> => {
-		for await (const record of candidates(query, version)) {
+		// One past the remaining budget, so a request that needs more is refused rather than cut short.
+		for await (const record of candidates(query, version, MAX_STATUS_REQUEST_ROWS - rows + 1)) {
 			if (++rows > MAX_STATUS_REQUEST_ROWS) {
 				throw tooManyRows();
 			}

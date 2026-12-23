@@ -24,6 +24,8 @@ type Run @table {
 	visibleOrder: String @indexed
 	"githubId, release, runtime, visibility, submittedAt and id; status lookups (lib/runs.ts statusOrder)."
 	statusOrder: String @indexed
+	"statusOrder with the runtime major after the runtime; status lookups on one major."
+	statusMajorOrder: String @indexed
 }
 
 type RunDocument @table {

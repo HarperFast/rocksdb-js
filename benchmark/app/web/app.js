@@ -134,7 +134,10 @@ function selectionFilters(state, key, title) {
 		profiles.map((candidate) =>
 			option(candidate.profileHash, profileLabel(candidate), candidate === selection.profile)
 		),
-		(profileHash) => update({ profile: profileHash, runtime: undefined })
+		(profileHash) => {
+			const { runtime } = resolved({ [key]: { profile: profileHash } }, key);
+			update({ profile: profileHash, runtime });
+		}
 	);
 	const runtime = select(
 		`filter-${key}-runtime`,

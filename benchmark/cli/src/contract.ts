@@ -28,6 +28,9 @@ export const MAX_STATUS_VERSIONS = 200;
 /** `ErrorResponse.code` when a status answer would exceed the server's size budget; ask for fewer versions. */
 export const RESPONSE_TOO_LARGE_CODE = 'response-too-large';
 
+/** `ErrorResponse.code` when a status request would read too many runs; ask for fewer versions. */
+export const TOO_MANY_RUNS_CODE = 'too-many-runs';
+
 /** `ErrorResponse.code` when an exchange would exceed the account's active token cap. */
 export const TOKEN_LIMIT_CODE = 'token-limit';
 

@@ -2,8 +2,7 @@ import { MAX_READ_RUNS, WINDOW_SELECT, type WindowRow } from '../lib/dashboard.t
 import type { ResultDocument } from '../lib/documents.ts';
 import type { TokenStore } from '../lib/exchange.ts';
 import type { CounterStore } from '../lib/rate-limit.ts';
-import { type RunRecord, statusOrder, statusPrefix, visibleOrder } from '../lib/runs.ts';
-import { MAX_STATUS_REQUEST_ROWS } from '../lib/status.ts';
+import { type RunRecord, statusKeys, statusPrefix, visibleOrder } from '../lib/runs.ts';
 import type { ManifestCache, RunStore } from '../lib/submit.ts';
 import { isActive, type TokenRecord } from '../lib/tokens.ts';
 import type { StatusQuery } from '../shared/contract.ts';
@@ -145,11 +144,19 @@ export const tokenStore: TokenStore & {
 export const runStore: RunStore & {
 	get(id: string): Promise<RunRecord | undefined>;
 	setHidden(
-		run: Pick<RunRecord, 'id' | 'submittedAt' | 'githubId' | 'rocksdbJsVersion' | 'runtimeName'>,
+		run: Pick<
+			RunRecord,
+			'id' | 'submittedAt' | 'githubId' | 'rocksdbJsVersion' | 'runtimeName' | 'runtimeMajor'
+		>,
 		hidden: boolean
 	): Promise<void>;
 	recent(context: Context): AsyncIterable<WindowRow>;
-	candidates(query: StatusQuery, version: string, context: Context): AsyncIterable<RunRecord>;
+	candidates(
+		query: StatusQuery,
+		version: string,
+		limit: number,
+		context: Context
+	): AsyncIterable<RunRecord>;
 } = {
 	async exists(id) {
 		return (await runStore.get(id)) !== undefined;
@@ -176,7 +183,7 @@ export const runStore: RunStore & {
 				{
 					hidden,
 					visibleOrder: visibleOrder(hidden, run.submittedAt, run.id),
-					statusOrder: statusOrder(run, hidden),
+					...statusKeys(run, hidden),
 				},
 				context
 			)
@@ -198,21 +205,22 @@ export const runStore: RunStore & {
 		) as AsyncIterable<WindowRow>;
 	},
 	/**
-	 * One reverse range over the account's visible runs of this release and runtime; `readStatus`
-	 * applies the other filters and charges every row this yields, so the limit bounds the scan.
+	 * One reverse range over the account's visible runs of this release and runtime (and major, when
+	 * asked); `readStatus` applies the other filters and charges every row this yields.
 	 */
-	candidates(query, version, context) {
+	candidates(query, version, limit, context) {
+		const attribute = query.runtimeMajor === undefined ? 'statusOrder' : 'statusMajorOrder';
 		return runs().search(
 			{
 				conditions: [
 					{
-						attribute: 'statusOrder',
+						attribute,
 						comparator: 'starts_with',
-						value: statusPrefix(query.githubId, version, query.runtime),
+						value: statusPrefix(query.githubId, version, query.runtime, query.runtimeMajor),
 					},
 				],
-				sort: { attribute: 'statusOrder', descending: true },
-				limit: MAX_STATUS_REQUEST_ROWS + 1,
+				sort: { attribute, descending: true },
+				limit,
 			},
 			context
 		);

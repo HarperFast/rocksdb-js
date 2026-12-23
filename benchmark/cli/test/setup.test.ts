@@ -516,11 +516,11 @@ describe('setupCommand', () => {
 		expect(warnings).toEqual([]);
 	});
 
-	it('--revoke-all keeps the issued token when the confirmation fails', async () => {
+	it('--revoke-all keeps the issued token and retires the replaced one when the confirmation fails', async () => {
 		saveCredentials(paths, 'rjsb_old', serverUrl.href);
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const { fetch } = routedFetch({
+		const { fetch, calls } = routedFetch({
 			...setupRoutes(() =>
 				json(
 					{ token: 'rjsb_new', expiresAt: '2027-03-01T00:00:00Z', login: 'octo', githubId: 7 },
@@ -529,9 +529,15 @@ describe('setupCommand', () => {
 			),
 			'GET https://bench.example/api/v1/whoami': () =>
 				json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+			'DELETE https://bench.example/api/v1/tokens/current': () =>
+				new Response(null, { status: 204 }),
 		});
 		await expect(setupCommand(paths, { revokeAll: true }, dependencies(fetch))).resolves.toBe(0);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
+		// Another account's token: still revoked, as --revoke-all asked.
+		expect(
+			calls.filter((call) => call.method === 'DELETE').map((call) => call.authorization)
+		).toEqual(['Bearer rjsb_old']);
 	});
 
 	it('tells an account at the token limit to re-run with --revoke-all', async () => {

@@ -131,8 +131,8 @@ export class Status extends ApiResource {
 				// The rollout checklist reads this to confirm Fabric keeps client addresses apart.
 				logger.debug?.(`Status request from ${context.ip ?? 'no address'}`);
 				const response = await inTransaction((context) =>
-					readStatus(query, (statusQuery, version) =>
-						runStore.candidates(statusQuery, version, context)
+					readStatus(query, (statusQuery, version, limit) =>
+						runStore.candidates(statusQuery, version, limit, context)
 					)
 				);
 				return json(200, response);

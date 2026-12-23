@@ -54,8 +54,9 @@ of read cannot starve the other. When either cap cuts the window, the response s
 millisecond may be only partly included), and the page says how far back it reaches. Each read is
 fresh; the page loads the machine list once, so a machine whose last run was just hidden stays in
 the picker until a reload. Rows stored before the dashboard existed have no `visibleOrder` or
-per-result stats and never appear, and rows without `statusOrder` are missing from `/status`;
-resubmitting the same document returns the stored run as a duplicate, so it does not repair them.
+per-result stats and never appear, and rows without `statusOrder` and `statusMajorOrder` are missing
+from `/status`; resubmitting the same document returns the stored run as a duplicate, so it does not
+repair them.
 
 ## Layout
 

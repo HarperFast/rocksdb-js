@@ -7,6 +7,7 @@ import {
 	type HideResponse,
 	MAX_STATUS_VERSIONS,
 	RESPONSE_TOO_LARGE_CODE,
+	TOO_MANY_RUNS_CODE,
 	ROUTES,
 	type RunSummary,
 	type StatusQuery,
@@ -247,7 +248,7 @@ export async function runStatus(
 		} catch (error) {
 			if (
 				error instanceof ApiError &&
-				error.code === RESPONSE_TOO_LARGE_CODE &&
+				(error.code === RESPONSE_TOO_LARGE_CODE || error.code === TOO_MANY_RUNS_CODE) &&
 				versions.length > 1
 			) {
 				const half = Math.ceil(versions.length / 2);

@@ -238,6 +238,18 @@ describe('readStatus', () => {
 		);
 	});
 
+	test('asks the store for one past the remaining row budget', async () => {
+		const limits: number[] = [];
+		await readStatus(
+			{ ...statusQuery, runtimeMajor: 24, versions: ['2.16.1', '2.15.0'] },
+			async function* (_query, version, limit) {
+				limits.push(limit);
+				yield* otherMajor(3, version);
+			}
+		);
+		assert.deepStrictEqual(limits, [MAX_STATUS_REQUEST_ROWS + 1, MAX_STATUS_REQUEST_ROWS - 2]);
+	});
+
 	test('the row budget spans every version of a request', async () => {
 		const half = MAX_STATUS_REQUEST_ROWS / 2;
 		const records = ['2.16.1', '2.15.0'].flatMap((version) => [
