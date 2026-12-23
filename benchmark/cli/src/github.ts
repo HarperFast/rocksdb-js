@@ -69,7 +69,7 @@ async function postForm(
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
 	if (response.status === 429 || response.status >= 500) {
-		await response.body?.cancel();
+		await response.body?.cancel().catch(() => {});
 		const message = `GitHub returned HTTP ${response.status} from ${url}`;
 		const retryAfterS = Number(response.headers.get('retry-after'));
 		throw isPositiveNumber(retryAfterS)
