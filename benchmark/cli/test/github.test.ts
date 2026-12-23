@@ -128,6 +128,29 @@ describe('deviceFlowToken', () => {
 		expect(clock.waits).toEqual([5000, 10_000, 20_000]);
 	});
 
+	it('waits at least as long as a 429 Retry-After asks', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			json({ error: 'rate_limited' }, 429, { 'retry-after': '30' }),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await deviceFlowToken('c', { fetch, delay, now, onCode: () => {} });
+		expect(clock.waits).toEqual([5000, 30_000]);
+	});
+
+	it('treats an OAuth error on a status other than 200 or 400 as a refusal', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode(),
+			json({ error: 'authorization_pending' }, 403),
+		]);
+		const { delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			/HTTP 403/
+		);
+		expect(calls).toHaveLength(2);
+	});
+
 	it('stops on a 4xx that is not an OAuth error', async () => {
 		const { fetch, calls } = fakeFetch([deviceCode(), json({ message: 'Forbidden' }, 403)]);
 		const { delay, now } = fakeClock();

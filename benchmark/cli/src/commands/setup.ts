@@ -216,7 +216,7 @@ export async function obtainToken(
 			console.error(`Could not reach GitHub (${error.message}); still waiting...`);
 		},
 		onPollRecovery: () => {
-			console.error('Reached GitHub again; still waiting for you to authorize...');
+			console.error('Reached GitHub again.');
 		},
 	});
 	return createToken(

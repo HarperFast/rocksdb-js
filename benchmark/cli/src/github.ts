@@ -44,6 +44,14 @@ function isPositiveNumber(value: unknown): value is number {
 /** A 4xx reply that is not an OAuth error; polling again cannot change it. */
 class GithubRefusal extends Error {}
 
+class GithubThrottled extends Error {
+	retryAfterMs: number;
+	constructor(message: string, retryAfterMs: number) {
+		super(message);
+		this.retryAfterMs = retryAfterMs;
+	}
+}
+
 /** GitHub answers device-flow errors with HTTP 200 and an `error` field, so both are returned. */
 async function postForm(
 	url: string,
@@ -62,7 +70,11 @@ async function postForm(
 	});
 	if (response.status === 429 || response.status >= 500) {
 		await response.body?.cancel();
-		throw new Error(`GitHub returned HTTP ${response.status} from ${url}`);
+		const message = `GitHub returned HTTP ${response.status} from ${url}`;
+		const retryAfterS = Number(response.headers.get('retry-after'));
+		throw isPositiveNumber(retryAfterS)
+			? new GithubThrottled(message, retryAfterS * 1000)
+			: new Error(message);
 	}
 	const Failure = response.ok ? Error : GithubRefusal;
 	let body: unknown;
@@ -71,7 +83,11 @@ async function postForm(
 	} catch {
 		throw new Failure(`GitHub returned non-JSON (HTTP ${response.status}) from ${url}`);
 	}
-	if (!isRecord(body) || (!response.ok && typeof body.error !== 'string')) {
+	// OAuth errors come with HTTP 200 or 400; any other status is not one, whatever its body says.
+	if (
+		!isRecord(body) ||
+		(!response.ok && !(response.status === 400 && typeof body.error === 'string'))
+	) {
 		throw new Failure(
 			`GitHub returned an unexpected response (HTTP ${response.status}) from ${url}`
 		);
@@ -112,10 +128,13 @@ export async function deviceFlowToken(
 	let waitMs = intervalMs;
 	options.onCode({ userCode: code.user_code, verificationUri: code.verification_uri });
 	let failure: Error | undefined;
+	let retryAfterMs = 0;
 	for (;;) {
 		const remainingMs = Math.max(0, deadline - now());
 		// A backed-off wait still leaves room for one more poll before the code expires.
-		await delay(Math.min(waitMs, Math.max(intervalMs, remainingMs - intervalMs), remainingMs));
+		const backoffMs = Math.min(waitMs, Math.max(intervalMs, remainingMs - intervalMs));
+		await delay(Math.min(Math.max(backoffMs, retryAfterMs), remainingMs));
+		retryAfterMs = 0;
 		if (now() >= deadline) {
 			throw failure
 				? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
@@ -140,6 +159,9 @@ export async function deviceFlowToken(
 			failure = error instanceof Error ? error : new Error(String(error));
 			if (first) {
 				options.onPollFailure?.(failure);
+			}
+			if (error instanceof GithubThrottled) {
+				retryAfterMs = error.retryAfterMs;
 			}
 			waitMs = Math.max(waitMs, Math.min(waitMs * 2, MAX_BACKOFF_MS));
 			continue;
