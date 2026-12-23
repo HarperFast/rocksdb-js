@@ -1,5 +1,6 @@
 import type { Credentials } from './config.ts';
 import {
+	APP_SLUG,
 	type ErrorResponse,
 	type GithubAuthResponse,
 	type HideRequest,
@@ -276,7 +277,9 @@ export function githubAuth(
 		validate: (value) =>
 			isRecord(value) &&
 			typeof value.clientId === 'string' &&
-			/^[A-Za-z0-9._-]{1,128}$/.test(value.clientId),
+			/^[A-Za-z0-9._-]{1,128}$/.test(value.clientId) &&
+			typeof value.appSlug === 'string' &&
+			APP_SLUG.test(value.appSlug),
 		method: 'GET',
 		authenticated: false,
 		fetch: doFetch,

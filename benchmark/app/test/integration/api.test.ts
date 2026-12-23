@@ -222,10 +222,10 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual(unknown.status, 401);
 	});
 
-	test('the device-flow client id is public', async () => {
+	test('the device-flow client id and App slug are public', async () => {
 		assert.deepStrictEqual(await api('GET', ROUTES.githubAuth), {
 			status: 200,
-			body: { clientId: GITHUB_APP.clientId },
+			body: { clientId: GITHUB_APP.clientId, appSlug: GITHUB_APP.slug },
 		});
 	});
 

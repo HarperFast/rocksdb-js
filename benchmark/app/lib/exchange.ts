@@ -1,4 +1,9 @@
-import { TOKEN_LIMIT_CODE, type TokenRequest, type TokenResponse } from '../shared/contract.ts';
+import {
+	MAX_TOKEN_NAME_LENGTH,
+	TOKEN_LIMIT_CODE,
+	type TokenRequest,
+	type TokenResponse,
+} from '../shared/contract.ts';
 import { ApiError } from './errors.ts';
 import type { GithubClient } from './github.ts';
 import { isRecord } from './http.ts';
@@ -29,8 +34,6 @@ export interface ExchangeDeps {
 	warn: (message: string) => void;
 }
 
-const MAX_NAME_LENGTH = 100;
-
 export function parseTokenRequest(body: unknown): TokenRequest {
 	if (
 		!isRecord(body) ||
@@ -43,11 +46,11 @@ export function parseTokenRequest(body: unknown): TokenRequest {
 	}
 	const name = body.name.trim();
 	// oxlint-disable-next-line no-control-regex
-	if (!name || name.length > MAX_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(name)) {
+	if (!name || name.length > MAX_TOKEN_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(name)) {
 		throw new ApiError(
 			400,
 			'invalid-request',
-			`name must be 1 to ${MAX_NAME_LENGTH} printable characters`
+			`name must be 1 to ${MAX_TOKEN_NAME_LENGTH} printable characters`
 		);
 	}
 	return { githubToken: body.githubToken, name, revokeExisting: body.revokeExisting === true };

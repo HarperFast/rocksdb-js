@@ -1,3 +1,4 @@
+import { APP_SLUG, type GithubAuthResponse } from '../shared/contract.ts';
 import { ApiError } from './errors.ts';
 
 type SubmissionsMode = 'off' | 'owners' | 'on';
@@ -15,6 +16,8 @@ export interface Settings {
 	githubApiUrl: URL;
 	npmRegistryUrl: URL;
 	githubApp: GithubAppCredentials | undefined;
+	/** Public, like the client id; the CLI looks the App up by it. */
+	githubAppSlug: string | undefined;
 }
 
 export const SETTING_NAMES = [
@@ -23,6 +26,7 @@ export const SETTING_NAMES = [
 	'BENCH_GITHUB_API_URL',
 	'BENCH_NPM_REGISTRY_URL',
 	'GITHUB_APP_CLIENT_ID',
+	'GITHUB_APP_SLUG',
 	'GITHUB_APP_CLIENT_SECRET',
 	'GITHUB_APP_PRIVATE_KEY',
 	'GITHUB_APP_INSTALLATION_ID',
@@ -85,6 +89,10 @@ export function readSettings(source: (name: SettingName) => string | undefined):
 	if (installationId && !/^\d+$/.test(installationId)) {
 		throw misconfigured('GITHUB_APP_INSTALLATION_ID must be numeric');
 	}
+	const appSlug = source('GITHUB_APP_SLUG')?.trim() || undefined;
+	if (appSlug && !APP_SLUG.test(appSlug)) {
+		throw misconfigured('GITHUB_APP_SLUG must be a GitHub App slug');
+	}
 	return {
 		submissions,
 		owners: owners(source('BENCH_OWNERS')),
@@ -102,6 +110,7 @@ export function readSettings(source: (name: SettingName) => string | undefined):
 			clientId && clientSecret && privateKey && installationId
 				? { clientId, clientSecret, privateKey, installationId }
 				: undefined,
+		githubAppSlug: appSlug,
 	};
 }
 
@@ -110,6 +119,16 @@ export function requireGithubApp(settings: Settings): GithubAppCredentials {
 		throw misconfigured('The GitHub App credentials are not configured');
 	}
 	return settings.githubApp;
+}
+
+/** What the CLI needs to start the device flow: both values are public. */
+export function githubAuthResponse(settings: Settings): GithubAuthResponse {
+	const clientId = settings.githubApp?.clientId;
+	const appSlug = settings.githubAppSlug;
+	if (!clientId || !appSlug) {
+		throw misconfigured('The GitHub App is not configured');
+	}
+	return { clientId, appSlug };
 }
 
 export function assertSubmissionsOpen(settings: Settings, githubId: number): void {

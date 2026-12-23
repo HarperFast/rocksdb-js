@@ -53,14 +53,25 @@ export interface HideResponse {
 	hidden: boolean;
 }
 
+/** A GitHub App slug: what follows `github.com/apps/`. */
+export const APP_SLUG: RegExp = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
 export interface GithubAuthResponse {
 	clientId: string;
+	/** The App's slug, which the CLI looks up on GitHub to name the App before authorizing it. */
+	appSlug: string;
 }
+
+/** The longest token name the server accepts, after trimming. */
+export const MAX_TOKEN_NAME_LENGTH = 100;
 
 export interface TokenRequest {
 	/** A user access token from the GitHub App's device flow. The server revokes it after use. */
 	githubToken: string;
-	/** A label for the token, such as the machine's host name. */
+	/**
+	 * A label for the token, such as the machine's host name: 1 to `MAX_TOKEN_NAME_LENGTH` printable
+	 * characters.
+	 */
 	name: string;
 	/**
 	 * Revokes every token the account holds before issuing this one, which is how an account at the

@@ -10,7 +10,7 @@ export function niceTicks(max, target = 4) {
 	const rough = max / target;
 	const magnitude = 10 ** Math.floor(Math.log10(rough));
 	const step = [1, 2, 2.5, 5, 10].map((factor) => factor * magnitude).find((s) => s >= rough);
-	if (!Number.isFinite(step) || step <= 0) {
+	if (step === undefined || !Number.isFinite(step) || step <= 0) {
 		return [0, max];
 	}
 	const ticks = [];

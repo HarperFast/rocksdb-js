@@ -1,8 +1,9 @@
+import { APP_SLUG } from './contract.ts';
 import { setTimeout as sleep } from 'node:timers/promises';
 
 const DEVICE_CODE_URL = 'https://github.com/login/device/code';
 const ACCESS_TOKEN_URL = 'https://github.com/login/oauth/access_token';
-const USERS_URL = 'https://api.github.com/users/';
+const API_URL = 'https://api.github.com/';
 const DEVICE_GRANT_TYPE = 'urn:ietf:params:oauth:grant-type:device_code';
 const REQUEST_TIMEOUT_MS = 30_000;
 /** RFC 8628: a `slow_down` answer adds five seconds to the polling interval. */
@@ -135,15 +136,14 @@ export interface GithubUser {
 	id: number;
 }
 
-/** Resolves a login to its numeric id through GitHub's public API, which needs no token. */
-export async function githubUser(
-	login: string,
-	doFetch: typeof fetch = fetch
-): Promise<GithubUser> {
-	if (!LOGIN.test(login)) {
-		throw new Error(`Not a GitHub login: ${JSON.stringify(login)}`);
-	}
-	const response = await doFetch(`${USERS_URL}${encodeURIComponent(login)}`, {
+/** Reads GitHub's public API, which needs no token; `notFound` is the message for a 404. */
+async function getPublic(
+	path: string,
+	what: string,
+	notFound: string,
+	doFetch: typeof fetch
+): Promise<unknown> {
+	const response = await doFetch(`${API_URL}${path}`, {
 		headers: {
 			accept: 'application/vnd.github+json',
 			'user-agent': 'rocksdb-js-bench',
@@ -154,7 +154,7 @@ export async function githubUser(
 	});
 	if (response.status === 404) {
 		await response.body?.cancel();
-		throw new Error(`GitHub has no user ${login}`);
+		throw new Error(notFound);
 	}
 	if (
 		response.status === 429 ||
@@ -170,9 +170,25 @@ export async function githubUser(
 	}
 	if (!response.ok) {
 		await response.body?.cancel();
-		throw new Error(`Looking up GitHub user ${login} failed: HTTP ${response.status}`);
+		throw new Error(`Looking up ${what} failed: HTTP ${response.status}`);
 	}
-	const body: unknown = await response.json().catch(() => undefined);
+	return response.json().catch(() => undefined);
+}
+
+/** Resolves a login to its numeric id. */
+export async function githubUser(
+	login: string,
+	doFetch: typeof fetch = fetch
+): Promise<GithubUser> {
+	if (!LOGIN.test(login)) {
+		throw new Error(`Not a GitHub login: ${JSON.stringify(login)}`);
+	}
+	const body = await getPublic(
+		`users/${encodeURIComponent(login)}`,
+		`GitHub user ${login}`,
+		`GitHub has no user ${login}`,
+		doFetch
+	);
 	if (
 		!isRecord(body) ||
 		!isNonemptyString(body.login) ||
@@ -182,4 +198,48 @@ export async function githubUser(
 		throw new Error(`GitHub returned an invalid user for ${login}`);
 	}
 	return { login: body.login, id: body.id as number };
+}
+
+export interface GithubApp {
+	slug: string;
+	name: string;
+	clientId: string;
+	owner: string | undefined;
+	/** Permission name to access level, such as `members` to `read`. */
+	permissions: Record<string, string>;
+}
+
+/** Reads a GitHub App's public description, so a user can see what they are about to authorize. */
+export async function githubApp(slug: string, doFetch: typeof fetch = fetch): Promise<GithubApp> {
+	if (!APP_SLUG.test(slug)) {
+		throw new Error(`Not a GitHub App slug: ${JSON.stringify(slug)}`);
+	}
+	const body = await getPublic(
+		`apps/${slug}`,
+		`GitHub App ${slug}`,
+		`GitHub has no public App ${slug}; a private App cannot be looked up without signing in`,
+		doFetch
+	);
+	if (
+		!isRecord(body) ||
+		!isNonemptyString(body.name) ||
+		!isNonemptyString(body.client_id) ||
+		!isRecord(body.permissions)
+	) {
+		throw new Error(`GitHub returned an invalid App for ${slug}`);
+	}
+	const permissions: Record<string, string> = {};
+	for (const [name, level] of Object.entries(body.permissions)) {
+		if (typeof level === 'string') {
+			permissions[name] = level;
+		}
+	}
+	return {
+		slug,
+		name: body.name,
+		clientId: body.client_id,
+		owner:
+			isRecord(body.owner) && isNonemptyString(body.owner.login) ? body.owner.login : undefined,
+		permissions,
+	};
 }

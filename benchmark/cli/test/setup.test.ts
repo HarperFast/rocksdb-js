@@ -6,6 +6,7 @@ import {
 	obtainToken,
 	resolveClientId,
 	setupCommand,
+	tokenName,
 } from '../src/commands/setup.ts';
 import {
 	type Paths,
@@ -15,7 +16,7 @@ import {
 	TOKEN_KEY,
 	URL_KEY,
 } from '../src/config.ts';
-import { TOKEN_LIMIT_CODE } from '../src/contract.ts';
+import { MAX_TOKEN_NAME_LENGTH, TOKEN_LIMIT_CODE } from '../src/contract.ts';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -58,6 +59,18 @@ function routedFetch(routes: Record<string, () => Response>): {
 const json = (body: unknown, status: number = 200) =>
 	new Response(JSON.stringify(body), { status });
 
+const OTHER_APP_URL = 'GET https://api.github.com/apps/other-app';
+const otherApp =
+	(clientId = 'Iv1.other') =>
+	() =>
+		json({
+			slug: 'other-app',
+			name: 'Other App',
+			client_id: clientId,
+			owner: { login: 'SomeOrg' },
+			permissions: { members: 'read' },
+		});
+
 const member = (login: string) => () =>
 	json({ login, githubId: 7, member: true, tokenExpiresAt: '2027-03-01T00:00:00Z' });
 
@@ -75,14 +88,34 @@ describe('resolveClientId', () => {
 
 	it('asks any other server, and reports that it was not pinned', async () => {
 		const { fetch } = routedFetch({
-			'GET https://other.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+			'GET https://other.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.other', appSlug: 'other-app' }),
 		});
 		await expect(
 			resolveClientId(new URL('https://other.example'), fetch, {
 				serverUrl: 'https://bench.example',
 				clientId: 'Iv1.pinned',
 			})
-		).resolves.toEqual({ clientId: 'Iv1.other', pinned: false });
+		).resolves.toEqual({ clientId: 'Iv1.other', pinned: false, appSlug: 'other-app' });
+	});
+});
+
+describe('tokenName', () => {
+	it('keeps an ordinary host name', () => {
+		expect(tokenName('build-box.local')).toBe('build-box.local');
+	});
+
+	it('fits a long name to the limit the server accepts', () => {
+		expect(tokenName(` ${'a'.repeat(300)} `)).toBe('a'.repeat(MAX_TOKEN_NAME_LENGTH));
+	});
+
+	it('drops control characters and the spaces a cut leaves at the end', () => {
+		expect(tokenName(`host\u0007name${' '.repeat(MAX_TOKEN_NAME_LENGTH)}x`)).toBe('hostname');
+	});
+
+	it('names an empty or blank host "unknown"', () => {
+		expect(tokenName('')).toBe('unknown');
+		expect(tokenName(' \t\n')).toBe('unknown');
 	});
 });
 
@@ -128,7 +161,7 @@ describe('obtainToken', () => {
 		const exchange = calls.find((call) => call.url.endsWith('/api/v1/tokens'))!;
 		expect(JSON.parse(exchange.body!)).toEqual({
 			githubToken: 'ghu_for_Iv1.pinned',
-			name: hostname(),
+			name: tokenName(hostname()),
 			revokeExisting: false,
 		});
 		expect(exchange.authorization).toBeUndefined();
@@ -145,7 +178,9 @@ describe('obtainToken', () => {
 		vi.spyOn(console, 'warn').mockImplementation((line) => events.push(`warn ${line}`));
 		const { fetch } = routedFetch({
 			...deviceFlowRoutes('Iv1.other'),
-			'GET https://bench.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+			'GET https://bench.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.other', appSlug: 'other-app' }),
+			[OTHER_APP_URL]: otherApp(),
 		});
 		await obtainToken(serverUrl, {
 			fetch,
@@ -164,8 +199,12 @@ describe('obtainToken', () => {
 		expect(warning).toBeLessThan(confirmed);
 		expect(confirmed).toBeLessThan(code);
 		expect(events[warning]).toContain('https://bench.example');
-		expect(events[warning]).toContain('Iv1.other');
-		expect(events[confirmed]).toContain('Iv1.other');
+		expect(events[warning]).toContain(
+			'Other App, owned by SomeOrg (https://github.com/apps/other-app)'
+		);
+		expect(events[warning]).toContain('It can read members.');
+		expect(events[warning]).not.toContain('Iv1.other');
+		expect(events[confirmed]).toBe('confirm Authorize "Other App"? [y/N] ');
 	});
 
 	it.each([
@@ -175,7 +214,9 @@ describe('obtainToken', () => {
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const { fetch, calls } = routedFetch({
 			...deviceFlowRoutes('Iv1.other'),
-			'GET https://bench.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+			'GET https://bench.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.other', appSlug: 'other-app' }),
+			[OTHER_APP_URL]: otherApp(),
 		});
 		await expect(
 			obtainToken(serverUrl, {
@@ -185,7 +226,33 @@ describe('obtainToken', () => {
 				...prompt,
 			})
 		).rejects.toBeInstanceOf(AuthorizationDeclined);
-		expect(calls.map((call) => call.url)).toEqual(['https://bench.example/api/v1/auth/github']);
+		expect(calls.map((call) => call.url)).toEqual([
+			'https://bench.example/api/v1/auth/github',
+			'https://api.github.com/apps/other-app',
+		]);
+	});
+
+	it('refuses an App whose client id is not the one the server gave', async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const confirm = vi.fn(async () => true);
+		const { fetch, calls } = routedFetch({
+			...deviceFlowRoutes('Iv1.other'),
+			'GET https://bench.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.other', appSlug: 'other-app' }),
+			[OTHER_APP_URL]: otherApp('Iv1.trusted'),
+		});
+		await expect(
+			obtainToken(serverUrl, {
+				fetch,
+				delay: async () => {},
+				defaults: { serverUrl: undefined, clientId: undefined },
+				interactive: true,
+				confirm,
+			})
+		).rejects.toThrow(/not that App's/);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(warn).not.toHaveBeenCalled();
+		expect(calls.map((call) => call.url)).not.toContain('https://github.com/login/device/code');
 	});
 
 	it('asks for no confirmation for the default server', async () => {
@@ -487,7 +554,9 @@ describe('setupCommand', () => {
 			events.push(`exit ${code}`);
 		}) as typeof process.exit);
 		const { fetch } = routedFetch({
-			'GET https://bench.example/api/v1/auth/github': () => json({ clientId: 'Iv1.other' }),
+			'GET https://bench.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.other', appSlug: 'other-app' }),
+			[OTHER_APP_URL]: otherApp(),
 		});
 		const listening = new Set(process.listeners('SIGINT'));
 		const setup = setupCommand(

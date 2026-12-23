@@ -59,6 +59,7 @@ function siteEnv(options: SiteOptions): Record<string, string> {
 		BENCH_GITHUB_API_URL: options.github.url,
 		BENCH_NPM_REGISTRY_URL: options.npm.url,
 		GITHUB_APP_CLIENT_ID: GITHUB_APP.clientId,
+		GITHUB_APP_SLUG: GITHUB_APP.slug,
 		GITHUB_APP_CLIENT_SECRET: GITHUB_APP.clientSecret,
 		GITHUB_APP_PRIVATE_KEY: options.github.privateKey,
 		GITHUB_APP_INSTALLATION_ID: GITHUB_APP.installationId,

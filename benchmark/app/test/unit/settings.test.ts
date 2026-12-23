@@ -1,6 +1,7 @@
 import { ApiError } from '../../lib/errors.ts';
 import {
 	assertSubmissionsOpen,
+	githubAuthResponse,
 	readSettings,
 	requireGithubApp,
 	SETTING_NAMES,
@@ -31,6 +32,7 @@ describe('readSettings', () => {
 		assert.strictEqual(read.githubApiUrl.href, 'https://api.github.com/');
 		assert.strictEqual(read.npmRegistryUrl.href, 'https://registry.npmjs.org/');
 		assert.strictEqual(read.githubApp, undefined);
+		assert.strictEqual(read.githubAppSlug, undefined);
 		assert.throws(() => requireGithubApp(read), refusedWith('not-configured'));
 	});
 
@@ -44,6 +46,7 @@ describe('readSettings', () => {
 		assert.deepStrictEqual([...read.owners], [1, 22]);
 		assert.strictEqual(read.npmRegistryUrl.href, 'http://127.0.0.1:9/registry/');
 		assert.strictEqual(requireGithubApp(read).installationId, '42');
+		assert.strictEqual(settings({ GITHUB_APP_SLUG: ' my-app ' }).githubAppSlug, 'my-app');
 	});
 
 	test('refuses malformed values', () => {
@@ -53,10 +56,26 @@ describe('readSettings', () => {
 			{ BENCH_GITHUB_API_URL: 'ftp://example.com' },
 			{ BENCH_NPM_REGISTRY_URL: 'not a url' },
 			{ ...app, GITHUB_APP_INSTALLATION_ID: '4a' },
+			{ GITHUB_APP_SLUG: 'My App' },
+			{ GITHUB_APP_SLUG: '../app' },
 		];
 		for (const values of malformed) {
 			assert.throws(() => settings(values), refusedWith('not-configured'), JSON.stringify(values));
 		}
+	});
+});
+
+describe('githubAuthResponse', () => {
+	test('needs both the client id and the slug', () => {
+		assert.deepStrictEqual(githubAuthResponse(settings({ ...app, GITHUB_APP_SLUG: 'my-app' })), {
+			clientId: 'Iv1',
+			appSlug: 'my-app',
+		});
+		assert.throws(() => githubAuthResponse(settings(app)), refusedWith('not-configured'));
+		assert.throws(
+			() => githubAuthResponse(settings({ GITHUB_APP_SLUG: 'my-app' })),
+			refusedWith('not-configured')
+		);
 	});
 });
 

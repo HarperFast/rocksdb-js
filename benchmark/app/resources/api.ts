@@ -4,6 +4,7 @@ import { exchangeToken } from '../lib/exchange.ts';
 import { createGate } from '../lib/gate.ts';
 import { isRecord } from '../lib/http.ts';
 import { RATE_RULES, addressSubject, reserve, reserveForAddress } from '../lib/rate-limit.ts';
+import { githubAuthResponse } from '../lib/settings.ts';
 import { parseStatusQuery, readStatus } from '../lib/status.ts';
 import { requireMember, submitRun } from '../lib/submit.ts';
 import { authenticate } from '../server/auth.ts';
@@ -14,14 +15,9 @@ import {
 	type RequestTarget,
 	respond,
 } from '../server/http.ts';
-import { currentSettings, githubClient, githubClientId, npmClient } from '../server/services.ts';
+import { currentSettings, githubClient, npmClient } from '../server/services.ts';
 import { counters, inTransaction, manifestCache, runStore, tokenStore } from '../server/store.ts';
-import {
-	type GithubAuthResponse,
-	type HideResponse,
-	ROUTES,
-	type WhoamiResponse,
-} from '../shared/contract.ts';
+import { type HideResponse, ROUTES, type WhoamiResponse } from '../shared/contract.ts';
 import { logger, Resource } from 'harper';
 
 /**
@@ -207,8 +203,7 @@ export class GithubAuth extends ApiResource {
 
 	static async get(): Promise<Response> {
 		return respond(async () => {
-			const body: GithubAuthResponse = { clientId: githubClientId(currentSettings()) };
-			return json(200, body);
+			return json(200, githubAuthResponse(currentSettings()));
 		});
 	}
 }

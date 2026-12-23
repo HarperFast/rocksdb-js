@@ -8,7 +8,7 @@
   "scripts": {
     "test": "node --expose-gc --test 'test/unit/**/*.test.ts'",
     "test:integration": "harper-integration-test-run --isolation=none 'test/integration/**/*.test.ts'",
-    "type-check": "tsc --noEmit -p tsconfig.json",
+    "type-check": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
     "dev:stubs": "node test/dev-stubs.ts"
   },
   "dependencies": {

@@ -1,4 +1,4 @@
-import { deviceFlowToken, githubUser } from '../src/github.ts';
+import { deviceFlowToken, githubApp, githubUser } from '../src/github.ts';
 import { describe, expect, it } from 'vitest';
 
 interface Call {
@@ -177,5 +177,44 @@ describe('githubUser', () => {
 		await expect(githubUser('octo', fetch)).rejects.toThrow(/rate limit/);
 		await expect(githubUser('octo', fetch)).rejects.toThrow(/HTTP 500/);
 		await expect(githubUser('octo', fetch)).rejects.toThrow(/invalid user/);
+	});
+});
+
+describe('githubApp', () => {
+	it("reads an App's name, owner and permissions", async () => {
+		const { fetch, calls } = fakeFetch([
+			json({
+				slug: 'my-app',
+				name: 'My App',
+				client_id: 'Iv23liABC',
+				owner: { login: 'HarperFast' },
+				permissions: { members: 'read', metadata: 'read' },
+			}),
+		]);
+		await expect(githubApp('my-app', fetch)).resolves.toEqual({
+			slug: 'my-app',
+			name: 'My App',
+			clientId: 'Iv23liABC',
+			owner: 'HarperFast',
+			permissions: { members: 'read', metadata: 'read' },
+		});
+		expect(calls[0].url).toBe('https://api.github.com/apps/my-app');
+	});
+
+	it('refuses something that is not a slug before asking GitHub', async () => {
+		const { fetch, calls } = fakeFetch([]);
+		for (const slug of ['', '../users/octo', 'My App', '-lead']) {
+			await expect(githubApp(slug, fetch)).rejects.toThrow(/Not a GitHub App slug/);
+		}
+		expect(calls).toHaveLength(0);
+	});
+
+	it('explains an unknown App and an invalid answer', async () => {
+		const { fetch } = fakeFetch([
+			json({ message: 'Not Found' }, 404),
+			json({ name: 'My App', permissions: {} }),
+		]);
+		await expect(githubApp('my-app', fetch)).rejects.toThrow(/no public App my-app/);
+		await expect(githubApp('my-app', fetch)).rejects.toThrow(/invalid App/);
 	});
 });

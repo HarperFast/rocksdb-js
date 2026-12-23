@@ -1,4 +1,3 @@
-import { ApiError } from '../lib/errors.ts';
 import { createGithubClient, type GithubClient } from '../lib/github.ts';
 import { createNpmClient, type NpmClient } from '../lib/npm.ts';
 import { readSettings, requireGithubApp, type Settings } from '../lib/settings.ts';
@@ -19,12 +18,4 @@ export function githubClient(settings: Settings): GithubClient {
 
 export function npmClient(settings: Settings): NpmClient {
 	return createNpmClient(settings.npmRegistryUrl);
-}
-
-export function githubClientId(settings: Settings): string {
-	const clientId = settings.githubApp?.clientId;
-	if (!clientId) {
-		throw new ApiError(503, 'not-configured', 'The GitHub App is not configured');
-	}
-	return clientId;
 }

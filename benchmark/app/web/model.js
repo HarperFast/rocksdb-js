@@ -212,6 +212,7 @@ export function coverageNote(response) {
 				day: 'numeric',
 				month: 'short',
 				year: 'numeric',
+				timeZone: 'UTC',
 			})
 		: undefined;
 	return from ? `Newest runs only, back to ${from}` : 'Newest runs only';

@@ -30,6 +30,9 @@ env:
   GITHUB_APP_CLIENT_ID:
     required: false
     description: Client id of the HarperFast GitHub App
+  GITHUB_APP_SLUG:
+    required: false
+    description: Slug of the GitHub App, as in github.com/apps/<slug>
   GITHUB_APP_CLIENT_SECRET:
     required: false
     description: Client secret of the GitHub App

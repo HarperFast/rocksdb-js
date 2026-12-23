@@ -70,6 +70,7 @@ export interface GithubAccount {
 
 export const GITHUB_APP = {
 	clientId: 'Iv23liTestClient',
+	slug: 'rocksdb-js-bench-test',
 	clientSecret: 'test-client-secret',
 	installationId: '4242',
 };

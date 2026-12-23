@@ -12,19 +12,33 @@ import {
 } from './model.js';
 import { trendChart } from './trend-chart.js';
 
+function required(id) {
+	const found = document.getElementById(id);
+	if (!found) {
+		throw new Error(`index.html has no #${id}`);
+	}
+	return found;
+}
+
 const elements = {
-	tabs: document.querySelectorAll('[data-view]'),
-	filters: document.getElementById('filters'),
-	status: document.getElementById('status'),
-	content: document.getElementById('content'),
+	tabs: /** @type {NodeListOf<HTMLElement>} */ (document.querySelectorAll('[data-view]')),
+	filters: required('filters'),
+	status: required('status'),
+	content: required('content'),
 };
 
 let profiles;
 let profilesResponse;
 let controller;
 let generation = 0;
+/** The id of the filter that had focus when `render()` rebuilt the filters, to focus it again. */
+let refocusId;
 
 class RequestError extends Error {}
+
+function isAbort(error) {
+	return error instanceof Error && error.name === 'AbortError';
+}
 
 async function fetchJson(path, signal) {
 	const response = await fetch(path, { cache: 'no-store', signal });
@@ -62,14 +76,24 @@ function option(value, label, selected) {
 	return created;
 }
 
-function select(label, options, onChange) {
+function select(id, label, options, onChange) {
 	const wrapper = element('label', 'filter');
 	wrapper.append(element('span', 'filter-label', label));
 	const control = element('select');
+	control.id = id;
 	control.append(...options);
 	control.addEventListener('change', () => onChange(control.value));
 	wrapper.append(control);
 	return wrapper;
+}
+
+// Rebuilding the filters removes the control a keyboard user just changed.
+function refocus() {
+	const control = refocusId && document.getElementById(refocusId);
+	if (control) {
+		control.focus();
+		refocusId = undefined;
+	}
 }
 
 function navigate(state) {
@@ -83,8 +107,13 @@ function selectionFilters(state, key, title) {
 		profiles,
 		key === 'b' ? profiles[1]?.profileHash : undefined
 	);
+	// render() only gets here with at least one profile that has a runtime.
+	if (!selection) {
+		throw new Error('No machine has results');
+	}
 	const update = (change) => navigate({ ...state, [key]: { ...state[key], ...change } });
 	const profile = select(
+		`filter-${key}-profile`,
 		`${title}machine`,
 		profiles.map((candidate) =>
 			option(candidate.profileHash, profileLabel(candidate), candidate === selection.profile)
@@ -92,6 +121,7 @@ function selectionFilters(state, key, title) {
 		(profileHash) => update({ profile: profileHash, runtime: undefined })
 	);
 	const runtime = select(
+		`filter-${key}-runtime`,
 		`${title}runtime`,
 		selection.profile.runtimes.map((candidate) =>
 			option(
@@ -129,12 +159,13 @@ function begin() {
 async function renderTrends(state) {
 	const { selection, controls } = selectionFilters(state, 'a', '');
 	elements.filters.replaceChildren(...controls);
+	refocus();
 	const request = begin();
 	let series;
 	try {
 		series = await fetchJson(seriesPath(selection), request.signal);
 	} catch (error) {
-		if (request.current() && error.name !== 'AbortError') {
+		if (request.current() && !isAbort(error)) {
 			showError(error);
 		}
 		return;
@@ -188,6 +219,7 @@ async function renderCompare(state) {
 	const a = selectionFilters(state, 'a', 'A ');
 	const b = selectionFilters(state, 'b', 'B ');
 	elements.filters.replaceChildren(...a.controls, ...b.controls);
+	refocus();
 	const request = begin();
 	let seriesA;
 	let seriesB;
@@ -197,7 +229,7 @@ async function renderCompare(state) {
 			fetchJson(seriesPath(b.selection), request.signal),
 		]);
 	} catch (error) {
-		if (request.current() && error.name !== 'AbortError') {
+		if (request.current() && !isAbort(error)) {
 			controller.abort();
 			showError(error);
 		}
@@ -212,11 +244,13 @@ async function renderCompare(state) {
 	if (releases.length > 0) {
 		elements.filters.append(
 			select(
+				'filter-release',
 				'Release',
 				releases.map((version) => option(version, version, version === release)),
 				(version) => navigate({ ...state, release: version })
 			)
 		);
+		refocus();
 	}
 	const notes = [
 		coverageNote(seriesA) && `A: ${coverageNote(seriesA)}`,
@@ -244,6 +278,8 @@ async function renderCompare(state) {
 }
 
 function render() {
+	const focused = document.activeElement;
+	refocusId = focused && elements.filters.contains(focused) ? focused.id : undefined;
 	const state = parseState(location.search);
 	for (const tab of elements.tabs) {
 		tab.setAttribute('aria-current', tab.dataset.view === state.view ? 'page' : 'false');

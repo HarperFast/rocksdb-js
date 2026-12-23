@@ -388,22 +388,27 @@ describe('tokens', () => {
 		githubId: 7,
 	};
 
-	it('reads the GitHub client id without a token', async () => {
-		const { fetch, calls } = fakeFetch([json({ clientId: 'Iv23liABC' })]);
-		await expect(githubAuth(credentials, fetch)).resolves.toEqual({ clientId: 'Iv23liABC' });
+	it('reads the GitHub client id and App slug without a token', async () => {
+		const auth = { clientId: 'Iv23liABC', appSlug: 'my-app' };
+		const { fetch, calls } = fakeFetch([json(auth)]);
+		await expect(githubAuth(credentials, fetch)).resolves.toEqual(auth);
 		expect(calls[0]).toMatchObject({
 			url: 'https://bench.example/api/v1/auth/github',
 			authorization: undefined,
 		});
 	});
 
-	it.each([{}, { clientId: '' }, { clientId: 'a b' }])(
-		'rejects a malformed client id: %j',
-		async (value) => {
-			const { fetch } = fakeFetch([json(value)]);
-			await expect(githubAuth(credentials, fetch)).rejects.toThrow(/invalid success response/);
-		}
-	);
+	it.each([
+		{},
+		{ clientId: '', appSlug: 'my-app' },
+		{ clientId: 'a b', appSlug: 'my-app' },
+		{ clientId: 'Iv1' },
+		{ clientId: 'Iv1', appSlug: '../users/octo' },
+		{ clientId: 'Iv1', appSlug: 'My App' },
+	])('rejects a malformed client id or App slug: %j', async (value) => {
+		const { fetch } = fakeFetch([json(value)]);
+		await expect(githubAuth(credentials, fetch)).rejects.toThrow(/invalid success response/);
+	});
 
 	it('exchanges a GitHub token without sending the saved one', async () => {
 		const { fetch, calls } = fakeFetch([json(issued)]);

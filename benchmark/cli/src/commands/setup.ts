@@ -9,8 +9,8 @@ import {
 	savedToken,
 	TOKEN_KEY,
 } from '../config.ts';
-import { TOKEN_LIMIT_CODE, type TokenResponse } from '../contract.ts';
-import { deviceFlowToken } from '../github.ts';
+import { MAX_TOKEN_NAME_LENGTH, TOKEN_LIMIT_CODE, type TokenResponse } from '../contract.ts';
+import { deviceFlowToken, githubApp } from '../github.ts';
 import { constants as osConstants, hostname } from 'node:os';
 import { createInterface } from 'node:readline/promises';
 
@@ -108,14 +108,16 @@ interface ClientIdDefaults {
 }
 
 /**
- * The GitHub App to authorize: pinned for the default server, otherwise named by the server itself.
- * `pinned` is false when the server chose it.
+ * The GitHub App to authorize: pinned for the default server, otherwise named by the server itself,
+ * which then also gives the App's slug.
  */
 export async function resolveClientId(
 	serverUrl: URL,
 	doFetch?: typeof fetch,
 	defaults: ClientIdDefaults = { serverUrl: DEFAULT_SERVER_URL, clientId: DEFAULT_GITHUB_CLIENT_ID }
-): Promise<{ clientId: string; pinned: boolean }> {
+): Promise<
+	{ clientId: string; pinned: true } | { clientId: string; pinned: false; appSlug: string }
+> {
 	if (
 		defaults.serverUrl &&
 		defaults.clientId &&
@@ -123,8 +125,16 @@ export async function resolveClientId(
 	) {
 		return { clientId: defaults.clientId, pinned: true };
 	}
-	const { clientId } = await githubAuth(credentialsFor(serverUrl, undefined), doFetch);
-	return { clientId, pinned: false };
+	const { clientId, appSlug } = await githubAuth(credentialsFor(serverUrl, undefined), doFetch);
+	return { clientId, pinned: false, appSlug };
+}
+
+/** `members: read` reads as "read members". */
+function describePermissions(permissions: Record<string, string>): string {
+	const granted = Object.entries(permissions).map(
+		([name, level]) => `${level} ${name.replaceAll('_', ' ')}`
+	);
+	return granted.length > 0 ? granted.join(', ') : 'nothing';
 }
 
 interface DeviceFlowDependencies {
@@ -155,17 +165,26 @@ export async function obtainToken(
 	dependencies: DeviceFlowDependencies = {},
 	revokeExisting = false
 ): Promise<TokenResponse> {
-	const { clientId, pinned } = await resolveClientId(
-		serverUrl,
-		dependencies.fetch,
-		dependencies.defaults
-	);
-	if (!pinned) {
+	const resolved = await resolveClientId(serverUrl, dependencies.fetch, dependencies.defaults);
+	const { clientId } = resolved;
+	if (!resolved.pinned) {
+		// The name comes from GitHub, not from the server, which could claim any name.
+		const app = await githubApp(resolved.appSlug, dependencies.fetch);
+		if (app.clientId !== clientId) {
+			throw new Error(
+				`${serverUrl.origin} named the GitHub App ${app.slug}, but gave a client id that is not that App's`
+			);
+		}
+		const owner = app.owner ? `, owned by ${app.owner}` : '';
 		console.warn(
 			[
-				`Warning: ${serverUrl.origin} is not the default results server, and it chose the GitHub`,
-				`App you are about to authorize (client id ${clientId}). Authorize it only if you trust`,
-				'that server; check ROCKSDB_JS_BENCH_URL if you did not expect it.',
+				`Warning: ${serverUrl.origin} is not the default results server. It asks you to authorize:`,
+				'',
+				`  ${app.name}${owner} (https://github.com/apps/${app.slug})`,
+				`  It can ${describePermissions(app.permissions)}.`,
+				'',
+				'Authorize it only if you trust that server; check ROCKSDB_JS_BENCH_URL if you did not',
+				'expect it.',
 				'',
 			].join('\n')
 		);
@@ -174,7 +193,7 @@ export async function obtainToken(
 				`Refusing to authorize an App ${serverUrl.origin} chose without a terminal to confirm it.`
 			);
 		}
-		if (!(await (dependencies.confirm ?? confirm)(`Authorize client id ${clientId}? [y/N] `))) {
+		if (!(await (dependencies.confirm ?? confirm)(`Authorize "${app.name}"? [y/N] `))) {
 			throw new AuthorizationDeclined('Not authorized; no token was saved.');
 		}
 	}
@@ -194,9 +213,20 @@ export async function obtainToken(
 	});
 	return createToken(
 		credentialsFor(serverUrl, undefined),
-		{ githubToken, name: hostname(), revokeExisting },
+		{ githubToken, name: tokenName(hostname()), revokeExisting },
 		dependencies.fetch
 	);
+}
+
+/** This machine's name, fitted to what the server accepts as a token name. */
+export function tokenName(host: string): string {
+	const name = host
+		// oxlint-disable-next-line no-control-regex
+		.replace(/[\u0000-\u001f\u007f]/g, '')
+		.trim()
+		.slice(0, MAX_TOKEN_NAME_LENGTH)
+		.trim();
+	return name || 'unknown';
 }
 
 /**

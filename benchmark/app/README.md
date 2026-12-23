@@ -13,7 +13,7 @@ dashboard reads in [`lib/dashboard.ts`](lib/dashboard.ts):
 | `GET /api/v1/status`               | public, rate-limited | The newest matching run for each requested release (at most 200, none repeated)                                      |
 | `GET /api/v1/profiles`             | public, rate-limited | Machine profiles with the runtimes each has runs on, newest first                                                    |
 | `GET /api/v1/series`               | public, rate-limited | Per-release throughput for one profile and runtime major: median, min and max, median rme and p99                    |
-| `GET /api/v1/auth/github`          | public               | The GitHub App's client id for the device flow                                                                       |
+| `GET /api/v1/auth/github`          | public               | The GitHub App's client id and slug for the device flow                                                              |
 | `POST /api/v1/tokens`              | public, rate-limited | Exchange a device-flow GitHub token for a submit token; `revokeExisting` first revokes every token the account holds |
 | `DELETE /api/v1/tokens/current`    | token                | Revoke the token the request carries                                                                                 |
 
@@ -31,9 +31,11 @@ membership check, and stores nothing. Revoking the current token never checks me
 
 `web/` is the whole dashboard: plain browser modules, a stylesheet and `index.html`, served as-is by
 Harper's `static` plugin at `/`. It has no build step and no dependencies, which is why it is
-JavaScript rather than TypeScript; `tsconfig.json` type-checks it with `allowJs`. Only `web/` is
-served: every other GET falls through to the API. The page's Content-Security-Policy allows only
-same-origin scripts, styles and requests, and it renders submitted text with `textContent` only.
+JavaScript rather than TypeScript. `npm run type-check` checks it against the DOM types through
+`tsconfig.web.json` (`checkJs`, with implicit `any` allowed, since it has few annotations). Only
+`web/` is served: every other GET falls through to the API. The page's Content-Security-Policy
+allows only same-origin scripts, styles and requests, and it renders submitted text with
+`textContent` only.
 
 - **Trends** charts each benchmark's median throughput by release for one machine profile and
   runtime major, with a band from the slowest to the fastest run. A benchmark whose workload changed
@@ -139,6 +141,7 @@ secrets custody. Locally and in tests they come from the process environment.
 | Name                         | Secret | Value                                                                                |
 | ---------------------------- | ------ | ------------------------------------------------------------------------------------ |
 | `GITHUB_APP_CLIENT_ID`       | no     | Client id of the HarperFast GitHub App (device flow enabled)                         |
+| `GITHUB_APP_SLUG`            | no     | Its slug, as in `github.com/apps/<slug>`; the CLI looks the App up by it             |
 | `GITHUB_APP_CLIENT_SECRET`   | yes    | Its client secret, for checking and revoking device-flow tokens                      |
 | `GITHUB_APP_PRIVATE_KEY`     | yes    | Its PEM private key, for installation tokens                                         |
 | `GITHUB_APP_INSTALLATION_ID` | no     | Its installation id on HarperFast (Organization Members: read; no repository access) |
@@ -172,7 +175,9 @@ exchange still has its global and per-account limits.
 
 1. Create the GitHub App, owned by the HarperFast organization and installed on it, with the device
    flow enabled, the organization permission Members: read, no repository access and no webhook.
-   This is the App production keeps for good: its client id is also `DEFAULT_GITHUB_CLIENT_ID` in
+   Make it public: the CLI looks it up by slug without signing in to name it before authorizing it
+   against a non-default server, and GitHub hides a private App from that lookup. This is the App
+   production keeps for good: its client id is also `DEFAULT_GITHUB_CLIENT_ID` in
    `benchmark/cli/src/config.ts`, and every published CLI keeps the one it was built with. Its
    client secret and private key belong only in the cluster's secrets store. If they were used
    anywhere else, such as for local testing, generate new ones for the cluster and delete the old
@@ -242,7 +247,7 @@ Work through these in order. Each gate must pass before the step after it.
 5. **Smoke test with the published CLI.** Set `BENCH_SUBMISSIONS=owners`, then, as an owner, use
    `npx @harperfast/rocksdb-js-bench@<published version>` with `ROCKSDB_JS_BENCH_URL` unset, so the
    CLI's own default server, GitHub App and suite manifest are what is exercised:
-   - `setup` completes the device flow and the token exchange without asking to confirm a client id;
+   - `setup` completes the device flow and the token exchange without asking to confirm the App;
    - `whoami` reports the owner as a member;
    - `run --version <v> --submit` stores a run;
    - `status` reports that run.

@@ -119,6 +119,7 @@ const quote = (value: string) => `'${value.replaceAll("'", `'\\''`)}'`;
 const settings: Record<string, string> = {
 	...(github && {
 		GITHUB_APP_CLIENT_ID: GITHUB_APP.clientId,
+		GITHUB_APP_SLUG: GITHUB_APP.slug,
 		GITHUB_APP_CLIENT_SECRET: GITHUB_APP.clientSecret,
 		GITHUB_APP_INSTALLATION_ID: GITHUB_APP.installationId,
 		GITHUB_APP_PRIVATE_KEY: github.privateKey,
@@ -132,9 +133,11 @@ const out = resolve(values.out);
 mkdirSync(out, { recursive: true });
 writeFileSync(
 	resolve(out, 'env.sh'),
-	Object.entries(settings)
-		.map(([name, value]) => `export ${name}=${quote(value)}`)
-		.join('\n') + '\n',
+	[
+		// A shell that sourced a mock run's file would otherwise keep sending Harper to that mock.
+		...(github ? [] : ['unset BENCH_GITHUB_API_URL BENCH_OWNERS']),
+		...Object.entries(settings).map(([name, value]) => `export ${name}=${quote(value)}`),
+	].join('\n') + '\n',
 	{ mode: 0o600 }
 );
 if (github) {
