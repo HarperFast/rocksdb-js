@@ -103,10 +103,17 @@ const npm = createServer(async (request, response) => {
 		response.end('{}');
 		return;
 	}
-	const upstream = await fetch(`${UPSTREAM}${url.pathname}${url.search}`, {
-		headers: { accept: request.headers.accept ?? 'application/json' },
-		redirect: 'manual',
-	});
+	let upstream: Response;
+	try {
+		upstream = await fetch(`${UPSTREAM}${url.pathname}${url.search}`, {
+			headers: { accept: request.headers.accept ?? 'application/json' },
+			redirect: 'manual',
+		});
+	} catch (error) {
+		response.writeHead(502, { 'content-type': 'text/plain' });
+		response.end(`npm could not be reached: ${(error as Error).message}`);
+		return;
+	}
 	response.writeHead(upstream.status, {
 		'content-type': upstream.headers.get('content-type') ?? 'application/octet-stream',
 	});
@@ -134,8 +141,13 @@ mkdirSync(out, { recursive: true });
 writeFileSync(
 	resolve(out, 'env.sh'),
 	[
-		// A shell that sourced a mock run's file would otherwise keep sending Harper to that mock.
-		...(github ? [] : ['unset BENCH_GITHUB_API_URL BENCH_OWNERS']),
+		// A shell that sourced a mock run's file would otherwise keep the mock's GitHub settings; the
+		// real App's settings are sourced after this file.
+		...(github
+			? []
+			: [
+					'unset BENCH_GITHUB_API_URL BENCH_OWNERS GITHUB_APP_CLIENT_ID GITHUB_APP_SLUG GITHUB_APP_CLIENT_SECRET GITHUB_APP_INSTALLATION_ID GITHUB_APP_PRIVATE_KEY',
+				]),
 		...Object.entries(settings).map(([name, value]) => `export ${name}=${quote(value)}`),
 	].join('\n') + '\n',
 	{ mode: 0o600 }

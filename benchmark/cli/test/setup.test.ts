@@ -578,6 +578,24 @@ describe('setupCommand', () => {
 		expect(process.listeners('SIGINT').filter((l) => !listening.has(l))).toEqual([]);
 	});
 
+	it('exits as cancelled, not declined, on Ctrl-C typed at a terminal prompt', async () => {
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		const events: string[] = [];
+		const input = Object.assign(new PassThrough(), {
+			isTTY: true,
+			setRawMode: (mode: boolean) => events.push(`raw ${mode}`),
+		});
+		const output = Object.assign(new PassThrough(), { isTTY: true });
+		vi.spyOn(process, 'exit').mockImplementation(((code: number) => {
+			events.push(`exit ${code}`);
+		}) as typeof process.exit);
+		const asked = confirm('Authorize? ', { input, output });
+		await vi.waitFor(() => expect(events).toContain('raw true'));
+		input.write('\x03');
+		await expect(asked).rejects.toThrow('Cancelled');
+		expect(events.indexOf('raw false')).toBeLessThan(events.indexOf('exit 130'));
+	});
+
 	it('treats input that ends before an answer as a decline', async () => {
 		const ask = (input: PassThrough) =>
 			confirm('Authorize? ', { input, output: new PassThrough() });

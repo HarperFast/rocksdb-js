@@ -76,6 +76,8 @@ export async function confirm(
 	const ended = new Error('Input ended');
 	rl.on('error', (error) => hangUp.abort(error));
 	rl.on('close', () => hangUp.abort(ended));
+	// In raw mode Ctrl-C reaches readline as a keypress, which would otherwise close it as ended input.
+	rl.on('SIGINT', () => exitForSignal('SIGINT'));
 	try {
 		// Readline puts a terminal in raw mode; closing it is what restores the terminal. The abort
 		// comes first so the signal is reported as a cancellation, not as the input ending.
@@ -183,8 +185,8 @@ export async function obtainToken(
 				`  ${app.name}${owner} (https://github.com/apps/${app.slug})`,
 				`  It can ${describePermissions(app.permissions)}.`,
 				'',
-				'Authorize it only if you trust that server; check ROCKSDB_JS_BENCH_URL if you did not',
-				'expect it.',
+				'That server receives the GitHub sign-in, and can use it as you with that App. Authorize',
+				'it only if you trust the server; check ROCKSDB_JS_BENCH_URL if you did not expect it.',
 				'',
 			].join('\n')
 		);

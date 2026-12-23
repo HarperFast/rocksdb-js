@@ -90,7 +90,9 @@ function select(id, label, options, onChange) {
 // Rebuilding the filters removes the control a keyboard user just changed.
 function refocus() {
 	const control = refocusId && document.getElementById(refocusId);
-	if (control) {
+	// Only when focus was lost with the rebuilt control, not moved elsewhere while loading.
+	const lost = !document.activeElement || document.activeElement === document.body;
+	if (control && lost) {
 		control.focus();
 		refocusId = undefined;
 	}
@@ -132,7 +134,7 @@ function selectionFilters(state, key, title) {
 		),
 		(key) => {
 			const [name, major] = key.split('-');
-			update({ runtime: { name, major: Number(major) } });
+			update({ profile: selection.profile.profileHash, runtime: { name, major: Number(major) } });
 		}
 	);
 	return { selection, controls: [profile, runtime] };

@@ -125,7 +125,8 @@ open http://localhost:9926/   # the dashboard
 ```
 
 With a real GitHub App, `npm run dev:stubs -- --tarball <tgz> --npm-only` starts only the npm
-stand-in, and `setup` signs in through the App's device flow as usual.
+stand-in, and `setup` signs in through the App's device flow as usual. Its `env.sh` unsets the
+mock's GitHub settings, so source it before the App's own settings.
 
 `AUTHENTICATION_AUTHORIZELOCAL=false` matters: Harper's default runs every loopback request as a
 super user, which would hide the API's own authorization. The two port flags matter too: a fresh
