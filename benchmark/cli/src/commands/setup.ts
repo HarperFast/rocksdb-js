@@ -212,6 +212,9 @@ export async function obtainToken(
 				].join('\n')
 			);
 		},
+		onPollFailure: (error) => {
+			console.error(`Could not reach GitHub (${error.message}); still waiting...`);
+		},
 	});
 	return createToken(
 		credentialsFor(serverUrl, undefined),

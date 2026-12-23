@@ -20,6 +20,8 @@ export interface DeviceCode {
 export interface DeviceFlowOptions {
 	/** Shows the user the code to enter; called once, before polling starts. */
 	onCode: (code: DeviceCode) => void;
+	/** Called on the first of a run of failed polls; polling continues until the code expires. */
+	onPollFailure?: (error: Error) => void;
 	fetch?: typeof fetch;
 	delay?: (ms: number) => Promise<unknown>;
 	now?: () => number;
@@ -53,6 +55,9 @@ async function postForm(
 		redirect: 'error',
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
+	if (response.status >= 500) {
+		throw new Error(`GitHub returned HTTP ${response.status} from ${url}`);
+	}
 	let body: unknown;
 	try {
 		body = JSON.parse(await response.text());
@@ -95,10 +100,11 @@ export async function deviceFlowToken(
 	}
 	const deadline = now() + code.expires_in * 1000;
 	let intervalMs = (isPositiveNumber(code.interval) ? code.interval : DEFAULT_INTERVAL_S) * 1000;
+	let waitMs = intervalMs;
 	options.onCode({ userCode: code.user_code, verificationUri: code.verification_uri });
 	let failure: Error | undefined;
 	for (;;) {
-		await delay(intervalMs);
+		await delay(Math.min(waitMs, Math.max(0, deadline - now())));
 		if (now() >= deadline) {
 			throw failure
 				? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
@@ -116,11 +122,16 @@ export async function deviceFlowToken(
 		} catch (error) {
 			// RFC 8628 §3.5: a failed poll backs off rather than ending the flow, since the user may
 			// already have entered the code.
+			const first = !failure;
 			failure = error instanceof Error ? error : new Error(String(error));
-			intervalMs = Math.max(intervalMs, Math.min(intervalMs * 2, MAX_BACKOFF_MS));
+			if (first) {
+				options.onPollFailure?.(failure);
+			}
+			waitMs = Math.max(waitMs, Math.min(waitMs * 2, MAX_BACKOFF_MS));
 			continue;
 		}
 		failure = undefined;
+		waitMs = intervalMs;
 		if (reply.error === undefined && isNonemptyString(reply.access_token)) {
 			return reply.access_token;
 		}
@@ -132,6 +143,7 @@ export async function deviceFlowToken(
 					intervalMs + SLOW_DOWN_MS,
 					isPositiveNumber(reply.interval) ? reply.interval * 1000 : 0
 				);
+				waitMs = intervalMs;
 				break;
 			case 'access_denied':
 				throw new Error('Authorization was declined on GitHub');

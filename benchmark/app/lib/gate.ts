@@ -4,7 +4,7 @@ export interface Gate {
 	run<T>(subject: string, work: () => Promise<T>): Promise<T>;
 }
 
-export interface GateLimits {
+interface GateLimits {
 	running: number;
 	queued: number;
 	/** Running plus queued tasks one subject may hold. */
@@ -25,8 +25,19 @@ function busy(): ApiError {
  */
 export function createGate(limits: GateLimits): Gate {
 	let running = 0;
-	const waiting: Array<() => void> = [];
+	const waiting: Array<{ deadline: number; admit: () => void; expire: () => void }> = [];
 	const held = new Map<string, number>();
+	/** Hands the slot to the next waiter still inside its bound; a timer can fire after its deadline. */
+	function release(): void {
+		for (let next = waiting.shift(); next; next = waiting.shift()) {
+			if (performance.now() < next.deadline) {
+				next.admit();
+				return;
+			}
+			next.expire();
+		}
+		running--;
+	}
 	return {
 		async run(subject, work) {
 			if ((held.get(subject) ?? 0) >= limits.perSubject) {
@@ -39,15 +50,22 @@ export function createGate(limits: GateLimits): Gate {
 			try {
 				if (running >= limits.running) {
 					await new Promise<void>((resolve, reject) => {
-						const admit = () => {
-							clearTimeout(timer);
-							resolve();
+						const waiter = {
+							deadline: performance.now() + limits.maxWaitMs,
+							admit: () => {
+								clearTimeout(timer);
+								resolve();
+							},
+							expire: () => {
+								clearTimeout(timer);
+								reject(busy());
+							},
 						};
 						const timer = setTimeout(() => {
-							waiting.splice(waiting.indexOf(admit), 1);
+							waiting.splice(waiting.indexOf(waiter), 1);
 							reject(busy());
 						}, limits.maxWaitMs);
-						waiting.push(admit);
+						waiting.push(waiter);
 					});
 				} else {
 					running++;
@@ -55,12 +73,7 @@ export function createGate(limits: GateLimits): Gate {
 				try {
 					return await work();
 				} finally {
-					const next = waiting.shift();
-					if (next) {
-						next();
-					} else {
-						running--;
-					}
+					release();
 				}
 			} finally {
 				const count = held.get(subject)! - 1;

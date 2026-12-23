@@ -67,6 +67,20 @@ suite('createGate', () => {
 		assert.strictEqual(await queued, 'next');
 	});
 
+	test('a waiter whose bound passed before its timer could run is refused at handoff', async () => {
+		const gate = createGate({ ...roomy, running: 1, queued: 2, maxWaitMs: 20 });
+		const blocker = deferred();
+		const holding = gate.run('x', () => blocker.promise);
+		const late = gate.run('x', async () => 'late');
+		// Hold the thread past the bound so the waiter's timer cannot fire before the slot frees.
+		const end = performance.now() + 40;
+		while (performance.now() < end) {}
+		blocker.resolve();
+		await holding;
+		await assert.rejects(late, isBusy);
+		assert.strictEqual(await gate.run('x', async () => 'free'), 'free');
+	});
+
 	test('one subject holds at most its share; others still queue', async () => {
 		const gate = createGate({ ...roomy, running: 1, queued: 5, perSubject: 2 });
 		const blocker = deferred();

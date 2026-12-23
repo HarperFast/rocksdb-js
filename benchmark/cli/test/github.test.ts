@@ -98,10 +98,32 @@ describe('deviceFlowToken', () => {
 			json({ access_token: 'ghu_token' }),
 		]);
 		const { clock, delay, now } = fakeClock();
+		const failures: string[] = [];
+		await expect(
+			deviceFlowToken('c', {
+				fetch,
+				delay,
+				now,
+				onCode: () => {},
+				onPollFailure: (error) => failures.push(error.message),
+			})
+		).resolves.toBe('ghu_token');
+		// Back to the base interval once a poll gets through; one report per run of failures.
+		expect(clock.waits).toEqual([5000, 10_000, 20_000, 5000]);
+		expect(failures).toEqual(['fetch failed']);
+	});
+
+	it('retries a 5xx even when its body is JSON with an error field', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			json({ error: 'server_error' }, 503),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
 		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).resolves.toBe(
 			'ghu_token'
 		);
-		expect(clock.waits).toEqual([5000, 10_000, 20_000, 20_000]);
+		expect(clock.waits).toEqual([5000, 10_000]);
 	});
 
 	it('caps the backoff and reports the last failure once the code expires', async () => {
@@ -113,7 +135,8 @@ describe('deviceFlowToken', () => {
 		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
 			'Could not reach GitHub before the code expired: fetch failed'
 		);
-		expect(clock.waits).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 60_000]);
+		// The last wait ends at expiry rather than sleeping the whole capped interval past it.
+		expect(clock.waits).toEqual([5000, 10_000, 20_000, 40_000, 60_000, 60_000, 5000]);
 		expect(calls).toHaveLength(7);
 	});
 
