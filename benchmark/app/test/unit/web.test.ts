@@ -1,6 +1,7 @@
 import {
 	bandPath,
 	formatNumber,
+	labelIndexes,
 	linearScale,
 	linePath,
 	nearestIndex,
@@ -28,6 +29,23 @@ function point(version: string, median: number) {
 }
 
 suite('chart helpers', () => {
+	test('axis labels include both endpoints without crowding the last one', () => {
+		assert.deepStrictEqual(labelIndexes(0), []);
+		assert.deepStrictEqual(labelIndexes(1), [0]);
+		assert.deepStrictEqual(labelIndexes(6), [0, 1, 2, 3, 4, 5]);
+		assert.deepStrictEqual(labelIndexes(32), [0, 6, 12, 19, 25, 31]);
+		for (let count = 2; count <= 200; count++) {
+			const indexes = labelIndexes(count);
+			assert.strictEqual(indexes[0], 0);
+			assert.strictEqual(indexes.at(-1), count - 1);
+			const every = Math.ceil(count / 6);
+			assert.ok(
+				indexes.slice(1).every((index, i) => index - indexes[i] >= every),
+				`${count}: ${indexes}`
+			);
+		}
+	});
+
 	test('ticks are round, cover the maximum and terminate at the edges of the number range', () => {
 		assert.deepStrictEqual(niceTicks(950), [0, 250, 500, 750, 1000]);
 		assert.deepStrictEqual(niceTicks(0), [0, 1]);

@@ -2,7 +2,8 @@ import { MAX_READ_RUNS, WINDOW_SELECT, type WindowRow } from '../lib/dashboard.t
 import type { ResultDocument } from '../lib/documents.ts';
 import type { TokenStore } from '../lib/exchange.ts';
 import type { CounterStore } from '../lib/rate-limit.ts';
-import { type RunRecord, visibleOrder } from '../lib/runs.ts';
+import { type RunRecord, statusOrder, statusPrefix, visibleOrder } from '../lib/runs.ts';
+import { MAX_STATUS_REQUEST_ROWS } from '../lib/status.ts';
 import type { ManifestCache, RunStore } from '../lib/submit.ts';
 import { isActive, type TokenRecord } from '../lib/tokens.ts';
 import type { StatusQuery } from '../shared/contract.ts';
@@ -143,7 +144,10 @@ export const tokenStore: TokenStore & {
 
 export const runStore: RunStore & {
 	get(id: string): Promise<RunRecord | undefined>;
-	setHidden(run: Pick<RunRecord, 'id' | 'submittedAt'>, hidden: boolean): Promise<void>;
+	setHidden(
+		run: Pick<RunRecord, 'id' | 'submittedAt' | 'githubId' | 'rocksdbJsVersion' | 'runtimeName'>,
+		hidden: boolean
+	): Promise<void>;
 	recent(context: Context): AsyncIterable<WindowRow>;
 	candidates(query: StatusQuery, version: string, context: Context): AsyncIterable<RunRecord>;
 } = {
@@ -169,7 +173,11 @@ export const runStore: RunStore & {
 		await inTransaction((context) =>
 			runs().patch(
 				run.id,
-				{ hidden, visibleOrder: visibleOrder(hidden, run.submittedAt, run.id) },
+				{
+					hidden,
+					visibleOrder: visibleOrder(hidden, run.submittedAt, run.id),
+					statusOrder: statusOrder(run, hidden),
+				},
 				context
 			)
 		);
@@ -189,30 +197,22 @@ export const runStore: RunStore & {
 			context
 		) as AsyncIterable<WindowRow>;
 	},
+	/**
+	 * One reverse range over the account's visible runs of this release and runtime; `readStatus`
+	 * applies the other filters and charges every row this yields, so the limit bounds the scan.
+	 */
 	candidates(query, version, context) {
-		const conditions: object[] = [
-			{ attribute: 'githubId', value: query.githubId },
-			{ attribute: 'rocksdbJsVersion', value: version },
-			{ attribute: 'runtimeName', value: query.runtime },
-			{ attribute: 'hidden', value: false },
-		];
-		if (query.mode === 'full') {
-			conditions.push({ attribute: 'suiteMode', value: 'full' });
-		}
-		if (query.runtimeMajor !== undefined) {
-			conditions.push({ attribute: 'runtimeMajor', value: query.runtimeMajor });
-		}
-		if (query.profileHash) {
-			conditions.push({ attribute: 'profileHash', value: query.profileHash });
-		}
 		return runs().search(
 			{
-				conditions,
-				sort: {
-					attribute: 'submittedAt',
-					descending: true,
-					next: { attribute: 'id', descending: true },
-				},
+				conditions: [
+					{
+						attribute: 'statusOrder',
+						comparator: 'starts_with',
+						value: statusPrefix(query.githubId, version, query.runtime),
+					},
+				],
+				sort: { attribute: 'statusOrder', descending: true },
+				limit: MAX_STATUS_REQUEST_ROWS + 1,
 			},
 			context
 		);

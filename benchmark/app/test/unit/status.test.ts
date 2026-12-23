@@ -210,6 +210,34 @@ describe('readStatus', () => {
 		);
 	});
 
+	test('counts the envelope and every missing release against the byte budget', async () => {
+		const results = Array.from({ length: 2000 }, (_, i) => ({
+			id: `${i}`.padStart(512, 'x'),
+			workloadHash: 'h'.repeat(64),
+			status: 'ok' as const,
+			stats: { hz: 1, rme: 1, p99: 1 },
+		}));
+		const entryBytes = (padding: number) => {
+			const padded = [
+				{ ...results[0], id: results[0].id + 'p'.repeat(padding) },
+				...results.slice(1),
+			];
+			const record = run('2.16.1', { rocksdbJsVersion: '2.16.1', results: padded });
+			return {
+				record,
+				bytes: Buffer.byteLength(JSON.stringify({ version: '2.16.1', run: runSummary(record) })),
+			};
+		};
+		// One match that alone sits just under the cap, then misses that push the body over it.
+		const { record } = entryBytes(MAX_STATUS_RESPONSE_BYTES - 64 - entryBytes(0).bytes);
+		const versions = ['2.16.1', ...Array.from({ length: 10 }, (_, i) => `2.${i}.0`)];
+		await assert.rejects(
+			status([record], { versions }),
+			(error) =>
+				error instanceof ApiError && error.statusCode === 422 && error.code === 'response-too-large'
+		);
+	});
+
 	test('the row budget spans every version of a request', async () => {
 		const half = MAX_STATUS_REQUEST_ROWS / 2;
 		const records = ['2.16.1', '2.15.0'].flatMap((version) => [

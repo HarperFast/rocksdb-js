@@ -54,8 +54,8 @@ of read cannot starve the other. When either cap cuts the window, the response s
 millisecond may be only partly included), and the page says how far back it reaches. Each read is
 fresh; the page loads the machine list once, so a machine whose last run was just hidden stays in
 the picker until a reload. Rows stored before the dashboard existed have no `visibleOrder` or
-per-result stats and never appear; resubmitting the same document returns the stored run as a
-duplicate, so it does not repair them.
+per-result stats and never appear, and rows without `statusOrder` are missing from `/status`;
+resubmitting the same document returns the stored run as a duplicate, so it does not repair them.
 
 ## Layout
 
@@ -230,9 +230,12 @@ Work through these in order. Each gate must pass before the step after it.
    addresses. If they are the same, the front end is hiding client addresses, and one client could
    spend every client's exchange and status allowance: stop and fix the front end first. Set the
    level back afterwards.
-3. **Publish the CLI.** Run `publish-benchmark-cli.yml`. It checks only that the CLI's default
-   server and GitHub App are well-formed, so the steps below are what prove them.
-4. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
+3. **Set the CLI's defaults.** In `benchmark/cli/src/config.ts`, set `DEFAULT_SERVER_URL` to the
+   production `https:` URL and `DEFAULT_GITHUB_CLIENT_ID` to the GitHub App's client id, and commit
+   the change.
+4. **Publish the CLI.** Run `publish-benchmark-cli.yml` on that revision. It checks only that the
+   CLI's default server and GitHub App are well-formed, so the steps below are what prove them.
+5. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
    fails every submit. Check, from the deployed network, the published suite's version document and
    its `dist.tarball` (the requests `fetchSuiteManifest` makes), and one rocksdb-js version document
    and one of its prebuild version documents (the first requests `verifyRelease` makes):
@@ -246,14 +249,14 @@ Work through these in order. Each gate must pass before the step after it.
 
    All four must answer `200`.
 
-5. **Smoke test with the published CLI.** Set `BENCH_SUBMISSIONS=owners`, then, as an owner, use
+6. **Smoke test with the published CLI.** Set `BENCH_SUBMISSIONS=owners`, then, as an owner, use
    `npx @harperfast/rocksdb-js-bench@<published version>` with `ROCKSDB_JS_BENCH_URL` unset, so the
    CLI's own default server, GitHub App and suite manifest are what is exercised:
    - `setup` completes the device flow and the token exchange without asking to confirm the App;
    - `whoami` reports the owner as a member;
    - `run --version <v> --submit` stores a run;
    - `status` reports that run.
-6. **Open submissions** with `BENCH_SUBMISSIONS=on`, once step 5 has proved the npm manifest path in
+7. **Open submissions** with `BENCH_SUBMISSIONS=on`, once step 6 has proved the npm manifest path in
    production.
 
 ### Recovering from a lost `--revoke-all` response

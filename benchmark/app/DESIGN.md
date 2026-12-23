@@ -42,3 +42,9 @@ disagrees rather than trusting it. `scanWindow` hands each row to the route's ac
 collecting the window: profiles keep per-profile counts, series keep three numbers per accepted
 result (at most `3 * MAX_READ_RESULTS`) and a response held under `MAX_SERIES_BYTES`, never the
 decoded rows.
+
+Status lookups follow the same rule with `statusOrder`: the account, release, runtime and visibility
+come before the `visibleOrder` fields, so `runStore.candidates` is one reverse range over a prefix
+that stops at `MAX_STATUS_REQUEST_ROWS + 1`. Profile, runtime major and mode are filtered in
+`readStatus` after the row is charged to that budget, never as search conditions. Both writers of
+`hidden` set `statusOrder` too.

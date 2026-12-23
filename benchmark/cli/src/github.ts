@@ -52,11 +52,24 @@ class GithubThrottled extends Error {
 	}
 }
 
+/** RFC 9110 §10.2.3: delay seconds or an HTTP-date; 0 when absent or unusable. */
+function parseRetryAfter(value: string | null, nowMs: number): number {
+	if (value === null) {
+		return 0;
+	}
+	if (/^\d+$/.test(value.trim())) {
+		return Number(value.trim()) * 1000;
+	}
+	const at = Date.parse(value);
+	return Number.isFinite(at) ? Math.max(0, at - nowMs) : 0;
+}
+
 /** GitHub answers device-flow errors with HTTP 200 and an `error` field, so both are returned. */
 async function postForm(
 	url: string,
 	fields: Record<string, string>,
-	doFetch: typeof fetch
+	doFetch: typeof fetch,
+	now: () => number = Date.now
 ): Promise<Record<string, unknown>> {
 	const response = await doFetch(url, {
 		method: 'POST',
@@ -71,10 +84,8 @@ async function postForm(
 	if (response.status === 429 || response.status >= 500) {
 		await response.body?.cancel().catch(() => {});
 		const message = `GitHub returned HTTP ${response.status} from ${url}`;
-		const retryAfterS = Number(response.headers.get('retry-after'));
-		throw isPositiveNumber(retryAfterS)
-			? new GithubThrottled(message, retryAfterS * 1000)
-			: new Error(message);
+		const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), now());
+		throw retryAfterMs > 0 ? new GithubThrottled(message, retryAfterMs) : new Error(message);
 	}
 	const Failure = response.ok ? Error : GithubRefusal;
 	let body: unknown;
@@ -147,7 +158,8 @@ export async function deviceFlowToken(
 			reply = await postForm(
 				ACCESS_TOKEN_URL,
 				{ client_id: clientId, device_code: code.device_code, grant_type: DEVICE_GRANT_TYPE },
-				doFetch
+				doFetch,
+				now
 			);
 		} catch (error) {
 			if (error instanceof GithubRefusal) {

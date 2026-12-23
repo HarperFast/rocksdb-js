@@ -32,6 +32,7 @@ export interface RunRecord {
 	hidden: boolean;
 	submittedAt: number;
 	visibleOrder: string;
+	statusOrder: string;
 }
 
 /**
@@ -43,6 +44,28 @@ export function visibleOrder(hidden: boolean, submittedAt: number, id: string): 
 	return `${hidden ? 0 : 1}:${String(submittedAt).padStart(15, '0')}:${id}`;
 }
 
+/** Every run of one account, release, runtime and visibility shares this `statusOrder` prefix. */
+export function statusPrefix(
+	githubId: number,
+	version: string,
+	runtime: string,
+	hidden: boolean = false
+): string {
+	return `${githubId}:${version}:${runtime}:${hidden ? 0 : 1}:`;
+}
+
+/**
+ * The status index key: like `visibleOrder`, but grouped by account, release and runtime first, so a
+ * status lookup is one reverse range over that group's visible runs that stops at its limit.
+ */
+export function statusOrder(
+	run: Pick<RunRecord, 'githubId' | 'rocksdbJsVersion' | 'runtimeName' | 'submittedAt' | 'id'>,
+	hidden: boolean
+): string {
+	const prefix = statusPrefix(run.githubId, run.rocksdbJsVersion, run.runtimeName, hidden);
+	return `${prefix}${String(run.submittedAt).padStart(15, '0')}:${run.id}`;
+}
+
 export function runRecord(
 	id: string,
 	githubId: number,
@@ -51,7 +74,7 @@ export function runRecord(
 	submittedAt: number
 ): RunRecord {
 	const { machine } = document;
-	return {
+	const record: Omit<RunRecord, 'statusOrder'> = {
 		id,
 		githubId,
 		login,
@@ -95,6 +118,7 @@ export function runRecord(
 		submittedAt,
 		visibleOrder: visibleOrder(false, submittedAt, id),
 	};
+	return { ...record, statusOrder: statusOrder(record, false) };
 }
 
 export function runSummary(record: RunRecord): RunSummary {

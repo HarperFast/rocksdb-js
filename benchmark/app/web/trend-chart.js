@@ -1,6 +1,7 @@
 import {
 	bandPath,
 	formatNumber,
+	labelIndexes,
 	linearScale,
 	linePath,
 	nearestIndex,
@@ -152,20 +153,16 @@ export function trendChart(benchmark) {
 			y2: HEIGHT - MARGIN.bottom,
 		})
 	);
-	const labelEvery = Math.max(1, Math.ceil(releases.length / 6));
-	releases.forEach((version, index) => {
-		if (index % labelEvery !== 0 && index !== releases.length - 1) {
-			return;
-		}
+	for (const index of labelIndexes(releases.length)) {
 		const label = svg('text', {
 			class: 'tick',
 			x: xs[index],
 			y: HEIGHT - MARGIN.bottom + 16,
 			'text-anchor': 'middle',
 		});
-		label.textContent = version;
+		label.textContent = releases[index];
 		chart.append(label);
-	});
+	}
 
 	lines.forEach((line, index) => {
 		const slot = `series-${index + 1}`;

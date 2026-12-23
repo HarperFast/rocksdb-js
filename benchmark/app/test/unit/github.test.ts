@@ -102,8 +102,10 @@ describe('GitHub client', () => {
 	});
 
 	test('a login that now belongs to another account is not a member', async () => {
-		github.accounts.set(1, { id: 1, login: 'alice', membership: 'none' });
+		// The mock resolves a login to its first holder, so the replacement goes in first.
+		github.accounts.clear();
 		github.accounts.set(9, { id: 9, login: 'alice', membership: 'active' });
+		github.accounts.set(1, { id: 1, login: 'alice', membership: 'none' });
 		assert.deepStrictEqual(await client().membership(1), { login: 'alice', member: false });
 	});
 

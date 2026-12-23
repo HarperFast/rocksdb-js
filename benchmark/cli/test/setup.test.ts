@@ -318,24 +318,26 @@ describe('installIssuedToken', () => {
 		expect(requests()).toEqual(['GET Bearer rjsb_new', 'DELETE Bearer rjsb_old']);
 	});
 
-	it.each([
-		['refused', () => json({ error: 'Invalid token', code: 'unauthorized' }, 401), 1, 'rjsb_old'],
-		[
-			'unconfirmed',
-			() => json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
-			0,
-			'rjsb_new',
-		],
-	])(
-		'keeps the replaced token valid when the new one is %s',
-		async (_, whoamiResponse, exitCode, saved) => {
-			const { result, warnings, requests } = install(whoamiResponse);
-			await expect(result).resolves.toBe(exitCode);
-			expect(savedToken(paths, serverUrl)).toBe(saved);
-			expect(warnings.join('\n')).toMatch(/not revoked: both stay valid/);
-			expect(requests()).toEqual(['GET Bearer rjsb_new']);
-		}
-	);
+	it('saves the replaced token again when the server refuses the new one', async () => {
+		const { result, warnings, requests } = install(() =>
+			json({ error: 'Invalid token', code: 'unauthorized' }, 401)
+		);
+		await expect(result).resolves.toBe(1);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_old');
+		expect(warnings.join('\n')).toMatch(/refused the new token .*previous token is saved again/);
+		expect(warnings.join('\n')).not.toMatch(/both stay valid/);
+		expect(requests()).toEqual(['GET Bearer rjsb_new']);
+	});
+
+	it('keeps both tokens valid when the new one is unconfirmed', async () => {
+		const { result, warnings, requests } = install(() =>
+			json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502)
+		);
+		await expect(result).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
+		expect(warnings.join('\n')).toMatch(/not revoked: both stay valid/);
+		expect(requests()).toEqual(['GET Bearer rjsb_new']);
+	});
 });
 
 describe('installToken', () => {
@@ -481,12 +483,14 @@ describe('setupCommand', () => {
 		confirm: async () => true,
 	});
 
-	it('--revoke-all asks the server to revoke every token and skips revoking the replaced one', async () => {
+	it('--revoke-all asks the server to revoke every token, then retires the replaced one in case it was another account', async () => {
 		saveCredentials(paths, 'rjsb_old', serverUrl.href);
 		const output: string[] = [];
+		const warnings: string[] = [];
 		vi.spyOn(console, 'log').mockImplementation((line) => output.push(String(line)));
-		const { fetch, calls } = routedFetch(
-			setupRoutes(() =>
+		vi.spyOn(console, 'warn').mockImplementation((line) => warnings.push(String(line)));
+		const { fetch, calls } = routedFetch({
+			...setupRoutes(() =>
 				json(
 					{
 						token: 'rjsb_new',
@@ -496,14 +500,20 @@ describe('setupCommand', () => {
 					},
 					201
 				)
-			)
-		);
+			),
+			// Same account: the exchange already revoked it.
+			'DELETE https://bench.example/api/v1/tokens/current': () =>
+				json({ error: 'Invalid token', code: 'unauthorized' }, 401),
+		});
 		await expect(setupCommand(paths, { revokeAll: true }, dependencies(fetch))).resolves.toBe(0);
 		const exchange = calls.find((call) => call.url.endsWith('/api/v1/tokens'))!;
 		expect(JSON.parse(exchange.body!).revokeExisting).toBe(true);
-		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+		expect(
+			calls.filter((call) => call.method === 'DELETE').map((call) => call.authorization)
+		).toEqual(['Bearer rjsb_old']);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
 		expect(output.join('\n')).toMatch(/signing out every machine/);
+		expect(warnings).toEqual([]);
 	});
 
 	it('--revoke-all keeps the issued token when the confirmation fails', async () => {

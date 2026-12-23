@@ -5,7 +5,7 @@ import {
 	startHarper,
 	killHarper,
 } from '@harperfast/integration-testing';
-import { cp, mkdir, mkdtemp, readFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -28,8 +28,8 @@ export const MAX_BODY_BYTES = 4 * 1024 * 1024;
  * Copies the app's sources and its production dependencies (what `npm install --omit=dev` would
  * install) into a fresh component directory, since Harper copies the fixture and follows symlinks.
  */
-async function buildComponent(): Promise<string> {
-	const dir = join(await mkdtemp(join(tmpdir(), 'bench-app-')), 'rocksdb-js-bench');
+async function buildComponent(root: string): Promise<string> {
+	const dir = join(root, 'rocksdb-js-bench');
 	await mkdir(dir);
 	for (const source of SOURCES) {
 		await cp(join(APP_DIR, source), join(dir, source), { recursive: true });
@@ -91,10 +91,15 @@ async function waitForSite(ctx: ContextWithHarper): Promise<void> {
 }
 
 export async function startSite(ctx: ContextWithHarper, options: SiteOptions): Promise<void> {
-	await setupHarperWithFixture(ctx, await buildComponent(), {
-		config: CONFIG,
-		env: siteEnv(options),
-	});
+	const root = await mkdtemp(join(tmpdir(), 'bench-app-'));
+	try {
+		await setupHarperWithFixture(ctx, await buildComponent(root), {
+			config: CONFIG,
+			env: siteEnv(options),
+		});
+	} finally {
+		await rm(root, { recursive: true, force: true });
+	}
 	await waitForSite(ctx);
 }
 

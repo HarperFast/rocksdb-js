@@ -1,4 +1,4 @@
-import { runRecord, runSummary, visibleOrder } from '../../lib/runs.ts';
+import { runRecord, runSummary, statusOrder, statusPrefix, visibleOrder } from '../../lib/runs.ts';
 import { resultDocument } from '../fixtures.ts';
 import assert from 'node:assert';
 import { suite, test } from 'node:test';
@@ -35,6 +35,33 @@ suite('runRecord', () => {
 			storage: { fsType: 'ext4', device: 'internal' },
 		});
 		assert.strictEqual(record.visibleOrder, visibleOrder(false, 1000, 'id'));
+		assert.strictEqual(record.statusOrder, statusOrder(record, false));
+	});
+});
+
+suite('statusOrder', () => {
+	const run = (id: string, submittedAt: number, extra: Record<string, unknown> = {}) => ({
+		githubId: 7,
+		rocksdbJsVersion: '2.1.0',
+		runtimeName: 'node' as const,
+		submittedAt,
+		id,
+		...extra,
+	});
+
+	test('groups visible runs of one account, release and runtime, newest first', () => {
+		const prefix = statusPrefix(7, '2.1.0', 'node');
+		const keys = [
+			statusOrder(run('a', 2), false),
+			statusOrder(run('a', 10), false),
+			statusOrder(run('b', 10), false),
+			statusOrder(run('z', 9_000_000_000_000), true),
+			statusOrder(run('a', 20, { rocksdbJsVersion: '2.1.00' }), false),
+			statusOrder(run('a', 20, { runtimeName: 'bun' }), false),
+			statusOrder(run('a', 20, { githubId: 70 }), false),
+		];
+		const matching = keys.filter((key) => key.startsWith(prefix));
+		assert.deepStrictEqual(matching.sort().reverse(), [keys[2], keys[1], keys[0]]);
 	});
 });
 

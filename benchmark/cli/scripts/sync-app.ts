@@ -43,9 +43,11 @@ if (check) {
 	}
 } else {
 	writeFileSync(schemaTarget, `${JSON.stringify(resultDocumentSchema, null, 2)}\n`);
-	const formatted = spawnSync('pnpm', ['exec', 'oxfmt', schemaTarget], {
+	// pnpm is a .cmd launcher on Windows, which needs a shell; a relative path needs no quoting.
+	const formatted = spawnSync('pnpm', ['exec', 'oxfmt', `benchmark/app/shared/${SCHEMA}`], {
 		cwd: repoRoot,
 		stdio: 'inherit',
+		shell: process.platform === 'win32',
 	});
 	if (formatted.status !== 0) {
 		throw new Error(`oxfmt failed on ${schemaTarget}`);

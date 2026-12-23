@@ -26,8 +26,8 @@ function positiveInteger(value: string, name: string): number {
 }
 
 /**
- * Rows one request reads across all its versions. The store applies every filter, so a release's
- * first row matches; the bound covers a store that does not.
+ * Rows one request reads across all its versions. The store narrows by account, release and runtime
+ * only, so rows the other filters refuse count too.
  */
 export const MAX_STATUS_REQUEST_ROWS = 5 * MAX_STATUS_VERSIONS;
 /** A summary can carry thousands of results, so the row budget alone does not bound the body. */
@@ -72,9 +72,8 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 }
 
 /**
- * The runs of `query.githubId` for one release on `query.runtime`, newest first. A store should leave
- * out every run `couldMatch` refuses; any it returns are skipped, though they still count against the
- * request's row budget.
+ * The visible runs of `query.githubId` for one release on `query.runtime`, newest first. Runs
+ * `couldMatch` refuses are skipped, though they still count against the request's row budget.
  */
 type RunCandidates = (query: StatusQuery, version: string) => AsyncIterable<RunRecord>;
 
@@ -109,7 +108,14 @@ export async function readStatus(
 ): Promise<StatusResponse> {
 	const runtime = { name: query.runtime, major: query.runtimeMajor };
 	let rows = 0;
-	let bytes = 0;
+	// The envelope and every entry, misses included, so the body cannot pass the cap.
+	let bytes = Buffer.byteLength(JSON.stringify({ releases: [] }));
+	const charge = (entry: StatusResponse['releases'][number]) => {
+		bytes += Buffer.byteLength(JSON.stringify(entry)) + 1;
+		if (bytes > MAX_STATUS_RESPONSE_BYTES) {
+			throw tooLarge();
+		}
+	};
 	const find = async (version: string): Promise<RunSummary | null> => {
 		for await (const record of candidates(query, version)) {
 			if (++rows > MAX_STATUS_REQUEST_ROWS) {
@@ -120,10 +126,6 @@ export async function readStatus(
 			}
 			const summary = runSummary(record);
 			if (runMatches(summary, version, query.mode, runtime)) {
-				bytes += Buffer.byteLength(JSON.stringify({ version, run: summary })) + 1;
-				if (bytes > MAX_STATUS_RESPONSE_BYTES) {
-					throw tooLarge();
-				}
 				return summary;
 			}
 		}
@@ -131,7 +133,9 @@ export async function readStatus(
 	};
 	const releases: StatusResponse['releases'] = [];
 	for (const version of query.versions) {
-		releases.push({ version, run: await find(version) });
+		const entry = { version, run: await find(version) };
+		charge(entry);
+		releases.push(entry);
 	}
 	return { releases };
 }

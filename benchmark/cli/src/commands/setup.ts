@@ -241,14 +241,16 @@ export function tokenName(host: string): string {
  * Saves a token the exchange just issued. The exchange already proved membership, and the server may
  * have revoked every other token in issuing it, so the token is saved before anything else can fail.
  * The token it replaced is revoked only once `whoami` accepts the new one; until then both stay
- * valid, and a refused new token fails the command.
+ * valid, and a refused new token fails the command. After `revokedAll` the replaced token is still
+ * revoked, since it may belong to another account, but never restored, since it may not.
  */
 export async function installIssuedToken(
 	paths: Paths,
 	serverUrl: URL,
 	issued: TokenResponse,
 	replaced: string | undefined,
-	doFetch?: typeof fetch
+	doFetch?: typeof fetch,
+	revokedAll: boolean = false
 ): Promise<number> {
 	saveCredentials(paths, issued.token, serverUrl.href);
 	console.log(`Saved the token for ${issued.login} to ${paths.configFile}`);
@@ -257,7 +259,7 @@ export async function installIssuedToken(
 		identity = await whoami(credentialsFor(serverUrl, issued.token), doFetch);
 	} catch (error) {
 		const refused = error instanceof ApiError && error.status === 401;
-		const restore = refused && replaced !== undefined && replaced !== issued.token;
+		const restore = refused && !revokedAll && replaced !== undefined && replaced !== issued.token;
 		if (restore) {
 			// The refused token is useless where it is saved; the replaced one still works.
 			saveCredentials(paths, replaced, serverUrl.href);
@@ -269,7 +271,7 @@ export async function installIssuedToken(
 					? `The server refused the new token (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it again.`
 					: `Warning: could not confirm the new token with the server (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
 		);
-		if (replaced && replaced !== issued.token) {
+		if (!refused && !revokedAll && replaced && replaced !== issued.token) {
 			console.warn(
 				'The token it replaced was not revoked: both stay valid until they expire. Run `rocksdb-js-bench setup` again if the new one keeps failing.'
 			);
@@ -412,13 +414,13 @@ export async function setupCommand(
 			}
 			return 1;
 		}
-		// --revoke-all already revoked the replaced token with every other one.
 		return installIssuedToken(
 			paths,
 			serverUrl,
 			issued,
-			options.revokeAll ? undefined : replaced,
-			dependencies.fetch
+			replaced,
+			dependencies.fetch,
+			options.revokeAll
 		);
 	}
 	const token = (await readStdin()).trim();

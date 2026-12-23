@@ -22,6 +22,8 @@ type Run @table {
 	submittedAt: Long @indexed
 	"Visible runs first, then submittedAt and id; the dashboard's window scan (lib/runs.ts visibleOrder)."
 	visibleOrder: String @indexed
+	"githubId, release, runtime, visibility, submittedAt and id; status lookups (lib/runs.ts statusOrder)."
+	statusOrder: String @indexed
 }
 
 type RunDocument @table {

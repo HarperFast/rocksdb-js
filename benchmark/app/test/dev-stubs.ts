@@ -12,6 +12,7 @@
  * `--npm-only`, `<out>/github-tokens`, the member's tokens. It keeps running until interrupted.
  */
 import { GITHUB_APP, integrityOf, startGithubMock } from './mocks.ts';
+import { randomBytes } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
@@ -67,10 +68,8 @@ function readPackageVersion(archive: Buffer): string {
 
 const github = values['npm-only'] ? undefined : await startGithubMock();
 // Each device-flow token is single-use, so a session needs several: one per `setup`.
-const githubTokens = Array.from(
-	{ length: 20 },
-	(_, index) => `ghu_dev${String(index).padStart(30, '0')}`
-);
+// Random per start: the site's local root remembers exchanged tokens across stub restarts.
+const githubTokens = Array.from({ length: 20 }, () => `ghu_dev${randomBytes(15).toString('hex')}`);
 if (github) {
 	github.accounts.set(githubId, { id: githubId, login: values.login, membership: 'active' });
 	for (const token of githubTokens) {

@@ -103,7 +103,7 @@ function navigate(state) {
 	render();
 }
 
-function selectionFilters(state, key, title) {
+function resolved(state, key) {
 	const selection = resolveSelection(
 		state[key],
 		profiles,
@@ -113,6 +113,20 @@ function selectionFilters(state, key, title) {
 	if (!selection) {
 		throw new Error('No machine has results');
 	}
+	return selection;
+}
+
+/** The state with both selections spelled out, so a link keeps showing what it showed when made. */
+function pinned(state) {
+	const pin = (key) => {
+		const { profile, runtime } = resolved(state, key);
+		return { profile: profile.profileHash, runtime };
+	};
+	return { ...state, a: pin('a'), b: pin('b') };
+}
+
+function selectionFilters(state, key, title) {
+	const selection = resolved(state, key);
 	const update = (change) => navigate({ ...state, [key]: { ...state[key], ...change } });
 	const profile = select(
 		`filter-${key}-profile`,
@@ -217,7 +231,8 @@ function compareTable(rows, labelA, labelB) {
 	return table;
 }
 
-async function renderCompare(state) {
+async function renderCompare(raw) {
+	const state = pinned(raw);
 	const a = selectionFilters(state, 'a', 'A ');
 	const b = selectionFilters(state, 'b', 'B ');
 	elements.filters.replaceChildren(...a.controls, ...b.controls);

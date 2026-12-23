@@ -80,6 +80,16 @@ export function bandPath(upper, lower) {
 	return `${linePath(upper)}L${linePath([...lower].reverse()).slice(1)}Z`;
 }
 
+/** Which of `count` categories get an axis label: the first, the last and evenly spaced ones between. */
+export function labelIndexes(count, maxIntervals = 6) {
+	const every = Math.max(1, Math.ceil(count / maxIntervals));
+	// Rounding the interval count down keeps neighbouring labels at least `every` apart.
+	const intervals = Math.floor((count - 1) / every);
+	return Array.from({ length: intervals + 1 }, (_, i) =>
+		Math.round((i * (count - 1)) / Math.max(1, intervals))
+	);
+}
+
 /** The index in `positions` closest to `x`. */
 export function nearestIndex(positions, x) {
 	let best = 0;
