@@ -172,16 +172,13 @@ export async function obtainToken(
 	dependencies: DeviceFlowDependencies = {},
 	revokeExisting = false
 ): Promise<TokenResponse> {
-	const defaults = dependencies.defaults ?? CONFIGURED_DEFAULTS;
-	const resolved = await resolveClientId(serverUrl, dependencies.fetch, defaults);
+	const resolved = await resolveClientId(
+		serverUrl,
+		dependencies.fetch,
+		dependencies.defaults ?? CONFIGURED_DEFAULTS
+	);
 	const { clientId } = resolved;
 	if (!resolved.pinned) {
-		// The default App's sign-in belongs to the default server only.
-		if (defaults.serverUrl && defaults.clientId === clientId) {
-			throw new AuthorizationDeclined(
-				`${serverUrl.origin} asks you to authorize the default results server's GitHub App; refusing, since its sign-in would go to ${serverUrl.origin}.`
-			);
-		}
 		// The name comes from GitHub, not from the server, which could claim any name.
 		const app = await githubApp(resolved.appSlug, dependencies.fetch);
 		if (app.clientId !== clientId) {

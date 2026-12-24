@@ -233,29 +233,6 @@ describe('obtainToken', () => {
 		]);
 	});
 
-	it("refuses the default server's App when another server names it, before any prompt", async () => {
-		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-		const confirm = vi.fn(async () => true);
-		const { fetch, calls } = routedFetch({
-			...deviceFlowRoutes('Iv1.pinned'),
-			'GET https://bench.example/api/v1/auth/github': () =>
-				json({ clientId: 'Iv1.pinned', appSlug: 'other-app' }),
-			[OTHER_APP_URL]: otherApp('Iv1.pinned'),
-		});
-		await expect(
-			obtainToken(serverUrl, {
-				fetch,
-				delay: async () => {},
-				defaults: { serverUrl: 'https://results.example', clientId: 'Iv1.pinned' },
-				interactive: true,
-				confirm,
-			})
-		).rejects.toThrow(/default results server's GitHub App/);
-		expect(confirm).not.toHaveBeenCalled();
-		expect(warn).not.toHaveBeenCalled();
-		expect(calls.map((call) => call.url)).toEqual(['https://bench.example/api/v1/auth/github']);
-	});
-
 	it('refuses an App whose client id is not the one the server gave', async () => {
 		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 		const confirm = vi.fn(async () => true);
