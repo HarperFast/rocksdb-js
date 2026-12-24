@@ -36,8 +36,8 @@ function html(name, className, text) {
 	return element;
 }
 
-function workloadName(line, index) {
-	return index === 0 ? 'Current workload' : `Earlier workload ${line.workloadHash.slice(0, 8)}`;
+function workloadName(line) {
+	return `Workload ${line.workloadHash.slice(0, 8)}`;
 }
 
 function tooltipRow(line, index, point) {
@@ -47,18 +47,13 @@ function tooltipRow(line, index, point) {
 	const detail = html(
 		'span',
 		'tooltip-detail',
-		`${workloadName(line, index)} · ${point.runs} run${point.runs === 1 ? '' : 's'} · range ${formatNumber(point.hz.min)}–${formatNumber(point.hz.max)} · rme ±${formatNumber(point.rme)}% · p99 ${formatNumber(point.p99)} ms`
+		`${workloadName(line)} · ${point.runs} run${point.runs === 1 ? '' : 's'} · range ${formatNumber(point.hz.min)}–${formatNumber(point.hz.max)} · rme ±${formatNumber(point.rme)}% · p99 ${formatNumber(point.p99)} ms`
 	);
 	row.append(value, detail);
 	return row;
 }
 
-function dataTable(benchmark) {
-	const releases = [
-		...new Set(benchmark.series.flatMap((line) => line.points.map((point) => point.version))),
-	].sort(compareVersions);
-	const details = html('details', 'chart-table');
-	details.append(html('summary', undefined, 'Table'));
+function pointsTable(benchmark) {
 	const table = html('table');
 	const head = html('tr');
 	for (const label of [
@@ -74,29 +69,38 @@ function dataTable(benchmark) {
 		head.append(html('th', undefined, label));
 	}
 	table.append(head);
-	for (const version of [...releases].reverse()) {
-		benchmark.series.forEach((line, index) => {
-			const point = line.points.find((candidate) => candidate.version === version);
-			if (!point) {
-				return;
-			}
-			const row = html('tr');
-			for (const cell of [
-				version,
-				workloadName(line, index),
-				formatNumber(point.hz.median),
-				formatNumber(point.hz.min),
-				formatNumber(point.hz.max),
-				String(point.runs),
-				formatNumber(point.rme),
-				formatNumber(point.p99),
-			]) {
-				row.append(html('td', undefined, cell));
-			}
-			table.append(row);
-		});
+	const rows = benchmark.series
+		.flatMap((line) => line.points.map((point) => ({ line, point })))
+		.sort((a, b) => compareVersions(b.point.version, a.point.version));
+	for (const { line, point } of rows) {
+		const row = html('tr');
+		for (const cell of [
+			point.version,
+			workloadName(line),
+			formatNumber(point.hz.median),
+			formatNumber(point.hz.min),
+			formatNumber(point.hz.max),
+			String(point.runs),
+			formatNumber(point.rme),
+			formatNumber(point.p99),
+		]) {
+			row.append(html('td', undefined, cell));
+		}
+		table.append(row);
 	}
-	details.append(table);
+	return table;
+}
+
+function dataTable(benchmark) {
+	const details = html('details', 'chart-table');
+	details.append(html('summary', undefined, 'Table'));
+	let built = false;
+	details.addEventListener('toggle', () => {
+		if (details.open && !built) {
+			built = true;
+			details.append(pointsTable(benchmark));
+		}
+	});
 	return details;
 }
 
@@ -209,7 +213,7 @@ export function trendChart(benchmark) {
 			const item = html('span', 'legend-item');
 			item.append(
 				html('span', `key series-${index + 1}`),
-				document.createTextNode(workloadName(line, index))
+				document.createTextNode(workloadName(line))
 			);
 			legend.append(item);
 		});

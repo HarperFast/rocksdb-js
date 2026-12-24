@@ -7,9 +7,8 @@ export const SUBMITTER_ROLE = 'bench_submitter';
 /** The role's permission as `roles.yaml` declares it and `list_users` reports it; keep them equal. */
 const SUBMITTER_PERMISSION = { super_user: false };
 const ATTEMPTS = 60;
-/** How long a check of the submitter user stands before the next token re-reads it. */
 export const SUBMITTER_RECHECK_MS = 60_000;
-/** How long a failed read of the submitter user stands, so one failure refuses tokens only briefly. */
+/** Shorter, so one failed read of the submitter user refuses tokens only briefly. */
 export const SUBMITTER_FAILED_RECHECK_MS = 5_000;
 
 interface ProvisionDeps {

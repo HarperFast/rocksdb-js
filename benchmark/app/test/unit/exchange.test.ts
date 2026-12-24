@@ -150,6 +150,16 @@ describe('exchangeToken', () => {
 		assert.deepStrictEqual(calls, ['check']);
 	});
 
+	test('a token GitHub could not verify is revoked, since its claim is spent', async () => {
+		deps.github.checkUserToken = async () => {
+			calls.push('check');
+			throw new UpstreamError('GitHub is down');
+		};
+		await assert.rejects(exchange(), UpstreamError);
+		assert.deepStrictEqual(calls, ['check', 'revoke']);
+		await assert.rejects(exchange(), refusedWith(409, 'token-reused'));
+	});
+
 	test('a non-member is refused and the GitHub token still revoked', async () => {
 		membership = { login: 'alice', member: false };
 		await assert.rejects(exchange(), refusedWith(403, 'not-a-member'));

@@ -4,7 +4,7 @@ type Run @table {
 	"SHA-256 of the GitHub id, a newline and the canonical JSON of the document."
 	id: ID @primaryKey
 	githubId: Long @indexed
-	"The submitter's login when the run was submitted."
+	"The login at submit time; a GitHub login can change."
 	login: String
 	profileHash: String
 	machineId: String

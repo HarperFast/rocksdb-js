@@ -73,9 +73,12 @@ async function readManifest(
 	version: string
 ): Promise<RuleManifest> {
 	const cached = await deps.manifests.get(version);
-	// Revalidated so a row an older validator admitted cannot fail every submit for its suite.
 	if (cached) {
-		return validateManifest(cached, version);
+		try {
+			return validateManifest(cached, version);
+		} catch {
+			// A row an older validator admitted is replaced from npm, which stays authoritative.
+		}
 	}
 	const fetched = await fetchSuiteManifest(deps.npm, version);
 	const manifest = validateManifest(fetched.manifest, version);

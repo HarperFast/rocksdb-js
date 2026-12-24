@@ -164,6 +164,53 @@ describe('deviceFlowToken', () => {
 		expect(calls).toHaveLength(2);
 	});
 
+	it.each([202, 204, 203])(
+		'treats an OAuth error on HTTP %i as a refusal rather than another poll',
+		async (status) => {
+			const { fetch, calls } = fakeFetch([
+				deviceCode(),
+				status === 204
+					? new Response(null, { status })
+					: json({ error: 'authorization_pending' }, status),
+			]);
+			const { delay, now } = fakeClock();
+			await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+				new RegExp(`HTTP ${status}`)
+			);
+			expect(calls).toHaveLength(2);
+		}
+	);
+
+	it('retries a rate-limited 403 after the time GitHub names', async () => {
+		const { fetch } = fakeFetch([
+			deviceCode(),
+			json({ message: 'API rate limit exceeded' }, 403, {
+				'x-ratelimit-remaining': '0',
+				'x-ratelimit-reset': String((5000 + 45_000) / 1000),
+			}),
+			json({ message: 'secondary rate limit' }, 403, { 'retry-after': '20' }),
+			json({ access_token: 'ghu_token' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).resolves.toBe(
+			'ghu_token'
+		);
+		expect(clock.waits).toEqual([5000, 45_000, 20_000]);
+	});
+
+	it('ends without another poll when a Retry-After outlasts the code', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode({ expires_in: 60 }),
+			json({ error: 'rate_limited' }, 429, { 'retry-after': '120' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
+			'Could not reach GitHub before the code expired: GitHub returned HTTP 429'
+		);
+		expect(clock.waits).toEqual([5000]);
+		expect(calls).toHaveLength(2);
+	});
+
 	it('stops on a 4xx that is not an OAuth error', async () => {
 		const { fetch, calls } = fakeFetch([deviceCode(), json({ message: 'Forbidden' }, 403)]);
 		const { delay, now } = fakeClock();
@@ -228,7 +275,7 @@ describe('deviceFlowToken', () => {
 		await expect(deviceFlowToken('c', { fetch, delay, now, onCode: () => {} })).rejects.toThrow(
 			/expired/
 		);
-		// Polled at 5 s and 10 s; the next wait reaches 15 s, past the 12 s lifetime.
+		// Polled at 5 s and 10 s; the third wait ends at the 12 s lifetime.
 		expect(calls).toHaveLength(3);
 	});
 

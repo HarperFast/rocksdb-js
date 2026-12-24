@@ -24,6 +24,7 @@ import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const serverUrl = new URL('https://bench.example');
+const EXCHANGED = `rjsb_${'N'.repeat(43)}`;
 
 interface Call {
 	method: string;
@@ -138,7 +139,7 @@ describe('obtainToken', () => {
 				json({ access_token: `ghu_for_${clientId}` }),
 			'POST https://bench.example/api/v1/tokens': () =>
 				json({
-					token: 'rjsb_new',
+					token: EXCHANGED,
 					expiresAt: '2027-03-01T00:00:00Z',
 					login: 'octo',
 					githubId: 7,
@@ -157,7 +158,7 @@ describe('obtainToken', () => {
 				delay: async () => {},
 				defaults: { serverUrl: serverUrl.href, clientId: 'Iv1.pinned' },
 			})
-		).resolves.toMatchObject({ token: 'rjsb_new', login: 'octo' });
+		).resolves.toMatchObject({ token: EXCHANGED, login: 'octo' });
 		const exchange = calls.find((call) => call.url.endsWith('/api/v1/tokens'))!;
 		expect(JSON.parse(exchange.body!)).toEqual({
 			githubToken: 'ghu_for_Iv1.pinned',
@@ -230,6 +231,29 @@ describe('obtainToken', () => {
 			'https://bench.example/api/v1/auth/github',
 			'https://api.github.com/apps/other-app',
 		]);
+	});
+
+	it("refuses the default server's App when another server names it, before any prompt", async () => {
+		const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+		const confirm = vi.fn(async () => true);
+		const { fetch, calls } = routedFetch({
+			...deviceFlowRoutes('Iv1.pinned'),
+			'GET https://bench.example/api/v1/auth/github': () =>
+				json({ clientId: 'Iv1.pinned', appSlug: 'other-app' }),
+			[OTHER_APP_URL]: otherApp('Iv1.pinned'),
+		});
+		await expect(
+			obtainToken(serverUrl, {
+				fetch,
+				delay: async () => {},
+				defaults: { serverUrl: 'https://results.example', clientId: 'Iv1.pinned' },
+				interactive: true,
+				confirm,
+			})
+		).rejects.toThrow(/default results server's GitHub App/);
+		expect(confirm).not.toHaveBeenCalled();
+		expect(warn).not.toHaveBeenCalled();
+		expect(calls.map((call) => call.url)).toEqual(['https://bench.example/api/v1/auth/github']);
 	});
 
 	it('refuses an App whose client id is not the one the server gave', async () => {
@@ -318,25 +342,57 @@ describe('installIssuedToken', () => {
 		expect(requests()).toEqual(['GET Bearer rjsb_new', 'DELETE Bearer rjsb_old']);
 	});
 
-	it('saves the replaced token again when the server refuses the new one', async () => {
+	it('keeps the previous token when the server refuses the new one', async () => {
 		const { result, warnings, requests } = install(() =>
 			json({ error: 'Invalid token', code: 'unauthorized' }, 401)
 		);
 		await expect(result).resolves.toBe(1);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_old');
-		expect(warnings.join('\n')).toMatch(/refused the new token .*previous token is saved again/);
-		expect(warnings.join('\n')).not.toMatch(/both stay valid/);
+		expect(warnings.join('\n')).toMatch(/refused the new token .*previous token stays saved/);
 		expect(requests()).toEqual(['GET Bearer rjsb_new']);
 	});
 
-	it('keeps both tokens valid when the new one is unconfirmed', async () => {
+	it('keeps the previous token and discards the new one when the server cannot confirm it', async () => {
 		const { result, warnings, requests } = install(() =>
 			json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502)
 		);
-		await expect(result).resolves.toBe(0);
+		await expect(result).resolves.toBe(1);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_old');
+		expect(warnings.join('\n')).toMatch(/previous token stays saved/);
+		expect(requests()).toEqual(['GET Bearer rjsb_new', 'DELETE Bearer rjsb_new']);
+	});
+
+	it('saves an unconfirmed token when there is no previous one', async () => {
+		const warnings: string[] = [];
+		vi.spyOn(console, 'warn').mockImplementation((line) => warnings.push(String(line)));
+		const { fetch, calls } = routedFetch({
+			'GET https://bench.example/api/v1/whoami': () =>
+				json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+		});
+		await expect(installIssuedToken(paths, serverUrl, issued, undefined, fetch)).resolves.toBe(0);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
-		expect(warnings.join('\n')).toMatch(/not revoked: both stay valid/);
-		expect(requests()).toEqual(['GET Bearer rjsb_new']);
+		expect(warnings.join('\n')).toMatch(/could not confirm the new token/);
+		expect(calls).toHaveLength(1);
+	});
+
+	it('after --revoke-all, saves the previous token again and leaves it unrevoked when the new one is refused', async () => {
+		saveCredentials(paths, 'rjsb_old', serverUrl.href);
+		const warnings: string[] = [];
+		vi.spyOn(console, 'warn').mockImplementation((line) => warnings.push(String(line)));
+		const { fetch, calls } = routedFetch({
+			'GET https://bench.example/api/v1/whoami': () =>
+				json({ error: 'Invalid token', code: 'unauthorized' }, 401),
+			'DELETE https://bench.example/api/v1/tokens/current': () =>
+				new Response(null, { status: 204 }),
+		});
+		await expect(
+			installIssuedToken(paths, serverUrl, issued, 'rjsb_old', fetch, true)
+		).resolves.toBe(1);
+		expect(savedToken(paths, serverUrl)).toBe('rjsb_old');
+		expect(warnings.join('\n')).toMatch(/previous token is saved again/);
+		expect(calls.map((call) => `${call.method} ${call.authorization}`)).toEqual([
+			'GET Bearer rjsb_new',
+		]);
 	});
 });
 
@@ -493,7 +549,7 @@ describe('setupCommand', () => {
 			...setupRoutes(() =>
 				json(
 					{
-						token: 'rjsb_new',
+						token: EXCHANGED,
 						expiresAt: '2027-03-01T00:00:00Z',
 						login: 'octo',
 						githubId: 7,
@@ -511,7 +567,7 @@ describe('setupCommand', () => {
 		expect(
 			calls.filter((call) => call.method === 'DELETE').map((call) => call.authorization)
 		).toEqual(['Bearer rjsb_old']);
-		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
+		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
 		expect(output.join('\n')).toMatch(/signing out every machine/);
 		expect(warnings).toEqual([]);
 	});
@@ -523,7 +579,7 @@ describe('setupCommand', () => {
 		const { fetch, calls } = routedFetch({
 			...setupRoutes(() =>
 				json(
-					{ token: 'rjsb_new', expiresAt: '2027-03-01T00:00:00Z', login: 'octo', githubId: 7 },
+					{ token: EXCHANGED, expiresAt: '2027-03-01T00:00:00Z', login: 'octo', githubId: 7 },
 					201
 				)
 			),
@@ -533,7 +589,7 @@ describe('setupCommand', () => {
 				new Response(null, { status: 204 }),
 		});
 		await expect(setupCommand(paths, { revokeAll: true }, dependencies(fetch))).resolves.toBe(0);
-		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
+		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
 		// Another account's token: still revoked, as --revoke-all asked.
 		expect(
 			calls.filter((call) => call.method === 'DELETE').map((call) => call.authorization)

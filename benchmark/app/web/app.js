@@ -236,6 +236,10 @@ function compareTable(rows, labelA, labelB) {
 
 async function renderCompare(raw) {
 	const state = pinned(raw);
+	const search = stateToSearch(state);
+	if (search !== location.search) {
+		history.replaceState(null, '', `${location.pathname}${search}`);
+	}
 	const a = selectionFilters(state, 'a', 'A ');
 	const b = selectionFilters(state, 'b', 'B ');
 	elements.filters.replaceChildren(...a.controls, ...b.controls);

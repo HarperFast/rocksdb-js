@@ -19,9 +19,9 @@ function busy(): ApiError {
 /**
  * Runs at most `running` tasks at once and queues up to `queued` more for at most `maxWaitMs`; past
  * either it refuses with 503. Work on one thread gains no throughput from overlapping, only peak
- * memory, so this bounds a burst's memory without slowing a steady stream. The wait bound keeps
- * requests a client has abandoned from holding the queue, and the per-subject bound keeps one client
- * from holding all of it.
+ * memory, so this bounds a burst's memory without slowing a steady stream. The wait bound limits how
+ * long a request its client abandoned can hold a queue slot, and the per-subject bound keeps one
+ * client from holding all of it.
  */
 export function createGate(limits: GateLimits): Gate {
 	let running = 0;

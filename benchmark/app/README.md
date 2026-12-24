@@ -48,8 +48,11 @@ The scan walks the indexed `visibleOrder` key newest first, so a read costs at m
 however many runs are stored. A series response is also capped at 4 MiB, by whole runs. Each worker
 thread runs two reads at once and queues 32 more for up to 5 s, at most four per client address
 (requests with no address count as one address); past that a read answers 503 `busy` without
-spending its quota. `GET /status` has its own gate with the same limits, so a burst of either kind
-of read cannot starve the other. When either cap cuts the window, the response says
+spending its quota. `GET /status` has its own admission queue with the same limits, so a burst of
+either kind of read cannot take the other's slots, though both share the CPU. The limits are per
+thread, so a node with N worker threads (Harper's `threads.count`) can hold 4N windows or status
+bodies in memory at once and give one address up to 4N tickets of each kind; size the node's memory
+for that, or lower the thread count. When either cap cuts the window, the response says
 `truncated: true` and `coveredFrom` names the oldest run it includes (runs submitted in that same
 millisecond may be only partly included), and the page says how far back it reaches. Each read is
 fresh; the page loads the machine list once, so a machine whose last run was just hidden stays in
@@ -237,18 +240,31 @@ Work through these in order. Each gate must pass before the step after it.
 4. **Publish the CLI.** Run `publish-benchmark-cli.yml` on that revision. It checks only that the
    CLI's default server and GitHub App are well-formed, so the steps below are what prove them.
 5. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
-   fails every submit. Check, from the deployed network, the published suite's version document and
-   its `dist.tarball` (the requests `fetchSuiteManifest` makes), and one rocksdb-js version document
-   and one of its prebuild version documents (the first requests `verifyRelease` makes):
+   fails that submit. From the deployed network, check the published suite's version document and
+   its `dist.tarball` (the requests `fetchSuiteManifest` makes):
 
    ```sh
    curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js-bench/<suite version>' | head -1
    curl -sS -i --max-redirs 0 '<dist.tarball from that document>' | head -1
-   curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js/<rocksdb-js version>' | head -1
-   curl -sS -i --max-redirs 0 'https://registry.npmjs.org/@harperfast%2frocksdb-js-linux-x64-glibc/<rocksdb-js version>' | head -1
    ```
 
-   All four must answer `200`.
+   Then check what `verifyRelease` reads, for the newest rocksdb-js release and the suite's oldest
+   (`MINIMUM_VERSION` in `benchmark/cli/src/features.ts`), across every prebuild package:
+
+   ```sh
+   for v in <newest version> <minimum version>; do
+     for p in '' -darwin-arm64 -darwin-x64 -linux-arm64-glibc -linux-arm64-musl \
+       -linux-x64-glibc -linux-x64-musl -win32-arm64 -win32-x64; do
+       echo "== rocksdb-js$p@$v"
+       curl -sS --max-redirs 0 -w '\n%{http_code}\n' "https://registry.npmjs.org/@harperfast%2frocksdb-js$p/$v"
+     done
+   done
+   ```
+
+   Every request must answer `200`. Each document must have the requested `name` and `version`,
+   `dist.integrity` and `dist.tarball`. The package without a suffix must list all eight prebuilds
+   in `optionalDependencies`. Each prebuild must declare its platform in `os` and `cpu`, and each
+   Linux one its `glibc` or `musl` in `libc`.
 
 6. **Smoke test with the published CLI.** Set `BENCH_SUBMISSIONS=owners`, then, as an owner, use
    `npx @harperfast/rocksdb-js-bench@<published version>` with `ROCKSDB_JS_BENCH_URL` unset, so the

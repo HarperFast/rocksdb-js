@@ -109,6 +109,11 @@ interface ClientIdDefaults {
 	clientId: string | undefined;
 }
 
+const CONFIGURED_DEFAULTS: ClientIdDefaults = {
+	serverUrl: DEFAULT_SERVER_URL,
+	clientId: DEFAULT_GITHUB_CLIENT_ID,
+};
+
 /**
  * The GitHub App to authorize: pinned for the default server, otherwise named by the server itself,
  * which then also gives the App's slug.
@@ -116,7 +121,7 @@ interface ClientIdDefaults {
 export async function resolveClientId(
 	serverUrl: URL,
 	doFetch?: typeof fetch,
-	defaults: ClientIdDefaults = { serverUrl: DEFAULT_SERVER_URL, clientId: DEFAULT_GITHUB_CLIENT_ID }
+	defaults: ClientIdDefaults = CONFIGURED_DEFAULTS
 ): Promise<
 	{ clientId: string; pinned: true } | { clientId: string; pinned: false; appSlug: string }
 > {
@@ -167,9 +172,16 @@ export async function obtainToken(
 	dependencies: DeviceFlowDependencies = {},
 	revokeExisting = false
 ): Promise<TokenResponse> {
-	const resolved = await resolveClientId(serverUrl, dependencies.fetch, dependencies.defaults);
+	const defaults = dependencies.defaults ?? CONFIGURED_DEFAULTS;
+	const resolved = await resolveClientId(serverUrl, dependencies.fetch, defaults);
 	const { clientId } = resolved;
 	if (!resolved.pinned) {
+		// The default App's sign-in belongs to the default server only.
+		if (defaults.serverUrl && defaults.clientId === clientId) {
+			throw new AuthorizationDeclined(
+				`${serverUrl.origin} asks you to authorize the default results server's GitHub App; refusing, since its sign-in would go to ${serverUrl.origin}.`
+			);
+		}
 		// The name comes from GitHub, not from the server, which could claim any name.
 		const app = await githubApp(resolved.appSlug, dependencies.fetch);
 		if (app.clientId !== clientId) {
@@ -238,11 +250,11 @@ export function tokenName(host: string): string {
 }
 
 /**
- * Saves a token the exchange just issued. The exchange already proved membership, and the server may
- * have revoked every other token in issuing it, so the token is saved before anything else can fail.
- * The token it replaced is revoked only once `whoami` accepts the new one; until then both stay
- * valid, and a refused new token fails the command. After `revokedAll` the replaced token is still
- * revoked, since it may belong to another account, but never restored, since it may not.
+ * Installs a token the exchange just issued. An ordinary rotation saves it only once `whoami` accepts
+ * it, so a refusal or an unreachable server leaves the working token saved. After `revokedAll` the
+ * server has revoked every token of the account, so the new one is saved first; the replaced token
+ * may be another account's, so it is retired once the new one is accepted or merely unconfirmed, and
+ * saved again if the new one is refused.
  */
 export async function installIssuedToken(
 	paths: Paths,
@@ -252,44 +264,65 @@ export async function installIssuedToken(
 	doFetch?: typeof fetch,
 	revokedAll: boolean = false
 ): Promise<number> {
-	saveCredentials(paths, issued.token, serverUrl.href);
-	console.log(`Saved the token for ${issued.login} to ${paths.configFile}`);
+	const previous = replaced !== undefined && replaced !== issued.token ? replaced : undefined;
+	const saveIssued = () => {
+		saveCredentials(paths, issued.token, serverUrl.href);
+		console.log(`Saved the token for ${issued.login} to ${paths.configFile}`);
+	};
+	if (revokedAll || previous === undefined) {
+		saveIssued();
+	}
 	let identity;
 	try {
 		identity = await whoami(credentialsFor(serverUrl, issued.token), doFetch);
 	} catch (error) {
-		const refused = error instanceof ApiError && error.status === 401;
-		const restore = refused && !revokedAll && replaced !== undefined && replaced !== issued.token;
-		if (restore) {
-			// The refused token is useless where it is saved; the replaced one still works.
-			saveCredentials(paths, replaced, serverUrl.href);
-		}
-		console.warn(
-			restore
-				? `The server refused the new token (${(error as Error).message}); the previous token is saved again.`
-				: refused
-					? `The server refused the new token (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it again.`
-					: `Warning: could not confirm the new token with the server (${(error as Error).message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
-		);
-		if (!refused && !revokedAll && replaced && replaced !== issued.token) {
-			console.warn(
-				'The token it replaced was not revoked: both stay valid until they expire. Run `rocksdb-js-bench setup` again if the new one keeps failing.'
-			);
+		const message = (error as Error).message;
+		if (error instanceof ApiError && error.status === 401) {
+			if (previous === undefined) {
+				console.warn(
+					`The server refused the new token (${message}); it is saved, and \`rocksdb-js-bench whoami\` checks it again.`
+				);
+			} else if (revokedAll) {
+				saveCredentials(paths, previous, serverUrl.href);
+				console.warn(
+					`The server refused the new token (${message}); the previous token is saved again, though --revoke-all revoked it if it was this account's.`
+				);
+			} else {
+				console.warn(
+					`The server refused the new token (${message}); the previous token stays saved.`
+				);
+			}
+			return 1;
 		}
 		if (revokedAll) {
-			// The user asked for every token gone; the replaced one may be another account's.
-			await retire(serverUrl, issued.token, replaced, doFetch);
-		} else {
-			warnEnvironmentToken();
+			console.warn(
+				`Warning: could not confirm the new token with the server (${message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
+			);
+			await retire(serverUrl, issued.token, previous, doFetch);
+			return 0;
 		}
-		return refused ? 1 : 0;
+		if (previous !== undefined) {
+			console.warn(
+				`Could not confirm the new token with the server (${message}); the previous token stays saved. Run \`rocksdb-js-bench setup\` again once the server is reachable.`
+			);
+			await discard(serverUrl, issued.token, doFetch);
+			return 1;
+		}
+		console.warn(
+			`Warning: could not confirm the new token with the server (${message}); it is saved, and \`rocksdb-js-bench whoami\` checks it later.`
+		);
+		warnEnvironmentToken();
+		return 0;
+	}
+	if (!revokedAll && previous !== undefined) {
+		saveIssued();
 	}
 	if (!identity.member) {
 		console.warn(
 			`Warning: the server no longer reports ${identity.login} as a HarperFast member; submissions will be refused.`
 		);
 	}
-	await retire(serverUrl, issued.token, replaced, doFetch);
+	await retire(serverUrl, issued.token, previous, doFetch);
 	return 0;
 }
 
@@ -346,6 +379,15 @@ async function retire(
 		}
 	}
 	warnEnvironmentToken();
+}
+
+/** Best effort: a new token that was never saved is revoked, or it expires unused. */
+async function discard(serverUrl: URL, token: string, doFetch: typeof fetch | undefined) {
+	try {
+		await revokeToken(credentialsFor(serverUrl, token), doFetch);
+	} catch {
+		console.warn('The unsaved new token could not be revoked either; it expires unused.');
+	}
 }
 
 function warnEnvironmentToken(): void {

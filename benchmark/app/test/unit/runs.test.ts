@@ -42,6 +42,24 @@ suite('runRecord', () => {
 	});
 });
 
+suite('visibleOrder', () => {
+	test('a visibility prefix, the zero-padded time, then the id', () => {
+		assert.strictEqual(visibleOrder(false, 1000, 'abc'), '1:000000000001000:abc');
+		assert.strictEqual(visibleOrder(true, 1000, 'abc'), '0:000000000001000:abc');
+		assert.strictEqual(
+			runRecord('id', 7, 'alice', resultDocument(), 1000).visibleOrder,
+			'1:000000000001000:id'
+		);
+	});
+
+	test('runs submitted at the same time order by id', () => {
+		assert.deepStrictEqual(
+			[visibleOrder(false, 1000, 'b'), visibleOrder(false, 1000, 'a')].sort(),
+			['1:000000000001000:a', '1:000000000001000:b']
+		);
+	});
+});
+
 suite('statusKeys', () => {
 	const run = (id: string, submittedAt: number, extra: Record<string, unknown> = {}) => ({
 		githubId: 7,

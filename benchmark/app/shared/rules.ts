@@ -109,7 +109,7 @@ export function runtimeMajor(runtimeVersion: string): number | undefined {
 	return major === undefined ? undefined : Number(major);
 }
 
-export function matchesRuntimeMajor(runtimeVersion: string, runtime: RuntimeFilter): boolean {
+function matchesRuntimeMajor(runtimeVersion: string, runtime: RuntimeFilter): boolean {
 	return runtime.major === undefined || runtimeMajor(runtimeVersion) === runtime.major;
 }
 

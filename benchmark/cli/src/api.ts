@@ -13,7 +13,7 @@ import {
 	type StatusQuery,
 	type StatusResponse,
 	type SubmitResponse,
-	TOKEN_PREFIX,
+	TOKEN_PATTERN,
 	type TokenRequest,
 	type TokenResponse,
 	type WhoamiResponse,
@@ -287,7 +287,6 @@ export function githubAuth(
 	});
 }
 
-/** Exchanges a GitHub device-flow user token for a submit token. */
 export function createToken(
 	credentials: Credentials,
 	body: TokenRequest,
@@ -297,8 +296,7 @@ export function createToken(
 		validate: (value) =>
 			isRecord(value) &&
 			typeof value.token === 'string' &&
-			value.token.startsWith(TOKEN_PREFIX) &&
-			value.token.length > TOKEN_PREFIX.length &&
+			TOKEN_PATTERN.test(value.token) &&
 			isNonemptyString(value.expiresAt) &&
 			Number.isFinite(Date.parse(value.expiresAt)) &&
 			isNonemptyString(value.login) &&

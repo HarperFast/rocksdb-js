@@ -386,7 +386,7 @@ describe('runStatus', () => {
 
 describe('tokens', () => {
 	const issued = {
-		token: 'rjsb_abc',
+		token: `rjsb_${'A'.repeat(43)}`,
 		expiresAt: '2027-03-01T00:00:00Z',
 		login: 'octo',
 		githubId: 7,
@@ -430,6 +430,9 @@ describe('tokens', () => {
 	it.each([
 		{ ...issued, token: 'ghu_notours' },
 		{ ...issued, token: 'rjsb_' },
+		{ ...issued, token: 'rjsb_abc' },
+		{ ...issued, token: `rjsb_${'A'.repeat(42)}\n` },
+		{ ...issued, token: `rjsb_${'A'.repeat(44)}` },
 		{ ...issued, expiresAt: 'soon' },
 		{ ...issued, githubId: 0 },
 		{ ...issued, login: '' },

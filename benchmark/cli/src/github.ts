@@ -64,6 +64,14 @@ function parseRetryAfter(value: string | null, nowMs: number): number {
 	return Number.isFinite(at) ? Math.max(0, at - nowMs) : 0;
 }
 
+/** `x-ratelimit-reset` is the epoch second the quota refills; 0 when absent or unusable. */
+function parseRateLimitReset(value: string | null, nowMs: number): number {
+	const reset = Number(value);
+	return value !== null && Number.isFinite(reset) && reset > 0
+		? Math.max(0, reset * 1000 - nowMs)
+		: 0;
+}
+
 /** GitHub answers device-flow errors with HTTP 200 and an `error` field, so both are returned. */
 async function postForm(
 	url: string,
@@ -81,13 +89,19 @@ async function postForm(
 		redirect: 'error',
 		signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
 	});
-	if (response.status === 429 || response.status >= 500) {
+	// A 403 is a rate limit, not a refusal, when it says so: Retry-After or an exhausted quota.
+	const rateLimited =
+		response.status === 403 &&
+		(response.headers.has('retry-after') || response.headers.get('x-ratelimit-remaining') === '0');
+	if (response.status === 429 || response.status >= 500 || rateLimited) {
 		await response.body?.cancel().catch(() => {});
 		const message = `GitHub returned HTTP ${response.status} from ${url}`;
-		const retryAfterMs = parseRetryAfter(response.headers.get('retry-after'), now());
+		const retryAfterMs =
+			parseRetryAfter(response.headers.get('retry-after'), now()) ||
+			parseRateLimitReset(response.headers.get('x-ratelimit-reset'), now());
 		throw retryAfterMs > 0 ? new GithubThrottled(message, retryAfterMs) : new Error(message);
 	}
-	const Failure = response.ok ? Error : GithubRefusal;
+	const Failure = response.status === 200 ? Error : GithubRefusal;
 	let body: unknown;
 	try {
 		body = JSON.parse(await response.text());
@@ -97,7 +111,7 @@ async function postForm(
 	// OAuth errors come with HTTP 200 or 400; any other status is not one, whatever its body says.
 	if (
 		!isRecord(body) ||
-		(!response.ok && !(response.status === 400 && typeof body.error === 'string'))
+		(response.status !== 200 && !(response.status === 400 && typeof body.error === 'string'))
 	) {
 		throw new Failure(
 			`GitHub returned an unexpected response (HTTP ${response.status}) from ${url}`
@@ -140,18 +154,24 @@ export async function deviceFlowToken(
 	options.onCode({ userCode: code.user_code, verificationUri: code.verification_uri });
 	let failure: Error | undefined;
 	let retryAfterMs = 0;
+	const expired = () =>
+		failure
+			? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
+					cause: failure,
+				})
+			: new Error('The GitHub code expired before it was authorized; run setup again');
 	for (;;) {
 		const remainingMs = Math.max(0, deadline - now());
+		// GitHub's retry floor holds even if the clock steps back, so one that outlasts the code ends it.
+		if (retryAfterMs >= remainingMs && retryAfterMs > 0) {
+			throw expired();
+		}
 		// A backed-off wait still leaves room for one more poll before the code expires.
 		const backoffMs = Math.min(waitMs, Math.max(intervalMs, remainingMs - intervalMs));
 		await delay(Math.min(Math.max(backoffMs, retryAfterMs), remainingMs));
 		retryAfterMs = 0;
 		if (now() >= deadline) {
-			throw failure
-				? new Error(`Could not reach GitHub before the code expired: ${failure.message}`, {
-						cause: failure,
-					})
-				: new Error('The GitHub code expired before it was authorized; run setup again');
+			throw expired();
 		}
 		let reply: Record<string, unknown>;
 		try {

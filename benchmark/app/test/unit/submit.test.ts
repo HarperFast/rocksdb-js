@@ -203,7 +203,29 @@ describe('loadManifest', () => {
 		);
 	});
 
-	test('refuses a cached manifest an older validator admitted', async () => {
+	test('replaces a cached manifest an older validator admitted from the registry', async () => {
+		const npm = await startNpmMock();
+		try {
+			const manifests = memoryManifests();
+			await manifests.put(
+				SUITE_VERSION,
+				{ ...suiteManifest(), minimumVersion: '02.0.0' },
+				'sha512-x',
+				1
+			);
+			const client = createNpmClient(new URL(npm.url));
+			assert.deepStrictEqual(
+				await loadManifest({ npm: client, manifests, now: () => 2 }, SUITE_VERSION),
+				suiteManifest()
+			);
+			assert.deepStrictEqual(await manifests.get(SUITE_VERSION), suiteManifest());
+			assert.strictEqual(npm.calls.filter((call) => call.endsWith('.tgz')).length, 1);
+		} finally {
+			await npm.close();
+		}
+	});
+
+	test('refuses when the registry cannot replace an invalid cached manifest', async () => {
 		const manifests = memoryManifests();
 		await manifests.put(
 			SUITE_VERSION,
@@ -212,7 +234,7 @@ describe('loadManifest', () => {
 			1
 		);
 		const npm = createNpmClient(new URL('http://127.0.0.1:1/'), async () => {
-			throw new Error('unexpected fetch');
+			throw new Error('registry unreachable');
 		});
 		await assert.rejects(loadManifest({ npm, manifests, now: () => 1 }, SUITE_VERSION));
 	});

@@ -102,18 +102,30 @@ const npm = createServer(async (request, response) => {
 		response.end('{}');
 		return;
 	}
+	const abandoned = new AbortController();
+	response.once('close', () => {
+		if (!response.writableFinished) {
+			abandoned.abort();
+		}
+	});
 	let upstream: Response;
 	let body: Buffer;
 	try {
 		upstream = await fetch(`${UPSTREAM}${url.pathname}${url.search}`, {
 			headers: { accept: request.headers.accept ?? 'application/json' },
 			redirect: 'manual',
-			signal: AbortSignal.timeout(30_000),
+			signal: AbortSignal.any([abandoned.signal, AbortSignal.timeout(30_000)]),
 		});
 		body = Buffer.from(await upstream.arrayBuffer());
 	} catch (error) {
+		if (abandoned.signal.aborted) {
+			return;
+		}
 		response.writeHead(502, { 'content-type': 'text/plain' });
 		response.end(`npm could not be reached: ${(error as Error).message}`);
+		return;
+	}
+	if (abandoned.signal.aborted) {
 		return;
 	}
 	response.writeHead(upstream.status, {

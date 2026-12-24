@@ -25,7 +25,6 @@ export function canonicalJson(value: unknown): string {
 	return JSON.stringify(value);
 }
 
-/** A run's id: the same user submitting the same document gets the same id; another user, another id. */
 export function runKey(githubId: number, document: unknown): string {
 	return createHash('sha256')
 		.update(`${githubId}\n${canonicalJson(document)}`)

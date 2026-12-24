@@ -5,7 +5,7 @@ import {
 	type TokenResponse,
 } from '../shared/contract.ts';
 import { ApiError } from './errors.ts';
-import type { GithubClient } from './github.ts';
+import type { GithubClient, GithubUser } from './github.ts';
 import { isRecord } from './http.ts';
 import { type CounterStore, RATE_RULES, reserve, reserveForAddress } from './rate-limit.ts';
 import { requireMember } from './submit.ts';
@@ -67,8 +67,8 @@ function tokenLimitError(): ApiError {
 /**
  * The quotas are reserved and the GitHub token claimed before any GitHub call, so a flood or a replay
  * never reaches GitHub. The per-address quota comes first: an address past its own allowance must
- * not also spend the global one, or a single client could keep everyone else out. Once GitHub
- * confirms this App issued the token, it is revoked whatever the outcome, and never stored or logged.
+ * not also spend the global one, or a single client could keep everyone else out. Unless GitHub
+ * disowns the token, it is revoked whatever the outcome, and never stored or logged.
  */
 export async function exchangeToken(
 	deps: ExchangeDeps,
@@ -81,13 +81,19 @@ export async function exchangeToken(
 	if (!(await deps.quota.reserve(`exchange-claim:${hashToken(request.githubToken)}`, 1))) {
 		throw new ApiError(409, 'token-reused', 'This GitHub token was already exchanged');
 	}
-	const user = await deps.github.checkUserToken(request.githubToken);
-	if (!user) {
-		throw new ApiError(401, 'github-token-invalid', 'The GitHub token was not issued by this site');
-	}
-
 	let login: string;
+	let user: GithubUser | undefined;
+	let disowned = false;
 	try {
+		user = await deps.github.checkUserToken(request.githubToken);
+		if (!user) {
+			disowned = true;
+			throw new ApiError(
+				401,
+				'github-token-invalid',
+				'The GitHub token was not issued by this site'
+			);
+		}
 		await reserve(deps.quota, RATE_RULES.exchangeAccount, user.id, deps.now());
 		if (
 			!request.revokeExisting &&
@@ -97,10 +103,14 @@ export async function exchangeToken(
 		}
 		login = await requireMember(deps.github, user.id);
 	} catch (error) {
-		try {
-			await deps.github.revokeUserToken(request.githubToken);
-		} catch (revokeError) {
-			deps.warn(`Could not revoke a refused GitHub token: ${(revokeError as Error).message}`);
+		// The spent claim refuses this token from now on, so it is revoked even when verification
+		// failed; GitHub revokes only a token this App issued, and one it disowned needs no call.
+		if (!disowned) {
+			try {
+				await deps.github.revokeUserToken(request.githubToken);
+			} catch (revokeError) {
+				deps.warn(`Could not revoke a refused GitHub token: ${(revokeError as Error).message}`);
+			}
 		}
 		throw error;
 	}

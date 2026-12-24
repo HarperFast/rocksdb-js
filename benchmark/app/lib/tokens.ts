@@ -1,4 +1,4 @@
-import { TOKEN_PREFIX } from '../shared/contract.ts';
+import { TOKEN_PATTERN, TOKEN_PREFIX } from '../shared/contract.ts';
 import { ApiError } from './errors.ts';
 import { createHash, randomBytes } from 'node:crypto';
 
@@ -7,8 +7,6 @@ export const MAX_ACTIVE_TOKENS = 10;
 /** The Harper user every submit token authenticates as; its role grants nothing. */
 export const SUBMITTER_USERNAME = 'bench_submitter';
 export const LAST_USE_INTERVAL_MS = 60 * 60 * 1000;
-
-const TOKEN_PATTERN = new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
 
 export interface TokenRecord {
 	id: string;
@@ -48,7 +46,6 @@ export function hashToken(token: string): string {
 	return createHash('sha256').update(token).digest('hex');
 }
 
-/** The credential of an `Authorization: Bearer` header, or undefined for any other header. */
 export function bearerToken(header: string | null | undefined): string | undefined {
 	const match = header ? /^Bearer +(\S+)\s*$/i.exec(header) : null;
 	return match?.[1];

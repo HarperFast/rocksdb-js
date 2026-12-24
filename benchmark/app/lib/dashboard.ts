@@ -1,5 +1,6 @@
 import type { ProfileFields } from '../shared/rules.ts';
 import { ApiError } from './errors.ts';
+import { parseRuntimeMajor } from './query.ts';
 import type { RunRecord, RunRecordResult } from './runs.ts';
 
 /**
@@ -102,16 +103,13 @@ export function parseSeriesQuery(parameters: QueryParameters): SeriesQuery {
 	if (runtime !== 'node' && runtime !== 'bun') {
 		throw invalid('runtime must be node or bun');
 	}
-	const runtimeMajor = parameters.get('runtimeMajor') ?? '';
-	if (!/^(0|[1-9]\d{0,8})$/.test(runtimeMajor)) {
-		throw invalid('runtimeMajor must be an integer from 0 to 999999999');
-	}
-	return { profileHash, runtime, runtimeMajor: Number(runtimeMajor) };
+	const runtimeMajor = parseRuntimeMajor(parameters.get('runtimeMajor') ?? '');
+	return { profileHash, runtime, runtimeMajor };
 }
 
 interface WindowScan {
 	truncated: boolean;
-	/** The oldest row the scan visited; every visible run from it to the newest was offered. */
+	/** The oldest row `take` accepted; every visible run from it to the newest was offered. */
 	oldest: Pick<WindowRow, 'submittedAt'> | undefined;
 }
 
@@ -210,15 +208,20 @@ export async function readProfiles(rows: AsyncIterable<WindowRow>): Promise<Prof
 	return { profiles: list, ...coverage(scan) };
 }
 
-function parseVersion(version: string): number[] | undefined {
-	const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-	return match ? match.slice(1).map(Number) : undefined;
+interface VersionKey {
+	version: string;
+	release: number[] | undefined;
 }
 
-/** Stable versions in release order, then anything else in code-unit order; total and non-throwing. */
-export function compareVersions(a: string, b: string): number {
-	const left = parseVersion(a);
-	const right = parseVersion(b);
+function versionKey(version: string): VersionKey {
+	const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+	return { version, release: match?.slice(1).map(Number) };
+}
+
+function compareKeys(
+	{ version: a, release: left }: VersionKey,
+	{ version: b, release: right }: VersionKey
+): number {
 	if (left && right) {
 		return left[0] - right[0] || left[1] - right[1] || left[2] - right[2];
 	}
@@ -226,6 +229,17 @@ export function compareVersions(a: string, b: string): number {
 		return left ? -1 : 1;
 	}
 	return byCodeUnit(a, b);
+}
+
+/** Stable versions in release order, then anything else in code-unit order; total and non-throwing. */
+export function compareVersions(a: string, b: string): number {
+	return compareKeys(versionKey(a), versionKey(b));
+}
+
+/** Each version's position in `compareVersions` order, so that sorting by it parses nothing again. */
+function rankVersions(versions: Iterable<string>): Map<string, number> {
+	const ordered = Array.from(versions, versionKey).sort(compareKeys);
+	return new Map(ordered.map(({ version }, rank) => [version, rank]));
 }
 
 export function median(values: readonly number[]): number {
@@ -349,6 +363,7 @@ export async function readSeries(
 	query: SeriesQuery
 ): Promise<SeriesResponse> {
 	const aggregate: Aggregate = new Map();
+	const versions = new Set<string>();
 	let rowIndex = 0;
 	let bytes = jsonBytes({
 		benchmarks: [],
@@ -369,23 +384,24 @@ export async function readSeries(
 			return false;
 		}
 		bytes += added;
+		versions.add(row.rocksdbJsVersion);
 		addSamples(aggregate, results, row.rocksdbJsVersion, rowIndex++);
 		return true;
 	});
+	const ranks = rankVersions(versions);
 	const benchmarks = [...aggregate]
 		.sort(([a], [b]) => byCodeUnit(a, b))
 		.map(([id, series]) => ({
 			id,
 			series: [...series]
 				.map(([workloadHash, points]) => {
-					const sorted = [...points].sort(([a], [b]) => compareVersions(a, b));
+					const sorted = [...points].sort(([a], [b]) => ranks.get(a)! - ranks.get(b)!);
 					return { workloadHash, sorted };
 				})
-				// Newest workload first, so a chart's first series is the one current releases measure; on
-				// a shared newest release, the one run there most recently.
+				// By newest release measured; on a shared one, the most recently run there first.
 				.sort(
 					(a, b) =>
-						compareVersions(b.sorted.at(-1)![0], a.sorted.at(-1)![0]) ||
+						ranks.get(b.sorted.at(-1)![0])! - ranks.get(a.sorted.at(-1)![0])! ||
 						a.sorted.at(-1)![1].newestRow - b.sorted.at(-1)![1].newestRow
 				)
 				.map(({ workloadHash, sorted }) => ({

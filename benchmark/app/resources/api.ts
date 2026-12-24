@@ -159,7 +159,7 @@ async function reserveRead(context: RequestContext): Promise<void> {
 	);
 }
 
-/** Separate gates, so a burst of either read cannot starve the other. */
+/** Separate admission queues, so a burst of either read cannot take the other's slots. */
 const dashboardReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWaitMs: 5000 });
 const statusReads = createGate({ running: 2, queued: 32, perSubject: 4, maxWaitMs: 5000 });
 

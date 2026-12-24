@@ -20,7 +20,7 @@ export const RATE_RULES = {
 	exchangeAddress: { scope: 'exchange-address', limit: 30, windowMs: HOUR },
 	exchangeAccount: { scope: 'exchange-account', limit: 20, windowMs: DAY },
 	account: { scope: 'account', limit: 600, windowMs: HOUR },
-	/** Every submit request, taken before the document is read, so a replayed document is metered. */
+	/** Every submit request, taken before the document is validated, so a replayed document is metered. */
 	submitRequest: { scope: 'submit-request', limit: 600, windowMs: HOUR },
 	submit: { scope: 'submit', limit: 120, windowMs: HOUR },
 	statusAddress: { scope: 'status-address', limit: 300, windowMs: HOUR },
@@ -41,7 +41,7 @@ export function rateLimitKey(rule: RateRule, subject: string | number, now: numb
 	return `${rule.scope}:${subject}:${Math.floor(now / rule.windowMs)}`;
 }
 
-/** Takes a slot of `rule` for `subject`, or refuses with 429. A taken slot is never given back. */
+/** Refuses with 429 when `rule` is used up; a taken slot is never given back. */
 export async function reserve(
 	store: CounterStore,
 	rule: RateRule,

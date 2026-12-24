@@ -8,6 +8,7 @@ import {
 } from '../shared/contract.ts';
 import { runMatches, STABLE_VERSION } from '../shared/rules.ts';
 import { ApiError } from './errors.ts';
+import { parseRuntimeMajor } from './query.ts';
 import { type RunRecord, runSummary } from './runs.ts';
 
 interface QueryParameters {
@@ -60,7 +61,7 @@ export function parseStatusQuery(parameters: QueryParameters): StatusQuery {
 	const query: StatusQuery = { githubId, versions, runtime, mode };
 	const runtimeMajor = parameters.get('runtimeMajor');
 	if (runtimeMajor !== null) {
-		query.runtimeMajor = positiveInteger(runtimeMajor, 'runtimeMajor');
+		query.runtimeMajor = parseRuntimeMajor(runtimeMajor);
 	}
 	const profileHash = parameters.get('profileHash');
 	if (profileHash !== null) {

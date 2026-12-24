@@ -1,3 +1,4 @@
+import { parseSeriesQuery } from '../../lib/dashboard.ts';
 import { ApiError } from '../../lib/errors.ts';
 import { type RunRecord, runRecord, runSummary } from '../../lib/runs.ts';
 import {
@@ -57,6 +58,29 @@ describe('parseStatusQuery', () => {
 				(error) => error instanceof ApiError && error.statusCode === 400,
 				JSON.stringify(values)
 			);
+		}
+	});
+
+	test('accepts the same runtimeMajor spellings as the series query', () => {
+		const series = (runtimeMajor: string) =>
+			parseSeriesQuery(
+				new URLSearchParams({ profileHash: 'a'.repeat(64), runtime: 'node', runtimeMajor })
+			);
+		const status = (runtimeMajor: string) => query({ ...base, runtimeMajor });
+		for (const parse of [series, status]) {
+			for (const value of ['0', '24', '999999999']) {
+				assert.strictEqual(parse(value).runtimeMajor, Number(value), value);
+			}
+			for (const value of ['024', '00', '-1', 'x', '', '1000000000', '9'.repeat(400)]) {
+				assert.throws(
+					() => parse(value),
+					(error) =>
+						error instanceof ApiError &&
+						error.statusCode === 400 &&
+						error.code === 'invalid-request',
+					value
+				);
+			}
 		}
 	});
 });

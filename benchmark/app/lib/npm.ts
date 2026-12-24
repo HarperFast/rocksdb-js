@@ -15,7 +15,6 @@ const SUITE_TAR_LIMITS: TarLimits = {
 	maxEntryBytes: 4 * 1024 * 1024,
 };
 
-/** From `GET /<name>/<version>`. */
 interface RegistryVersion {
 	name: string;
 	version: string;

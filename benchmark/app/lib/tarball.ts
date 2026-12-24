@@ -101,6 +101,9 @@ export function readTarEntry(
 			);
 		};
 		const countEntry = (): boolean => {
+			if (settled) {
+				return false;
+			}
 			if (++entries > limits.maxEntries) {
 				fail(new TarballError(`The archive has more than ${limits.maxEntries} entries`));
 				return false;
@@ -111,6 +114,7 @@ export function readTarEntry(
 			strict: true,
 			onReadEntry(entry: ReadEntry) {
 				if (!countEntry()) {
+					entry.resume();
 					return;
 				}
 				if (entry.path !== path) {
@@ -158,7 +162,7 @@ export function readTarEntry(
 	});
 }
 
-/** Stops once `stopped` aborts, so a cap that trips leaves the rest of the archive uninflated. */
+/** A cap that trips leaves the rest of the archive uninflated. */
 async function feed(
 	gunzip: NodeJS.WritableStream,
 	archive: Buffer,

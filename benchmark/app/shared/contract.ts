@@ -22,6 +22,9 @@ export const ROUTES = {
 /** Every submit token starts with this, so the server claims only its own bearer tokens. */
 export const TOKEN_PREFIX = 'rjsb_';
 
+/** The exact shape of a submit token: the prefix and 32 random bytes in base64url. */
+export const TOKEN_PATTERN: RegExp = new RegExp(`^${TOKEN_PREFIX}[A-Za-z0-9_-]{43}$`);
+
 /** The most releases one status request may name; a client asks in batches. */
 export const MAX_STATUS_VERSIONS = 200;
 
