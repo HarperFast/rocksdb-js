@@ -97,7 +97,7 @@ suite('trend chart', () => {
 });
 
 suite('compare view', () => {
-	test('replaces the history entry with the resolved selections', async () => {
+	test('replaces the history entry with the resolved selections, unless a linked machine is unavailable', async () => {
 		const location = { pathname: '/', search: '?view=compare' };
 		const replaced: string[] = [];
 		const windowListeners = new Map<string, () => void>();
@@ -132,6 +132,9 @@ suite('compare view', () => {
 			await import('../../web/app.js');
 			const pinned = `/?view=compare&profile=${hash(1)}&runtime=node-24&profileB=${hash(2)}&runtimeB=node-24`;
 			assert.deepStrictEqual(replaced, [pinned]);
+			windowListeners.get('popstate')!();
+			assert.deepStrictEqual(replaced, [pinned]);
+			location.search = `?view=compare&profile=${hash(9)}`;
 			windowListeners.get('popstate')!();
 			assert.deepStrictEqual(replaced, [pinned]);
 			await new Promise((resolve) => setImmediate(resolve));

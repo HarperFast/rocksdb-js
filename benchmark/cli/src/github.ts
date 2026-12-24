@@ -168,9 +168,11 @@ export async function deviceFlowToken(
 		}
 		// A backed-off wait still leaves room for one more poll before the code expires.
 		const backoffMs = Math.min(waitMs, Math.max(intervalMs, remainingMs - intervalMs));
-		await delay(Math.min(Math.max(backoffMs, retryAfterMs), remainingMs));
+		const wantedMs = Math.max(backoffMs, retryAfterMs);
+		await delay(Math.min(wantedMs, remainingMs));
 		retryAfterMs = 0;
-		if (now() >= deadline) {
+		// Decided before the wait too, so a clock stepping back during it cannot buy another poll.
+		if (wantedMs >= remainingMs || now() >= deadline) {
 			throw expired();
 		}
 		let reply: Record<string, unknown>;

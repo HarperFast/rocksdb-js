@@ -279,6 +279,25 @@ describe('deviceFlowToken', () => {
 		expect(calls).toHaveLength(3);
 	});
 
+	it('does not poll again when the clock steps back during the last wait', async () => {
+		const { fetch, calls } = fakeFetch([
+			deviceCode({ expires_in: 8 }),
+			json({ error: 'authorization_pending' }),
+			json({ error: 'authorization_pending' }),
+		]);
+		const { clock, delay, now } = fakeClock();
+		const stepBack = async (ms: number) => {
+			await delay(ms);
+			if (clock.waits.length === 2) {
+				clock.now -= 1000;
+			}
+		};
+		await expect(
+			deviceFlowToken('c', { fetch, delay: stepBack, now, onCode: () => {} })
+		).rejects.toThrow(/expired/);
+		expect(calls).toHaveLength(2);
+	});
+
 	it('reports any other error with its description', async () => {
 		const { fetch } = fakeFetch([
 			deviceCode(),

@@ -596,6 +596,28 @@ describe('setupCommand', () => {
 		).toEqual(['Bearer rjsb_old']);
 	});
 
+	it('keeps an unconfirmed new token when the saved one was already refused', async () => {
+		saveCredentials(paths, 'rjsb_expired', serverUrl.href);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		let whoamiCalls = 0;
+		const { fetch, calls } = routedFetch({
+			...setupRoutes(() =>
+				json(
+					{ token: EXCHANGED, expiresAt: '2027-03-01T00:00:00Z', login: 'octo', githubId: 7 },
+					201
+				)
+			),
+			'GET https://bench.example/api/v1/whoami': () =>
+				++whoamiCalls === 1
+					? json({ error: 'Invalid token', code: 'unauthorized' }, 401)
+					: json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+		});
+		await expect(setupCommand(paths, { revokeAll: false }, dependencies(fetch))).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
+		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+	});
+
 	it('tells an account at the token limit to re-run with --revoke-all', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		const errors: string[] = [];

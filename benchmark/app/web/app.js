@@ -237,7 +237,13 @@ function compareTable(rows, labelA, labelB) {
 async function renderCompare(raw) {
 	const state = pinned(raw);
 	const search = stateToSearch(state);
-	if (search !== location.search) {
+	// A linked machine outside the current window stays in the link, to show again once it is back.
+	const unavailable = ['a', 'b'].some(
+		(key) =>
+			raw[key].profile !== undefined &&
+			!profiles.some((candidate) => candidate.profileHash === raw[key].profile)
+	);
+	if (!unavailable && search !== location.search) {
 		history.replaceState(null, '', `${location.pathname}${search}`);
 	}
 	const a = selectionFilters(state, 'a', 'A ');

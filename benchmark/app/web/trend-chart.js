@@ -97,8 +97,8 @@ function dataTable(benchmark) {
 	let built = false;
 	details.addEventListener('toggle', () => {
 		if (details.open && !built) {
-			built = true;
 			details.append(pointsTable(benchmark));
+			built = true;
 		}
 	});
 	return details;

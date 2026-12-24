@@ -418,6 +418,7 @@ export async function setupCommand(
 		return 1;
 	}
 	const replaced = savedToken(paths, serverUrl);
+	let replacedRejected = false;
 
 	if (replaced) {
 		let owner = 'an unknown or revoked account';
@@ -427,6 +428,7 @@ export async function setupCommand(
 			if (!(error instanceof ApiError)) {
 				throw error;
 			}
+			replacedRejected = error.status === 401;
 		}
 		console.log(`A token for ${owner} is already saved for ${serverUrl.origin}.`);
 		if (interactive && !(await (dependencies.confirm ?? confirm)('Replace it? [y/N] '))) {
@@ -465,7 +467,8 @@ export async function setupCommand(
 			paths,
 			serverUrl,
 			issued,
-			replaced,
+			// A token the server already refused is nothing to keep or revoke.
+			replacedRejected ? undefined : replaced,
 			dependencies.fetch,
 			options.revokeAll
 		);
