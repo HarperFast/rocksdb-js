@@ -93,7 +93,8 @@ jobs:
                 problems.push('the default server did not name its GitHub App: ' + error.message);
               }
             }
-            console.log(problems.join('; '));
+            // Escaped for a workflow annotation, so a server's multi-line error stays in one message.
+            console.log(problems.join('; ').replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A'));
           ")
           if [ -n "$problems" ]; then
             message="$problems (benchmark/cli/src/config.ts); fix before publishing"
