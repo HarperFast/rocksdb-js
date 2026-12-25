@@ -52,9 +52,9 @@ async function exitOnSignal<T>(work: () => Promise<T>, cleanup: () => void = () 
 	}
 }
 
-async function readStdin(): Promise<string> {
+async function readStdin(input: AsyncIterable<string | Buffer>): Promise<string> {
 	let text = '';
-	for await (const chunk of process.stdin) {
+	for await (const chunk of input) {
 		text += chunk;
 	}
 	return text;
@@ -398,7 +398,9 @@ export interface SetupOptions {
 	revokeAll: boolean;
 }
 
-type SetupDependencies = DeviceFlowDependencies;
+interface SetupDependencies extends DeviceFlowDependencies {
+	stdin?: AsyncIterable<string | Buffer>;
+}
 
 /**
  * On a terminal, runs GitHub's device flow; otherwise reads a submit token from stdin, for scripts.
@@ -470,7 +472,11 @@ export async function setupCommand(
 			options.revokeAll
 		);
 	}
-	const token = (await readStdin()).trim();
+	// A shell without a terminal (no `-t`, mintty without winpty) otherwise waits here silently.
+	console.error(
+		'Reading a submit token from stdin; run setup in a terminal to sign in through GitHub.'
+	);
+	const token = (await readStdin(dependencies.stdin ?? process.stdin)).trim();
 	if (!token) {
 		console.error('No token on stdin.');
 		return 1;

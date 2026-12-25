@@ -691,4 +691,29 @@ describe('setupCommand', () => {
 		expect(calls).toEqual([]);
 		expect(errors.join('\n')).toMatch(/--revoke-all needs a terminal/);
 	});
+
+	it('without a terminal, says it is reading stdin before it waits on it', async () => {
+		const events: string[] = [];
+		vi.spyOn(console, 'error').mockImplementation((line) => events.push(`error ${line}`));
+		const { fetch, calls } = routedFetch({});
+		const stdin: AsyncIterable<string> = {
+			[Symbol.asyncIterator]: () => {
+				events.push('read');
+				return { next: async () => ({ done: true, value: undefined }) };
+			},
+		};
+		await expect(
+			setupCommand(
+				paths,
+				{ revokeAll: false },
+				{ ...dependencies(fetch), interactive: false, stdin }
+			)
+		).resolves.toBe(1);
+		expect(events).toEqual([
+			'error Reading a submit token from stdin; run setup in a terminal to sign in through GitHub.',
+			'read',
+			'error No token on stdin.',
+		]);
+		expect(calls).toEqual([]);
+	});
 });
