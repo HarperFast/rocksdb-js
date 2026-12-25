@@ -573,6 +573,37 @@ describe('setupCommand', () => {
 		).toEqual(['Bearer rjsb_old']);
 	});
 
+	it('keeps an unconfirmed new token when the saved one expired during sign-in', async () => {
+		saveCredentials(paths, 'rjsb_expiring', serverUrl.href);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'warn').mockImplementation(() => {});
+		let clock = Date.parse('2027-02-28T23:59:00Z');
+		let whoamiCalls = 0;
+		const { fetch, calls } = routedFetch({
+			...setupRoutes(() => {
+				clock = Date.parse('2027-03-01T00:00:01Z');
+				return json(
+					{ token: EXCHANGED, expiresAt: '2027-06-01T00:00:00Z', login: 'octo', githubId: 7 },
+					201
+				);
+			}),
+			'GET https://bench.example/api/v1/whoami': () =>
+				++whoamiCalls === 1
+					? json({
+							login: 'octo',
+							githubId: 7,
+							member: true,
+							tokenExpiresAt: '2027-03-01T00:00:00Z',
+						})
+					: json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+		});
+		await expect(
+			setupCommand(paths, { revokeAll: false }, { ...dependencies(fetch), now: () => clock })
+		).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
+		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
+	});
+
 	it('keeps an unconfirmed new token when the saved one was already refused', async () => {
 		saveCredentials(paths, 'rjsb_expired', serverUrl.href);
 		vi.spyOn(console, 'log').mockImplementation(() => {});

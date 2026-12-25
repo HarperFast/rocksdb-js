@@ -418,11 +418,16 @@ export async function setupCommand(
 	}
 	const replaced = savedToken(paths, serverUrl);
 	let replacedRejected = false;
+	let replacedExpiresAt = Infinity;
 
 	if (replaced) {
 		let owner = 'an unknown or revoked account';
 		try {
-			owner = (await whoami(credentialsFor(serverUrl, replaced), dependencies.fetch)).login;
+			const identity = await whoami(credentialsFor(serverUrl, replaced), dependencies.fetch);
+			owner = identity.login;
+			if (identity.tokenExpiresAt !== null) {
+				replacedExpiresAt = Date.parse(identity.tokenExpiresAt);
+			}
 		} catch (error) {
 			if (!(error instanceof ApiError)) {
 				throw error;
@@ -435,8 +440,11 @@ export async function setupCommand(
 		}
 	}
 
-	// A token the server already refused is nothing to keep or revoke.
-	const live = replacedRejected ? undefined : replaced;
+	// A token the server refused, or that has since expired, is nothing to keep or revoke.
+	const live = () =>
+		replacedRejected || replacedExpiresAt <= (dependencies.now ?? Date.now)()
+			? undefined
+			: replaced;
 	if (interactive) {
 		if (options.revokeAll) {
 			console.log(
@@ -468,7 +476,7 @@ export async function setupCommand(
 			paths,
 			serverUrl,
 			issued,
-			live,
+			live(),
 			dependencies.fetch,
 			options.revokeAll
 		);
@@ -482,5 +490,5 @@ export async function setupCommand(
 		console.error('No token on stdin.');
 		return 1;
 	}
-	return installToken(paths, serverUrl, token, live, dependencies.fetch);
+	return installToken(paths, serverUrl, token, live(), dependencies.fetch);
 }

@@ -240,6 +240,14 @@ suite('compare view', () => {
 			control('filter-release')('2.16.0');
 			await settle();
 			assert.strictEqual(pushed.at(-1), `/${linked}&release=2.16.0`);
+
+			await popstate(`?view=compare&${sides}&release=2.15.0`);
+			assert.strictEqual(location.search, `?view=compare&${sides}&release=2.15.0`);
+			assert.ok(notes().includes('Release 2.15.0 is not common to both; showing 2.16.1.'));
+
+			await popstate(`?profile=${hash(9)}`);
+			assert.strictEqual(location.search, `?profile=${hash(9)}`);
+			assert.ok(notes().some((note) => note.startsWith('The linked machine or runtime has no')));
 		} finally {
 			globalThis.fetch = fetched;
 		}

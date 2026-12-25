@@ -22,7 +22,7 @@ type Run @table {
 	submittedAt: Long
 	"Visible runs first, then submittedAt and id; the dashboard's window scan (lib/runs.ts visibleOrder)."
 	visibleOrder: String @indexed
-	"githubId, release, runtime, visibility, submittedAt and id; status lookups (lib/runs.ts statusOrder)."
+	"githubId, release, runtime, visibility, submittedAt and id; status lookups (lib/runs.ts statusKeys)."
 	statusOrder: String @indexed
 	"statusOrder with the runtime major after the runtime; status lookups on one major."
 	statusMajorOrder: String @indexed

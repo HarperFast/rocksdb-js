@@ -288,8 +288,12 @@ interface Samples {
 type Aggregate = Map<string, Map<string, Map<string, Samples>>>;
 
 /** The bytes `results` of `version` would add to the response, counting each new entry at its largest. */
-function addedBytes(aggregate: Aggregate, results: OkResult[], version: string): number {
-	const point = pointBytes(version);
+function addedBytes(
+	aggregate: Aggregate,
+	results: OkResult[],
+	version: string,
+	point: number
+): number {
 	let added = 0;
 	for (const { id, workloadHash } of results) {
 		const series = aggregate.get(id);
@@ -364,6 +368,7 @@ export async function readSeries(
 ): Promise<SeriesResponse> {
 	const aggregate: Aggregate = new Map();
 	const versions = new Set<string>();
+	const pointSizes = new Map<string, number>();
 	let rowIndex = 0;
 	let bytes = jsonBytes({
 		benchmarks: [],
@@ -379,7 +384,12 @@ export async function readSeries(
 			return true;
 		}
 		const results = measured(row);
-		const added = addedBytes(aggregate, results, row.rocksdbJsVersion);
+		let point = pointSizes.get(row.rocksdbJsVersion);
+		if (point === undefined) {
+			point = pointBytes(row.rocksdbJsVersion);
+			pointSizes.set(row.rocksdbJsVersion, point);
+		}
+		const added = addedBytes(aggregate, results, row.rocksdbJsVersion, point);
 		if (bytes + added > MAX_SERIES_BYTES) {
 			return false;
 		}

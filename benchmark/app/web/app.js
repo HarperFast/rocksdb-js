@@ -197,7 +197,11 @@ async function renderTrends(state) {
 		return;
 	}
 	elements.content.classList.remove('loading');
-	const notes = [coverageNote(series), coverageNote(profilesResponse)].filter(Boolean);
+	const notes = [
+		coverageNote(series),
+		coverageNote(profilesResponse),
+		linksUnavailable(state, 'a') && `The ${UNAVAILABLE_LINK}`,
+	].filter(Boolean);
 	setStatus([...new Set(notes)], 'note');
 	if (series.benchmarks.length === 0) {
 		elements.content.replaceChildren(
@@ -238,6 +242,9 @@ function compareTable(rows, labelA, labelB) {
 	return table;
 }
 
+const UNAVAILABLE_LINK =
+	'linked machine or runtime has no results in this window; showing the nearest available.';
+
 /** Whether the link names a machine or runtime the current window has no results for. */
 function linksUnavailable(raw, key) {
 	const { profile, runtime } = raw[key];
@@ -258,11 +265,11 @@ async function renderCompare(raw) {
 		...Object.fromEntries(unavailable.map((key) => [key, raw[key]])),
 	};
 	const link = (next) => {
-		current = next;
 		const search = stateToSearch(next);
 		if (search !== location.search) {
 			history.replaceState(null, '', `${location.pathname}${search}`);
 		}
+		current = next;
 	};
 	link(current);
 	const a = selectionFilters(state, 'a', 'A ', () => current);
@@ -307,10 +314,10 @@ async function renderCompare(raw) {
 	const notes = [
 		coverageNote(seriesA) && `A: ${coverageNote(seriesA)}`,
 		coverageNote(seriesB) && `B: ${coverageNote(seriesB)}`,
-		...unavailable.map(
-			(key) =>
-				`${key.toUpperCase()}: the linked machine or runtime has no results in this window; showing the nearest available.`
-		),
+		...unavailable.map((key) => `${key.toUpperCase()}: the ${UNAVAILABLE_LINK}`),
+		current.release !== undefined &&
+			release !== current.release &&
+			`Release ${current.release} is not common to both${release ? `; showing ${release}` : ''}.`,
 	].filter(Boolean);
 	setStatus(notes, 'note');
 	if (!release) {
