@@ -384,7 +384,7 @@ async function retire(
 			// 401: the replaced token was already revoked or expired.
 			if (!(error instanceof ApiError && error.status === 401)) {
 				console.warn(
-					`Warning: could not revoke the replaced token (${(error as Error).message}); it stays valid until it expires.`
+					`Warning: could not confirm the replaced token was revoked (${(error as Error).message}); it may stay valid until it expires.`
 				);
 			}
 		}

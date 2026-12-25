@@ -78,10 +78,15 @@ jobs:
             } else if (url?.protocol === 'https:') {
               // The pin is used without asking the server, so a typo would ship in an immutable version.
               try {
-                const response = await fetch(new URL('/api/v1/auth/github', url), { signal: AbortSignal.timeout(15000) });
-                const { clientId } = await response.json();
-                if (clientId !== config.DEFAULT_GITHUB_CLIENT_ID) {
-                  problems.push('DEFAULT_GITHUB_CLIENT_ID is not the App the default server names (' + clientId + ')');
+                const response = await fetch(new URL('/api/v1/auth/github', url), {
+                  redirect: 'error',
+                  signal: AbortSignal.timeout(15000),
+                });
+                const body = await response.json();
+                if (!response.ok || typeof body?.clientId !== 'string' || typeof body.appSlug !== 'string') {
+                  problems.push('the default server answered ' + response.status + ' without a GitHub App');
+                } else if (body.clientId !== config.DEFAULT_GITHUB_CLIENT_ID) {
+                  problems.push('DEFAULT_GITHUB_CLIENT_ID is not the App the default server names (' + body.clientId + ')');
                 }
               } catch (error) {
                 problems.push('the default server did not name its GitHub App: ' + error.message);

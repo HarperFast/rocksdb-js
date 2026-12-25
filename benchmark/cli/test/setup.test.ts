@@ -457,7 +457,7 @@ describe('installToken', () => {
 		});
 		await expect(installToken(paths, serverUrl, 'rjsb_new', 'rjsb_old', fetch)).resolves.toBe(0);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_new');
-		expect(warnings.join('\n')).toMatch(/could not revoke the replaced token/);
+		expect(warnings.join('\n')).toMatch(/could not confirm the replaced token was revoked/);
 	});
 
 	it('stays quiet when the old token was already invalid', async () => {

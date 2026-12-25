@@ -244,8 +244,10 @@ Work through these in order. Each gate must pass before the step after it.
 3. **Set the CLI's defaults.** In `benchmark/cli/src/config.ts`, set `DEFAULT_SERVER_URL` to the
    production `https:` URL and `DEFAULT_GITHUB_CLIENT_ID` to the GitHub App's client id, and commit
    the change.
-4. **Publish the CLI.** Run `publish-benchmark-cli.yml` on that revision. It checks only that the
-   CLI's default server and GitHub App are well-formed, so the steps below are what prove them.
+4. **Publish the CLI.** Run `publish-benchmark-cli.yml` on that revision. It checks that the default
+   server is an `https:` URL and that its `/api/v1/auth/github`, reached from the GitHub runner,
+   names the pinned client id, so the site must be deployed and publicly reachable first. The steps
+   below prove the rest.
 5. **npm from the deployed network.** The site refuses every redirect, so a `3xx` from any of these
    fails that submit. From the deployed network, check the published suite's version document and
    its `dist.tarball` (the requests `fetchSuiteManifest` makes):
