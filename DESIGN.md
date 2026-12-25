@@ -64,3 +64,6 @@
 - [Benchmark CLI](benchmark/cli/DESIGN.md): benchmark ids are static, feature gates come from the
   release table rather than probing, the workload hash covers every module a benchmark reaches, and
   a failed worker fails its benchmark.
+- [Benchmark results site](benchmark/app/DESIGN.md): table calls never use the request's context,
+  read-then-write state is serialized with record locks, and the hide route arrives as a sub-path of
+  `/runs`.

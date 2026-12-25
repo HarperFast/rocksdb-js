@@ -1,10 +1,5 @@
-import {
-	computeProfileHash,
-	detectLinuxPower,
-	detectMachine,
-	loadMachineId,
-	type Machine,
-} from '../src/machine.ts';
+import { detectLinuxPower, detectMachine, loadMachineId, type Machine } from '../src/machine.ts';
+import { computeProfileHash } from '../src/rules.ts';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -22,21 +17,24 @@ const base: Omit<Machine, 'profileHash' | 'machineId'> = {
 	power: { onAC: true, lowPowerMode: false },
 };
 
+// Typed as a whole machine, so the fields the hash ignores can be varied.
+const profileHash = (machine: typeof base): string => computeProfileHash(machine);
+
 describe('computeProfileHash', () => {
 	it('ignores the OS release, power state and small memory differences', () => {
-		const hash = computeProfileHash(base);
-		expect(computeProfileHash({ ...base, osRelease: '26.0.0' })).toBe(hash);
-		expect(computeProfileHash({ ...base, power: { onAC: false, lowPowerMode: true } })).toBe(hash);
-		expect(computeProfileHash({ ...base, memoryBytes: base.memoryBytes - 1024 ** 2 })).toBe(hash);
+		const hash = profileHash(base);
+		expect(profileHash({ ...base, osRelease: '26.0.0' })).toBe(hash);
+		expect(profileHash({ ...base, power: { onAC: false, lowPowerMode: true } })).toBe(hash);
+		expect(profileHash({ ...base, memoryBytes: base.memoryBytes - 1024 ** 2 })).toBe(hash);
 	});
 
 	it('separates different hardware and storage', () => {
-		const hash = computeProfileHash(base);
-		expect(computeProfileHash({ ...base, cpuCores: 14 })).not.toBe(hash);
-		expect(
-			computeProfileHash({ ...base, storage: { fsType: 'apfs', device: 'external' } })
-		).not.toBe(hash);
-		expect(computeProfileHash({ ...base, os: 'linux', libc: 'glibc' })).not.toBe(hash);
+		const hash = profileHash(base);
+		expect(profileHash({ ...base, cpuCores: 14 })).not.toBe(hash);
+		expect(profileHash({ ...base, storage: { fsType: 'apfs', device: 'external' } })).not.toBe(
+			hash
+		);
+		expect(profileHash({ ...base, os: 'linux', libc: 'glibc' })).not.toBe(hash);
 	});
 });
 

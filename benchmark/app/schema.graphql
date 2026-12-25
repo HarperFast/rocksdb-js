@@ -1,0 +1,59 @@
+# No table is exported: the API's resources are the only way in.
+
+type Run @table {
+	"SHA-256 of the GitHub id, a newline and the canonical JSON of the document."
+	id: ID @primaryKey
+	githubId: Long @indexed
+	"The login at submit time; a GitHub login can change."
+	login: String
+	profileHash: String
+	machineId: String
+	"The profile fields the hash covers (lib/runs.ts)."
+	machine: Any
+	rocksdbJsVersion: String
+	runtimeName: String
+	runtimeVersion: String
+	runtimeMajor: Int
+	suiteVersion: String
+	suiteMode: String
+	results: Any
+	hidden: Boolean
+	"Epoch milliseconds."
+	submittedAt: Long
+	"Visible runs first, then submittedAt and id; the dashboard's window scan (lib/runs.ts visibleOrder)."
+	visibleOrder: String @indexed
+	"githubId, release, runtime, visibility, submittedAt and id; status lookups (lib/runs.ts statusKeys)."
+	statusOrder: String @indexed
+	"statusOrder with the runtime major after the runtime; status lookups on one major."
+	statusMajorOrder: String @indexed
+}
+
+type RunDocument @table {
+	id: ID @primaryKey
+	document: Any
+}
+
+type SuiteManifest @table {
+	id: ID @primaryKey
+	manifest: Any
+	integrity: String
+	fetchedAt: Long
+}
+
+"A submit token, keyed by its SHA-256; the token itself is never stored."
+type Token @table {
+	id: ID @primaryKey
+	githubId: Long @indexed
+	name: String
+	createdAt: Long
+	expiresAt: Long
+	revokedAt: Long
+	"Best effort; nothing decides anything by it."
+	lastUsedAt: Long
+}
+
+"Rate-limit counters and single-use claims. Rows expire a day after their last write, which must outlast the longest window (lib/rate-limit.ts)."
+type RateLimit @table(expiration: 86400) {
+	id: ID @primaryKey
+	count: Int
+}

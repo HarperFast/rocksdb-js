@@ -23,6 +23,16 @@ the published packages. A runtime check is not enough on its own: releases accep
 open options, so a benchmark gated only on a probe would run, and publish numbers, for a feature the
 release lacks. The CLI passes the resolved list to the harness in `ROCKSDB_JS_BENCH_FEATURES`.
 
+## The server applies the CLI's rules
+
+`src/rules.ts` holds the rules the results server also enforces: feature resolution, skip reasons,
+run matching and the profile hash. `scripts/sync-app.ts` copies it, with `src/contract.ts`, into
+`benchmark/app/shared/`, and `pnpm check` fails when the copy differs, so it imports only `semver`,
+`node:crypto` and the contract. A run resolves its features from the manifest's table
+(`benchmarkRelease` in `src/commands/run.ts`), the table the server reads from the published
+manifest, so what `assembleResults` builds is what `completenessProblems` accepts
+(`test/rules.test.ts`).
+
 ## The workload hash covers what a benchmark executes
 
 `workloadHash` (`src/workload.ts`) covers the built suite file and every module it reaches through
