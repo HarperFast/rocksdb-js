@@ -104,10 +104,22 @@ export function runtimeLabel(runtime) {
 	return `${runtime.name === 'bun' ? 'Bun' : 'Node.js'} ${runtime.major}`;
 }
 
+// Releases repeat across every chart and table of a response, so each is parsed once per page.
+const stableVersions = new Map();
+
+function stableVersion(version) {
+	let parsed = stableVersions.get(version);
+	if (parsed === undefined) {
+		parsed = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+		stableVersions.set(version, parsed);
+	}
+	return parsed;
+}
+
 /** Stable versions in release order, then anything else in code-unit order. */
 export function compareVersions(a, b) {
-	const left = /^(\d+)\.(\d+)\.(\d+)$/.exec(a);
-	const right = /^(\d+)\.(\d+)\.(\d+)$/.exec(b);
+	const left = stableVersion(a);
+	const right = stableVersion(b);
 	if (left && right) {
 		for (let i = 1; i <= 3; i++) {
 			const difference = Number(left[i]) - Number(right[i]);

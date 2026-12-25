@@ -234,20 +234,36 @@ function compareTable(rows, labelA, labelB) {
 	return table;
 }
 
+/** A machine or runtime the link names that the current window has no results for. */
+function linksUnavailable(raw, key) {
+	const { profile, runtime } = raw[key];
+	if (profile === undefined) {
+		return false;
+	}
+	const linked = profiles.find((candidate) => candidate.profileHash === profile);
+	return (
+		!linked ||
+		(runtime !== undefined &&
+			!linked.runtimes.some(
+				(candidate) => candidate.name === runtime.name && candidate.major === runtime.major
+			))
+	);
+}
+
 async function renderCompare(raw) {
 	const state = pinned(raw);
-	const search = stateToSearch(state);
-	// A linked machine outside the current window stays in the link, to show again once it is back.
-	const unavailable = ['a', 'b'].some(
-		(key) =>
-			raw[key].profile !== undefined &&
-			!profiles.some((candidate) => candidate.profileHash === raw[key].profile)
-	);
-	if (!unavailable && search !== location.search) {
-		history.replaceState(null, '', `${location.pathname}${search}`);
-	}
-	const a = selectionFilters(state, 'a', 'A ');
-	const b = selectionFilters(state, 'b', 'B ');
+	// A linked selection outside the current window stays in the link, to show again once it is back.
+	const unavailable = linksUnavailable(raw, 'a') || linksUnavailable(raw, 'b');
+	const pin = (pinnedState) => {
+		const search = stateToSearch(pinnedState);
+		if (!unavailable && search !== location.search) {
+			history.replaceState(null, '', `${location.pathname}${search}`);
+		}
+	};
+	pin(state);
+	// Filters change the link as given, so an edit to one side keeps what the other side links to.
+	const a = selectionFilters(raw, 'a', 'A ');
+	const b = selectionFilters(raw, 'b', 'B ');
 	elements.filters.replaceChildren(...a.controls, ...b.controls);
 	refocus();
 	const request = begin();
@@ -271,13 +287,16 @@ async function renderCompare(raw) {
 	elements.content.classList.remove('loading');
 	const releases = commonReleases(seriesA, seriesB);
 	const release = releases.includes(state.release) ? state.release : releases[0];
+	if (release && state.release === undefined) {
+		pin({ ...state, release });
+	}
 	if (releases.length > 0) {
 		elements.filters.append(
 			select(
 				'filter-release',
 				'Release',
 				releases.map((version) => option(version, version, version === release)),
-				(version) => navigate({ ...state, release: version })
+				(version) => navigate({ ...raw, release: version })
 			)
 		);
 		refocus();

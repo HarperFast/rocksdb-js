@@ -11,17 +11,31 @@ class FakeElement {
 	textContent = '';
 	open = false;
 	name: string;
+	parent: FakeElement | undefined;
 	constructor(name: string) {
 		this.name = name;
 	}
+	id = '';
+	adopt(children: FakeElement[]) {
+		for (const child of children) {
+			child.parent = this;
+		}
+		return children;
+	}
 	append(...children: FakeElement[]) {
-		this.children.push(...children);
+		this.children.push(...this.adopt(children));
 	}
 	prepend(...children: FakeElement[]) {
-		this.children.unshift(...children);
+		this.children.unshift(...this.adopt(children));
 	}
 	replaceChildren(...children: FakeElement[]) {
-		this.children = children;
+		this.children = this.adopt(children);
+	}
+	remove() {
+		if (this.parent) {
+			this.parent.children = this.parent.children.filter((child) => child !== this);
+			this.parent = undefined;
+		}
 	}
 	addEventListener(type: string, listener: () => void) {
 		this.listeners.set(type, listener);
@@ -96,10 +110,44 @@ suite('trend chart', () => {
 	});
 });
 
+suite('chart table failure', () => {
+	test('shows the error in the panel and retries on the next open', async () => {
+		const { trendChart } = await import('../../web/trend-chart.js');
+		const good = { version: '2.10.0', runs: 1, hz: { median: 1, min: 1, max: 1 }, rme: 1, p99: 1 };
+		let broken = true;
+		const benchmark = {
+			id: 'get',
+			series: [
+				{
+					workloadHash: hash(1),
+					get points() {
+						return broken ? [good, null] : [good];
+					},
+				},
+			],
+		};
+		broken = false;
+		const card = trendChart(benchmark) as unknown as FakeElement;
+		const [details] = card.all('details');
+		details.open = true;
+		broken = true;
+		details.listeners.get('toggle')!();
+		details.listeners.get('toggle')!();
+		assert.strictEqual(details.all('table').length, 0);
+		assert.strictEqual(details.all('p').length, 1);
+		assert.match(details.all('p')[0].textContent, /^Could not build the table: /);
+		broken = false;
+		details.listeners.get('toggle')!();
+		assert.strictEqual(details.all('table').length, 1);
+		assert.strictEqual(details.all('p').length, 0);
+	});
+});
+
 suite('compare view', () => {
-	test('replaces the history entry with the resolved selections, unless a linked machine is unavailable', async () => {
+	test('pins resolved selections and the shown release, keeping links the window cannot show', async () => {
 		const location = { pathname: '/', search: '?view=compare' };
 		const replaced: string[] = [];
+		const pushed: string[] = [];
 		const windowListeners = new Map<string, () => void>();
 		const runtimes = [{ name: 'node', major: 24, runs: 1 }];
 		const profiles = [hash(1), hash(2)].map((profileHash) => ({
@@ -107,10 +155,21 @@ suite('compare view', () => {
 			machine: null,
 			runtimes,
 		}));
+		let versions: string[] = [];
+		const point = (version: string) => ({
+			version,
+			runs: 1,
+			hz: { median: 1, min: 1, max: 1 },
+			rme: 1,
+			p99: 1,
+		});
 		Object.assign(globalThis, {
 			location,
 			history: {
-				pushState: () => assert.fail('rendering must not add a history entry'),
+				pushState: (_state: unknown, _title: string, url: string) => {
+					pushed.push(url);
+					location.search = url.slice(location.pathname.length);
+				},
 				replaceState: (_state: unknown, _title: string, url: string) => {
 					replaced.push(url);
 					location.search = url.slice(location.pathname.length);
@@ -126,18 +185,42 @@ suite('compare view', () => {
 			Response.json(
 				String(path).startsWith('/api/v1/profiles')
 					? { profiles, truncated: false }
-					: { benchmarks: [], truncated: false }
+					: {
+							benchmarks: [
+								{ id: 'get', series: [{ workloadHash: hash(3), points: versions.map(point) }] },
+							],
+							truncated: false,
+						}
 			);
+		const settle = () => new Promise((resolve) => setImmediate(resolve));
+		const popstate = async (search: string) => {
+			location.search = search;
+			windowListeners.get('popstate')!();
+			await settle();
+		};
+		const sides = `profile=${hash(1)}&runtime=node-24&profileB=${hash(2)}&runtimeB=node-24`;
 		try {
 			await import('../../web/app.js');
-			const pinned = `/?view=compare&profile=${hash(1)}&runtime=node-24&profileB=${hash(2)}&runtimeB=node-24`;
+			await settle();
+			const pinned = `/?view=compare&${sides}`;
 			assert.deepStrictEqual(replaced, [pinned]);
-			windowListeners.get('popstate')!();
+
+			await popstate(`?view=compare&profile=${hash(9)}`);
+			await popstate(`?view=compare&profile=${hash(1)}&runtime=bun-1`);
 			assert.deepStrictEqual(replaced, [pinned]);
-			location.search = `?view=compare&profile=${hash(9)}`;
-			windowListeners.get('popstate')!();
-			assert.deepStrictEqual(replaced, [pinned]);
-			await new Promise((resolve) => setImmediate(resolve));
+
+			versions = ['2.16.0', '2.16.1'];
+			await popstate(`?view=compare&${sides}`);
+			assert.deepStrictEqual(replaced, [pinned, `/?view=compare&${sides}&release=2.16.1`]);
+
+			const linked = `?view=compare&profile=${hash(1)}&runtime=node-24&profileB=${hash(9)}`;
+			await popstate(linked);
+			const filters = byId.get('filters')!;
+			const release = filters.all('select').find((control) => control.id === 'filter-release')!;
+			(release as unknown as { value: string }).value = '2.16.0';
+			release.listeners.get('change')!();
+			await settle();
+			assert.deepStrictEqual(pushed, [`/${linked}&release=2.16.0`]);
 		} finally {
 			globalThis.fetch = fetched;
 		}

@@ -95,10 +95,21 @@ function dataTable(benchmark) {
 	const details = html('details', 'chart-table');
 	details.append(html('summary', undefined, 'Table'));
 	let built = false;
+	let failure;
 	details.addEventListener('toggle', () => {
 		if (details.open && !built) {
-			details.append(pointsTable(benchmark));
-			built = true;
+			failure?.remove();
+			try {
+				details.append(pointsTable(benchmark));
+				built = true;
+			} catch (error) {
+				failure = html(
+					'p',
+					'error',
+					`Could not build the table: ${/** @type {Error} */ (error).message}`
+				);
+				details.append(failure);
+			}
 		}
 	});
 	return details;

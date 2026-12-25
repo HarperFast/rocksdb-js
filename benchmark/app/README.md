@@ -134,6 +134,11 @@ With a real GitHub App, `npm run dev:stubs -- --tarball <tgz> --npm-only` starts
 stand-in, and `setup` signs in through the App's device flow as usual. Its `env.sh` unsets the
 mock's GitHub settings, so source it before the App's own settings.
 
+The site caches each CLI version's suite manifest in `SuiteManifest` and does not ask npm again for
+that version. After repacking the same version with changed workloads, submissions fail with
+`incomplete-run` until that row goes: bump the version, start on a fresh `--ROOTPATH`, or delete the
+row through the operations API.
+
 `AUTHENTICATION_AUTHORIZELOCAL=false` matters: Harper's default runs every loopback request as a
 super user, which would hide the API's own authorization. The two port flags matter too: a fresh
 install given its root and admin user on the command line takes Harper's production defaults, which
