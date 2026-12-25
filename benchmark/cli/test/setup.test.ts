@@ -595,6 +595,42 @@ describe('setupCommand', () => {
 		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
 	});
 
+	it('does not revoke a saved token the server already refused when stdin supplies the new one', async () => {
+		saveCredentials(paths, 'rjsb_expired', serverUrl.href);
+		vi.spyOn(console, 'log').mockImplementation(() => {});
+		vi.spyOn(console, 'error').mockImplementation(() => {});
+		let whoamiCalls = 0;
+		const { fetch, calls } = routedFetch({
+			'GET https://bench.example/api/v1/whoami': () =>
+				++whoamiCalls === 1
+					? json({ error: 'Invalid token', code: 'unauthorized' }, 401)
+					: member('octo')(),
+		});
+		const stdin: AsyncIterable<string> = {
+			[Symbol.asyncIterator]: () => {
+				let done = false;
+				return {
+					next: async () =>
+						done
+							? { done: true, value: undefined }
+							: ((done = true), { done: false, value: `${EXCHANGED}\n` }),
+				};
+			},
+		};
+		await expect(
+			setupCommand(
+				paths,
+				{ revokeAll: false },
+				{ ...dependencies(fetch), interactive: false, stdin }
+			)
+		).resolves.toBe(0);
+		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
+		expect(calls.map((call) => call.authorization)).toEqual([
+			'Bearer rjsb_expired',
+			`Bearer ${EXCHANGED}`,
+		]);
+	});
+
 	it('tells an account at the token limit to re-run with --revoke-all', async () => {
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		const errors: string[] = [];

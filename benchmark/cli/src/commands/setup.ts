@@ -435,6 +435,8 @@ export async function setupCommand(
 		}
 	}
 
+	// A token the server already refused is nothing to keep or revoke.
+	const live = replacedRejected ? undefined : replaced;
 	if (interactive) {
 		if (options.revokeAll) {
 			console.log(
@@ -466,8 +468,7 @@ export async function setupCommand(
 			paths,
 			serverUrl,
 			issued,
-			// A token the server already refused is nothing to keep or revoke.
-			replacedRejected ? undefined : replaced,
+			live,
 			dependencies.fetch,
 			options.revokeAll
 		);
@@ -481,5 +482,5 @@ export async function setupCommand(
 		console.error('No token on stdin.');
 		return 1;
 	}
-	return installToken(paths, serverUrl, token, replaced, dependencies.fetch);
+	return installToken(paths, serverUrl, token, live, dependencies.fetch);
 }
