@@ -243,7 +243,7 @@ function compareTable(rows, labelA, labelB) {
 }
 
 const UNAVAILABLE_LINK =
-	'linked machine or runtime has no results in this window; showing the nearest available.';
+	'linked machine or runtime has no results in this window; showing the default one instead.';
 
 /** Whether the link names a machine or runtime the current window has no results for. */
 function linksUnavailable(raw, key) {

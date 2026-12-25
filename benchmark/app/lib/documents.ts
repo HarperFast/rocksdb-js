@@ -106,7 +106,6 @@ function describe(errors: ErrorObject[] | null | undefined): string {
 	return error ? `${error.instancePath || '/'} ${error.message ?? 'is invalid'}` : 'is invalid';
 }
 
-/** A 400 naming the first schema violation. */
 export function validateDocument(value: unknown): ResultDocument {
 	if (!validateResult(value)) {
 		throw new ApiError(

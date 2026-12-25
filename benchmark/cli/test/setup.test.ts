@@ -336,7 +336,11 @@ describe('installIssuedToken', () => {
 		await expect(result).resolves.toBe(1);
 		expect(savedToken(paths, serverUrl)).toBe('rjsb_old');
 		expect(warnings.join('\n')).toMatch(/previous token stays saved/);
-		expect(requests()).toEqual(['GET Bearer rjsb_new', 'DELETE Bearer rjsb_new']);
+		expect(requests()).toEqual([
+			'GET Bearer rjsb_new',
+			'GET Bearer rjsb_old',
+			'DELETE Bearer rjsb_new',
+		]);
 	});
 
 	it('saves an unconfirmed token when there is no previous one', async () => {
@@ -573,34 +577,29 @@ describe('setupCommand', () => {
 		).toEqual(['Bearer rjsb_old']);
 	});
 
-	it('keeps an unconfirmed new token when the saved one expired during sign-in', async () => {
+	it('keeps an unconfirmed new token when the saved one is refused by then', async () => {
 		saveCredentials(paths, 'rjsb_expiring', serverUrl.href);
 		vi.spyOn(console, 'log').mockImplementation(() => {});
 		vi.spyOn(console, 'warn').mockImplementation(() => {});
-		let clock = Date.parse('2027-02-28T23:59:00Z');
-		let whoamiCalls = 0;
+		const answers = [
+			member('octo'),
+			() => json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+			() => json({ error: 'Token expired', code: 'unauthorized' }, 401),
+		];
 		const { fetch, calls } = routedFetch({
-			...setupRoutes(() => {
-				clock = Date.parse('2027-03-01T00:00:01Z');
-				return json(
+			...setupRoutes(() =>
+				json(
 					{ token: EXCHANGED, expiresAt: '2027-06-01T00:00:00Z', login: 'octo', githubId: 7 },
 					201
-				);
-			}),
-			'GET https://bench.example/api/v1/whoami': () =>
-				++whoamiCalls === 1
-					? json({
-							login: 'octo',
-							githubId: 7,
-							member: true,
-							tokenExpiresAt: '2027-03-01T00:00:00Z',
-						})
-					: json({ error: 'GitHub is down', code: 'upstream-unavailable' }, 502),
+				)
+			),
+			'GET https://bench.example/api/v1/whoami': () => answers.shift()!(),
 		});
-		await expect(
-			setupCommand(paths, { revokeAll: false }, { ...dependencies(fetch), now: () => clock })
-		).resolves.toBe(0);
+		await expect(setupCommand(paths, { revokeAll: false }, dependencies(fetch))).resolves.toBe(0);
 		expect(savedToken(paths, serverUrl)).toBe(EXCHANGED);
+		expect(
+			calls.filter((call) => call.url.endsWith('/whoami')).map((call) => call.authorization)
+		).toEqual(['Bearer rjsb_expiring', `Bearer ${EXCHANGED}`, 'Bearer rjsb_expiring']);
 		expect(calls.filter((call) => call.method === 'DELETE')).toEqual([]);
 	});
 

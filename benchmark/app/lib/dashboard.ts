@@ -243,7 +243,14 @@ function rankVersions(versions: Iterable<string>): Map<string, number> {
 }
 
 export function median(values: readonly number[]): number {
-	const sorted = [...values].sort((a, b) => a - b);
+	return sortedMedian([...values].sort(ascending));
+}
+
+function ascending(a: number, b: number): number {
+	return a - b;
+}
+
+function sortedMedian(sorted: readonly number[]): number {
 	const middle = sorted.length >> 1;
 	if (sorted.length % 2 === 1) {
 		return sorted[middle];
@@ -339,17 +346,15 @@ function addSamples(
 	}
 }
 
+/** Sorts the samples' own arrays, which nothing reads afterwards. */
 function toPoint(version: string, samples: Samples): SeriesPoint {
+	const hz = samples.hz.sort(ascending);
 	return {
 		version,
-		runs: samples.hz.length,
-		hz: {
-			median: median(samples.hz),
-			min: Math.min(...samples.hz),
-			max: Math.max(...samples.hz),
-		},
-		rme: median(samples.rme),
-		p99: median(samples.p99),
+		runs: hz.length,
+		hz: { median: sortedMedian(hz), min: hz[0], max: hz.at(-1)! },
+		rme: sortedMedian(samples.rme.sort(ascending)),
+		p99: sortedMedian(samples.p99.sort(ascending)),
 	};
 }
 

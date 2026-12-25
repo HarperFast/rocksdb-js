@@ -75,11 +75,22 @@ jobs:
             }
             if (typeof config.DEFAULT_GITHUB_CLIENT_ID !== 'string' || !config.DEFAULT_GITHUB_CLIENT_ID.trim()) {
               problems.push('DEFAULT_GITHUB_CLIENT_ID is empty');
+            } else if (url?.protocol === 'https:') {
+              // The pin is used without asking the server, so a typo would ship in an immutable version.
+              try {
+                const response = await fetch(new URL('/api/v1/auth/github', url), { signal: AbortSignal.timeout(15000) });
+                const { clientId } = await response.json();
+                if (clientId !== config.DEFAULT_GITHUB_CLIENT_ID) {
+                  problems.push('DEFAULT_GITHUB_CLIENT_ID is not the App the default server names (' + clientId + ')');
+                }
+              } catch (error) {
+                problems.push('the default server did not name its GitHub App: ' + error.message);
+              }
             }
             console.log(problems.join('; '));
           ")
           if [ -n "$problems" ]; then
-            message="$problems in benchmark/cli/src/config.ts; set both before publishing"
+            message="$problems (benchmark/cli/src/config.ts); fix before publishing"
             if [ "$DRY_RUN" = "true" ]; then
               echo "::warning::$message"
             else

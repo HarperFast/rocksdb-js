@@ -182,9 +182,9 @@ The per-address limits key on Harper's client address: the connecting socket's p
 address a front proxy passes with the PROXY protocol. A front proxy that passes neither makes every
 client share its address, so those limits then bound all clients together; rollout step 2 checks for
 this. An IPv6 client is limited by its /64 prefix, which one holder controls, and an IPv4-mapped
-IPv6 address by its IPv4 form. Requests with no address share one limit per kind of read, as if they
-came from one address; a token exchange with no address skips its per-address limit but keeps its
-global and per-account limits.
+IPv6 address by its IPv4 form. Requests with no address share one allowance per kind of read: 1,200
+Status requests and 2,400 dashboard reads (profiles and series together) an hour. A token exchange
+with no address skips its per-address limit but keeps its global and per-account limits.
 
 1. Create the GitHub App, owned by the HarperFast organization and installed on it, with the device
    flow enabled, the organization permission Members: read, no repository access and no webhook.
