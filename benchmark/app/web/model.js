@@ -110,7 +110,8 @@ const stableVersions = new Map();
 function stableVersion(version) {
 	let parsed = stableVersions.get(version);
 	if (parsed === undefined) {
-		parsed = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+		const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
+		parsed = match && [Number(match[1]), Number(match[2]), Number(match[3])];
 		stableVersions.set(version, parsed);
 	}
 	return parsed;
@@ -121,8 +122,8 @@ export function compareVersions(a, b) {
 	const left = stableVersion(a);
 	const right = stableVersion(b);
 	if (left && right) {
-		for (let i = 1; i <= 3; i++) {
-			const difference = Number(left[i]) - Number(right[i]);
+		for (let i = 0; i < 3; i++) {
+			const difference = left[i] - right[i];
 			if (difference !== 0) {
 				return difference;
 			}

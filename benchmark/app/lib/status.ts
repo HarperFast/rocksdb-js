@@ -28,8 +28,8 @@ function positiveInteger(value: string, name: string): number {
 }
 
 /**
- * Rows one request reads across all its versions. The store narrows by account, release and runtime
- * only, so rows the other filters refuse count too.
+ * Rows one request reads across all its versions. The store narrows by account, release, runtime
+ * and, when given, runtime major; rows the profile and mode filters refuse count too.
  */
 export const MAX_STATUS_REQUEST_ROWS = 5 * MAX_STATUS_VERSIONS;
 /** A summary can carry thousands of results, so the row budget alone does not bound the body. */

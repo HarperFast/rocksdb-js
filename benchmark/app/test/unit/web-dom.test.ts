@@ -199,6 +199,18 @@ suite('compare view', () => {
 			await settle();
 		};
 		const sides = `profile=${hash(1)}&runtime=node-24&profileB=${hash(2)}&runtimeB=node-24`;
+		const pinnedB = `profileB=${hash(2)}&runtimeB=node-24`;
+		const control = (id: string) => {
+			const found = byId
+				.get('filters')!
+				.all('select')
+				.find((candidate) => candidate.id === id)!;
+			return (value: string) => {
+				(found as unknown as { value: string }).value = value;
+				found.listeners.get('change')!();
+			};
+		};
+		const notes = () => byId.get('status')!.children.map((note) => note.textContent);
 		try {
 			await import('../../web/app.js');
 			await settle();
@@ -206,21 +218,28 @@ suite('compare view', () => {
 			assert.deepStrictEqual(replaced, [pinned]);
 
 			await popstate(`?view=compare&profile=${hash(9)}`);
-			await popstate(`?view=compare&profile=${hash(1)}&runtime=bun-1`);
-			assert.deepStrictEqual(replaced, [pinned]);
+			assert.strictEqual(replaced.at(-1), `/?view=compare&profile=${hash(9)}&${pinnedB}`);
+			assert.match(notes().join('\n'), /^A: the linked machine or runtime has no results/);
+			await popstate('?view=compare&runtime=bun-1');
+			assert.strictEqual(replaced.at(-1), `/?view=compare&runtime=bun-1&${pinnedB}`);
 
 			versions = ['2.16.0', '2.16.1'];
-			await popstate(`?view=compare&${sides}`);
-			assert.deepStrictEqual(replaced, [pinned, `/?view=compare&${sides}&release=2.16.1`]);
+			replaced.length = 0;
+			await popstate('?view=compare');
+			assert.deepStrictEqual(replaced, [pinned, `${pinned}&release=2.16.1`]);
+			control('filter-a-profile')(hash(2));
+			await settle();
+			assert.strictEqual(
+				pushed.at(-1),
+				`/?view=compare&profile=${hash(2)}&runtime=node-24&${pinnedB}&release=2.16.1`
+			);
 
 			const linked = `?view=compare&profile=${hash(1)}&runtime=node-24&profileB=${hash(9)}`;
 			await popstate(linked);
-			const filters = byId.get('filters')!;
-			const release = filters.all('select').find((control) => control.id === 'filter-release')!;
-			(release as unknown as { value: string }).value = '2.16.0';
-			release.listeners.get('change')!();
+			assert.strictEqual(replaced.at(-1), `/${linked}&release=2.16.1`);
+			control('filter-release')('2.16.0');
 			await settle();
-			assert.deepStrictEqual(pushed, [`/${linked}&release=2.16.0`]);
+			assert.strictEqual(pushed.at(-1), `/${linked}&release=2.16.0`);
 		} finally {
 			globalThis.fetch = fetched;
 		}

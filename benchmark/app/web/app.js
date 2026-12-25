@@ -125,9 +125,13 @@ function pinned(state) {
 	return { ...state, a: pin('a'), b: pin('b') };
 }
 
-function selectionFilters(state, key, title) {
+/** `edited` is the state a change applies to; Compare passes the link as currently written. */
+function selectionFilters(state, key, title, edited = () => state) {
 	const selection = resolved(state, key);
-	const update = (change) => navigate({ ...state, [key]: { ...state[key], ...change } });
+	const update = (change) => {
+		const base = edited();
+		navigate({ ...base, [key]: { ...base[key], ...change } });
+	};
 	const profile = select(
 		`filter-${key}-profile`,
 		`${title}machine`,
@@ -234,36 +238,35 @@ function compareTable(rows, labelA, labelB) {
 	return table;
 }
 
-/** A machine or runtime the link names that the current window has no results for. */
+/** Whether the link names a machine or runtime the current window has no results for. */
 function linksUnavailable(raw, key) {
 	const { profile, runtime } = raw[key];
-	if (profile === undefined) {
-		return false;
-	}
-	const linked = profiles.find((candidate) => candidate.profileHash === profile);
+	const shown = resolved(raw, key);
 	return (
-		!linked ||
+		(profile !== undefined && shown.profile.profileHash !== profile) ||
 		(runtime !== undefined &&
-			!linked.runtimes.some(
-				(candidate) => candidate.name === runtime.name && candidate.major === runtime.major
-			))
+			(shown.runtime.name !== runtime.name || shown.runtime.major !== runtime.major))
 	);
 }
 
 async function renderCompare(raw) {
 	const state = pinned(raw);
-	// A linked selection outside the current window stays in the link, to show again once it is back.
-	const unavailable = linksUnavailable(raw, 'a') || linksUnavailable(raw, 'b');
-	const pin = (pinnedState) => {
-		const search = stateToSearch(pinnedState);
-		if (!unavailable && search !== location.search) {
+	// A side whose link the window cannot show keeps it, to show again once it is back.
+	const unavailable = ['a', 'b'].filter((key) => linksUnavailable(raw, key));
+	let current = {
+		...state,
+		...Object.fromEntries(unavailable.map((key) => [key, raw[key]])),
+	};
+	const link = (next) => {
+		current = next;
+		const search = stateToSearch(next);
+		if (search !== location.search) {
 			history.replaceState(null, '', `${location.pathname}${search}`);
 		}
 	};
-	pin(state);
-	// Filters change the link as given, so an edit to one side keeps what the other side links to.
-	const a = selectionFilters(raw, 'a', 'A ');
-	const b = selectionFilters(raw, 'b', 'B ');
+	link(current);
+	const a = selectionFilters(state, 'a', 'A ', () => current);
+	const b = selectionFilters(state, 'b', 'B ', () => current);
 	elements.filters.replaceChildren(...a.controls, ...b.controls);
 	refocus();
 	const request = begin();
@@ -287,8 +290,8 @@ async function renderCompare(raw) {
 	elements.content.classList.remove('loading');
 	const releases = commonReleases(seriesA, seriesB);
 	const release = releases.includes(state.release) ? state.release : releases[0];
-	if (release && state.release === undefined) {
-		pin({ ...state, release });
+	if (release && current.release === undefined) {
+		link({ ...current, release });
 	}
 	if (releases.length > 0) {
 		elements.filters.append(
@@ -296,7 +299,7 @@ async function renderCompare(raw) {
 				'filter-release',
 				'Release',
 				releases.map((version) => option(version, version, version === release)),
-				(version) => navigate({ ...raw, release: version })
+				(version) => navigate({ ...current, release: version })
 			)
 		);
 		refocus();
@@ -304,6 +307,10 @@ async function renderCompare(raw) {
 	const notes = [
 		coverageNote(seriesA) && `A: ${coverageNote(seriesA)}`,
 		coverageNote(seriesB) && `B: ${coverageNote(seriesB)}`,
+		...unavailable.map(
+			(key) =>
+				`${key.toUpperCase()}: the linked machine or runtime has no results in this window; showing the nearest available.`
+		),
 	].filter(Boolean);
 	setStatus(notes, 'note');
 	if (!release) {
