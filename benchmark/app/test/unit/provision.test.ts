@@ -4,6 +4,7 @@ import {
 	SUBMITTER_RECHECK_MS,
 	SUBMITTER_ROLE,
 	submitterCheck,
+	submitterGate,
 } from '../../lib/provision.ts';
 import { SUBMITTER_USERNAME } from '../../lib/tokens.ts';
 import assert from 'node:assert';
@@ -164,5 +165,63 @@ describe('submitterCheck', () => {
 		clock.now = SUBMITTER_FAILED_RECHECK_MS + SUBMITTER_RECHECK_MS - 1;
 		assert.strictEqual(await check(), true);
 		assert.strictEqual(reads(), 2);
+	});
+});
+
+describe('submitterGate', () => {
+	function gated(addUser: Array<Error | 'ok'>, listed: () => unknown, clock = { now: 0 }) {
+		let releaseProvision!: () => void;
+		const provisionStarted = new Promise<void>((resolve) => (releaseProvision = resolve));
+		const operations: string[] = [];
+		const errors: string[] = [];
+		const ready = submitterGate({
+			async operation(body) {
+				operations.push(String(body.operation));
+				if (body.operation === 'list_users') {
+					return listed();
+				}
+				await provisionStarted;
+				const outcome = addUser.shift();
+				if (outcome instanceof Error) {
+					throw outcome;
+				}
+				return { message: 'ok' };
+			},
+			sleep: async () => {},
+			error: (message) => errors.push(message),
+			now: () => clock.now,
+		});
+		const settle = async () => {
+			releaseProvision();
+			await new Promise((resolve) => setImmediate(resolve));
+		};
+		return { ready, settle, operations, errors };
+	}
+
+	test('refuses without reading the user until provisioning settles', async () => {
+		const { ready, settle, operations } = gated(['ok'], () => existing({}));
+		assert.strictEqual(await ready(), false);
+		assert.deepStrictEqual(operations, ['add_user']);
+		await settle();
+		assert.strictEqual(await ready(), true);
+		assert.deepStrictEqual(operations, ['add_user', 'list_users']);
+	});
+
+	test('a failed provisioning logs and leaves the user check in charge', async () => {
+		const { ready, settle, errors } = gated([statusError(500)], () => existing({}));
+		await settle();
+		assert.match(errors[0], /Could not provision the bench_submitter user \(HTTP 500\)/);
+		assert.strictEqual(await ready(), true);
+	});
+
+	test('a user provisioning refused is re-read, not refused until a restart', async () => {
+		let users = existing({ role: { role: 'super_user' } });
+		const clock = { now: 0 };
+		const { ready, settle } = gated([statusError(409)], () => users, clock);
+		await settle();
+		assert.strictEqual(await ready(), false);
+		users = existing({});
+		clock.now = SUBMITTER_RECHECK_MS;
+		assert.strictEqual(await ready(), true);
 	});
 });

@@ -104,3 +104,24 @@ export function submitterCheck(deps: SubmitterCheckDeps): () => Promise<boolean>
 		return last.ready;
 	};
 }
+
+/**
+ * Starts provisioning the submitter user and returns whether submit tokens may be used now: false
+ * until provisioning settles, then `submitterCheck`'s answer. A provisioning failure only logs,
+ * because the check re-reads the user: another worker thread's provisioning, or an operator's fix,
+ * enables tokens without a restart.
+ */
+export function submitterGate(deps: ProvisionDeps & SubmitterCheckDeps): () => Promise<boolean> {
+	const check = submitterCheck(deps);
+	let settled = false;
+	void provisionSubmitter(deps)
+		.catch((error: unknown) =>
+			deps.error(
+				`Could not provision the ${SUBMITTER_USERNAME} user (${(error as Error)?.message}); submit tokens are refused until it exists with role ${SUBMITTER_ROLE}`
+			)
+		)
+		.then(() => {
+			settled = true;
+		});
+	return () => (settled ? check() : Promise.resolve(false));
+}

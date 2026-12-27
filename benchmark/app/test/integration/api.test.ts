@@ -829,7 +829,7 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
 	});
 
-	test('submit tokens are refused while bench_submitter holds another role', async () => {
+	test('submit tokens are refused with 503 while bench_submitter holds another role', async () => {
 		const users = await operation({ operation: 'list_users' });
 		const adminRole = users.find((user: any) => user.username === ctx.harper.admin.username).role
 			.role;
@@ -839,7 +839,7 @@ suite('results API', (suiteContext) => {
 			const deadline = Date.now() + 3000;
 			while (Date.now() < deadline) {
 				const response = await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) });
-				assert.strictEqual(response.status, 401, JSON.stringify(response.body));
+				assert.strictEqual(response.status, 503, JSON.stringify(response.body));
 				await sleep(200);
 			}
 		} finally {
