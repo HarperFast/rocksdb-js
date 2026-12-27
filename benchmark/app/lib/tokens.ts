@@ -6,6 +6,8 @@ export const TOKEN_LIFETIME_MS = 90 * 24 * 60 * 60 * 1000;
 export const MAX_ACTIVE_TOKENS = 10;
 /** The Harper user every submit token authenticates as; its role grants nothing. */
 export const SUBMITTER_USERNAME = 'bench_submitter';
+/** Harper's 401 body while the submitter user is not provisioned or not exactly permissionless. */
+export const SUBMIT_TOKENS_DISABLED = 'Submit tokens are disabled on this server';
 export const LAST_USE_INTERVAL_MS = 60 * 60 * 1000;
 
 export interface TokenRecord {

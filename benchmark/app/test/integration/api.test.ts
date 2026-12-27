@@ -1,7 +1,7 @@
 import { DASHBOARD_ROUTES } from '../../lib/dashboard.ts';
 import { runRecord } from '../../lib/runs.ts';
 import { MAX_STATUS_REQUEST_ROWS } from '../../lib/status.ts';
-import { hashToken } from '../../lib/tokens.ts';
+import { hashToken, SUBMIT_TOKENS_DISABLED } from '../../lib/tokens.ts';
 import { ROUTES, TOKEN_LIMIT_CODE } from '../../shared/contract.ts';
 import { computeProfileHash } from '../../shared/rules.ts';
 import { hash, resultDocument } from '../fixtures.ts';
@@ -829,7 +829,7 @@ suite('results API', (suiteContext) => {
 		assert.strictEqual((await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) })).status, 200);
 	});
 
-	test('submit tokens are refused with 503 while bench_submitter holds another role', async () => {
+	test('submit tokens are refused while bench_submitter holds another role', async () => {
 		const users = await operation({ operation: 'list_users' });
 		const adminRole = users.find((user: any) => user.username === ctx.harper.admin.username).role
 			.role;
@@ -839,7 +839,8 @@ suite('results API', (suiteContext) => {
 			const deadline = Date.now() + 3000;
 			while (Date.now() < deadline) {
 				const response = await api('GET', ROUTES.whoami, { token: tokens.get(ALICE) });
-				assert.strictEqual(response.status, 503, JSON.stringify(response.body));
+				assert.strictEqual(response.status, 401, JSON.stringify(response.body));
+				assert.strictEqual(response.body.error, SUBMIT_TOKENS_DISABLED);
 				await sleep(200);
 			}
 		} finally {

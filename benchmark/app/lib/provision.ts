@@ -107,21 +107,34 @@ export function submitterCheck(deps: SubmitterCheckDeps): () => Promise<boolean>
 
 /**
  * Starts provisioning the submitter user and returns whether submit tokens may be used now: false
- * until provisioning settles, then `submitterCheck`'s answer. A provisioning failure only logs,
- * because the check re-reads the user: another worker thread's provisioning, or an operator's fix,
- * enables tokens without a restart.
+ * until provisioning settles, then `submitterCheck`'s answer. A provisioning that fails is logged and
+ * run again on the first call a minute later; meanwhile the check re-reads the user, so another
+ * worker thread's provisioning or an operator's fix enables tokens without a restart.
  */
 export function submitterGate(deps: ProvisionDeps & SubmitterCheckDeps): () => Promise<boolean> {
 	const check = submitterCheck(deps);
 	let settled = false;
-	void provisionSubmitter(deps)
-		.catch((error: unknown) =>
-			deps.error(
-				`Could not provision the ${SUBMITTER_USERNAME} user (${(error as Error)?.message}); submit tokens are refused until it exists with role ${SUBMITTER_ROLE}`
-			)
-		)
-		.then(() => {
-			settled = true;
-		});
-	return () => (settled ? check() : Promise.resolve(false));
+	let retryAt: number | undefined;
+	const provision = () => {
+		retryAt = undefined;
+		void provisionSubmitter(deps).then(
+			() => {
+				settled = true;
+			},
+			(error: unknown) => {
+				deps.error(
+					`Could not provision the ${SUBMITTER_USERNAME} user (${(error as Error)?.message}); submit tokens are refused until it exists with role ${SUBMITTER_ROLE}`
+				);
+				settled = true;
+				retryAt = deps.now() + SUBMITTER_RECHECK_MS;
+			}
+		);
+	};
+	provision();
+	return () => {
+		if (retryAt !== undefined && deps.now() >= retryAt) {
+			provision();
+		}
+		return settled ? check() : Promise.resolve(false);
+	};
 }

@@ -1,6 +1,7 @@
 import {
 	activeToken,
 	authenticateBearer,
+	SUBMIT_TOKENS_DISABLED,
 	SUBMITTER_USERNAME,
 	type TokenBearer,
 	type TokenRecord,
@@ -22,7 +23,8 @@ export async function validateBearerToken(
 		return null;
 	}
 	if (!(await submitterReady())) {
-		throw credentialRejectionError('Submit tokens are disabled on this server', 503);
+		// Harper 5.4 answers every credential rejection with 401, whatever status it carries.
+		throw credentialRejectionError(SUBMIT_TOKENS_DISABLED, 401);
 	}
 	const record = await activeToken(tokenStore, token, Date.now());
 	if (!record) {

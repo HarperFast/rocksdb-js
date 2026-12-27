@@ -218,14 +218,15 @@ The `bench_submitter` role comes from `roles.yaml`, which Harper reconciles on e
 app creates the `bench_submitter` user at startup if it is missing (with a random password nobody
 keeps; the user is only reached through the bearer validator). A `bench_submitter` user that already
 exists with any other role, or inactive, or whose role grants anything beyond what `roles.yaml`
-declares, is not used: submit tokens are refused with `503` and the app logs an error until the user
-is fixed. Nothing else needs a manual operation.
+declares, is not used: submit tokens are refused and the app logs an error until the user is fixed.
+A failed startup attempt to create the user is retried a minute later. Nothing else needs a manual
+operation.
 
 Each worker thread also re-reads the user at least once a minute while serving submit tokens. Within
 a minute of the user gaining another role, its role gaining a grant, or the user being deactivated,
-every submit token is refused with `503`, and an error is logged; within a minute of the user being
-put back, tokens work again without a restart. A read of the user that fails refuses submit tokens
-for 5 s, then is retried.
+every submit token is refused, and an error is logged; within a minute of the user being put back,
+tokens work again without a restart. A read of the user that fails refuses submit tokens for 5 s,
+then is retried.
 
 ## Rollout checklist
 

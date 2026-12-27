@@ -214,6 +214,24 @@ describe('submitterGate', () => {
 		assert.strictEqual(await ready(), true);
 	});
 
+	test('a failed provisioning runs again on the first call a minute later', async () => {
+		let users: unknown = [];
+		const clock = { now: 0 };
+		const { ready, settle, operations } = gated([statusError(500), 'ok'], () => users, clock);
+		await settle();
+		assert.strictEqual(await ready(), false);
+		clock.now = SUBMITTER_RECHECK_MS - 1;
+		await ready();
+		assert.deepStrictEqual(operations, ['add_user', 'list_users']);
+		users = existing({});
+		clock.now = SUBMITTER_RECHECK_MS;
+		assert.strictEqual(await ready(), true);
+		assert.deepStrictEqual(operations, ['add_user', 'list_users', 'add_user', 'list_users']);
+		clock.now = 3 * SUBMITTER_RECHECK_MS;
+		await ready();
+		assert.strictEqual(operations.filter((operation) => operation === 'add_user').length, 2);
+	});
+
 	test('a user provisioning refused is re-read, not refused until a restart', async () => {
 		let users = existing({ role: { role: 'super_user' } });
 		const clock = { now: 0 };
