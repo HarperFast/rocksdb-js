@@ -7,7 +7,6 @@ import {
 	stopActiveChild,
 } from '../child.ts';
 import { type Paths, resolveCredentials, runnerEnv } from '../config.ts';
-import { featuresFor } from '../features.ts';
 import { writeFileAtomic } from '../fs.ts';
 import type { BenchmarkMode } from '../harness/registry.ts';
 import {
@@ -17,13 +16,13 @@ import {
 	type InstalledRelease,
 	installRelease,
 	type Packument,
-	PACKAGE_NAME,
 	releaseVersions,
 } from '../install.ts';
 import { acquireRunLock } from '../lock.ts';
 import { detectMachine, detectPower, type Machine, mergePower } from '../machine.ts';
 import type { Manifest } from '../manifest.ts';
 import { assembleResults, type RawRun, type ResultDocument } from '../result.ts';
+import { featuresFor, PACKAGE_NAME } from '../rules.ts';
 import { type MeasurementVersions, measurementVersions } from '../versions.ts';
 import { pendingVersions } from './status.ts';
 import { spawnSync } from 'node:child_process';
@@ -100,7 +99,7 @@ async function benchmarkRelease(
 	paths: Paths,
 	options: Pick<RunOptions, 'mode' | 'runtime' | 'timeoutMinutes'>
 ): Promise<ResultDocument> {
-	const features = featuresFor(installed.version);
+	const features = featuresFor(manifest.features, installed.version);
 	const runId = randomBytes(6).toString('hex');
 	const dataDir = join(paths.dataDir, `${DATA_DIR_PREFIX}${runId}`);
 	const rawOut = join(tmpdir(), `rocksdb-js-bench-${runId}.json`);

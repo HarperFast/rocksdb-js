@@ -1,17 +1,18 @@
-import { listRuns, whoami } from '../api.ts';
+import { runStatus, whoami } from '../api.ts';
 import { childEnv, type Credentials, type Paths, resolveCredentials } from '../config.ts';
 import type { RunSummary } from '../contract.ts';
+import { githubUser } from '../github.ts';
 import type { BenchmarkMode } from '../harness/registry.ts';
-import {
-	fetchPackument,
-	hasPrebuild,
-	type Packument,
-	PACKAGE_NAME,
-	releaseVersions,
-} from '../install.ts';
+import { fetchPackument, hasPrebuild, type Packument, releaseVersions } from '../install.ts';
 import { detectMachine, type Machine } from '../machine.ts';
-import { benchmarksForMode, type Manifest } from '../manifest.ts';
-import { FEATURE_MISSING } from '../result.ts';
+import type { Manifest } from '../manifest.ts';
+import {
+	benchmarksForMode,
+	FEATURE_MISSING,
+	missingFeatures,
+	PACKAGE_NAME,
+	type RuntimeFilter,
+} from '../rules.ts';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync } from 'node:fs';
 import semver from 'semver';
@@ -26,12 +27,6 @@ export interface ReleaseStatus {
 	 * hash, or measured or skipped where the release's features now say otherwise.
 	 */
 	changed?: number;
-}
-
-export interface RuntimeFilter {
-	name: 'node' | 'bun';
-	/** Unset matches every major version of the runtime. */
-	major?: number;
 }
 
 /**
@@ -52,52 +47,54 @@ function runtimeFilter(name: 'node' | 'bun'): RuntimeFilter {
 	return major === undefined ? { name } : { name, major };
 }
 
-function runMatches(
-	run: RunSummary,
-	version: string,
-	mode: BenchmarkMode,
-	runtime: RuntimeFilter
-): boolean {
-	const major = semver.coerce(run.runtime.version)?.major;
-	return (
-		run.rocksdbJsVersion === version &&
-		run.runtime.name === runtime.name &&
-		(runtime.major === undefined || major === runtime.major) &&
-		(mode === 'essential' || run.suite.mode === 'full')
+// Undefined across all profiles: another platform's runs count even without a local prebuild.
+type MachinePlatform = Pick<Machine, 'os' | 'arch' | 'libc'> | undefined;
+
+function unmeasurable(
+	manifest: Manifest,
+	packument: Packument,
+	machine: MachinePlatform,
+	version: string
+): 'below-minimum' | 'no-prebuild' | undefined {
+	if (semver.lt(version, manifest.minimumVersion)) {
+		return 'below-minimum';
+	}
+	if (machine && !hasPrebuild(packument, version, machine)) {
+		return 'no-prebuild';
+	}
+}
+
+/** The releases worth asking the server about: those a run on `machine` could measure. */
+export function candidateVersions(
+	manifest: Manifest,
+	packument: Packument,
+	machine: MachinePlatform
+): string[] {
+	return releaseVersions(packument).filter(
+		(version) => !unmeasurable(manifest, packument, machine, version)
 	);
 }
 
-/** `skipped` when `version` lacks a feature the benchmark requires, so a current run skips it. */
-function expectedResult(manifest: Manifest, requires: readonly string[], version: string) {
-	const present = requires.every((feature) => {
-		const range = manifest.features[feature];
-		return range !== undefined && semver.satisfies(version, range);
-	});
-	return present ? 'ok' : 'skipped';
-}
-
+/**
+ * Classifies every stable release, newest first. `latestRuns` holds the newest matching run for each
+ * candidate release that has one.
+ */
 export function computeStatus(
 	manifest: Manifest,
 	packument: Packument,
-	// Undefined across all profiles: another platform's runs count even without a local prebuild.
-	machine: Pick<Machine, 'os' | 'arch' | 'libc'> | undefined,
-	runs: readonly RunSummary[],
-	mode: BenchmarkMode,
-	runtime: RuntimeFilter
+	machine: MachinePlatform,
+	latestRuns: ReadonlyMap<string, RunSummary>,
+	mode: BenchmarkMode
 ): ReleaseStatus[] {
 	const expected = benchmarksForMode(manifest, mode);
 	return releaseVersions(packument)
 		.reverse()
 		.map((version): ReleaseStatus => {
-			if (semver.lt(version, manifest.minimumVersion)) {
-				return { version, state: 'below-minimum' };
+			const refusal = unmeasurable(manifest, packument, machine, version);
+			if (refusal) {
+				return { version, state: refusal };
 			}
-			if (machine && !hasPrebuild(packument, version, machine)) {
-				return { version, state: 'no-prebuild' };
-			}
-			const latest = runs
-				.filter((run) => runMatches(run, version, mode, runtime))
-				.sort((a, b) => b.submittedAt.localeCompare(a.submittedAt))[0];
+			const latest = latestRuns.get(version);
 			if (!latest) {
 				return { version, state: 'missing' };
 			}
@@ -111,7 +108,10 @@ export function computeStatus(
 				// measure a benchmark without changing its hash.
 				// A `skipIf` may still skip where the features are present, but a skip for a missing
 				// feature then means the range was corrected.
-				const status = expectedResult(manifest, benchmark.requires, version);
+				const status =
+					missingFeatures(manifest.features, benchmark.requires, version).length === 0
+						? 'ok'
+						: 'skipped';
 				const ownSkip =
 					result.status === 'skipped' &&
 					benchmark.skippable &&
@@ -122,6 +122,25 @@ export function computeStatus(
 		});
 }
 
+async function fetchLatestRuns(
+	credentials: Credentials,
+	githubId: number,
+	versions: string[],
+	mode: BenchmarkMode,
+	runtime: RuntimeFilter,
+	profileHash: string | undefined
+): Promise<Map<string, RunSummary>> {
+	const { releases } = await runStatus(credentials, {
+		githubId,
+		versions,
+		runtime: runtime.name,
+		runtimeMajor: runtime.major,
+		mode,
+		profileHash,
+	});
+	return new Map(releases.flatMap(({ version, run }) => (run ? [[version, run] as const] : [])));
+}
+
 /** Missing or stale for this machine, oldest first. */
 export async function pendingVersions(
 	credentials: Credentials,
@@ -130,20 +149,16 @@ export async function pendingVersions(
 	machine: Machine,
 	options: { mode: BenchmarkMode; runtime: 'node' | 'bun' }
 ): Promise<string[]> {
-	const { login } = await whoami(credentials);
-	const { runs } = await listRuns(credentials, {
-		login,
-		profileHash: machine.profileHash,
-		runtime: options.runtime,
-	});
-	return computeStatus(
-		manifest,
-		packument,
-		machine,
-		runs,
+	const { githubId } = await whoami(credentials);
+	const latest = await fetchLatestRuns(
+		credentials,
+		githubId,
+		candidateVersions(manifest, packument, machine),
 		options.mode,
-		runtimeFilter(options.runtime)
-	)
+		runtimeFilter(options.runtime),
+		machine.profileHash
+	);
+	return computeStatus(manifest, packument, machine, latest, options.mode)
 		.filter((status) => status.state === 'missing' || status.state === 'stale')
 		.map((status) => status.version)
 		.reverse();
@@ -168,17 +183,23 @@ export async function statusCommand(
 		mkdirSync(paths.dataDir, { recursive: true });
 		machine = detectMachine(paths.dataDir, paths.configDir);
 	}
-	const login = options.user ?? (await whoami(credentials)).login;
-	const [{ runs }, packument] = await Promise.all([
-		listRuns(credentials, {
-			login,
-			profileHash: machine?.profileHash,
-			runtime: options.runtime,
-		}),
+	// Another user's runs are public, so `--user` needs no token.
+	const [{ login, id: githubId }, packument] = await Promise.all([
+		options.user === undefined
+			? whoami(credentials).then(({ login, githubId }) => ({ login, id: githubId }))
+			: githubUser(options.user),
 		fetchPackument(PACKAGE_NAME),
 	]);
 	const runtime = runtimeFilter(options.runtime);
-	const statuses = computeStatus(manifest, packument, machine, runs, options.mode, runtime);
+	const latest = await fetchLatestRuns(
+		credentials,
+		githubId,
+		candidateVersions(manifest, packument, machine),
+		options.mode,
+		runtime,
+		machine?.profileHash
+	);
+	const statuses = computeStatus(manifest, packument, machine, latest, options.mode);
 
 	console.log(
 		`${login} · ${machine ? `${machine.cpuModel}, ${machine.cpuCores} cores` : 'all profiles'} · ${runtime.name}${runtime.major === undefined ? '' : ` ${runtime.major}`} · suite ${manifest.version} (${options.mode})\n`

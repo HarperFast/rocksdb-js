@@ -18,7 +18,10 @@ function collect(dir: string, files: string[]): void {
 	for (const entry of readdirSync(dir, { withFileTypes: true })) {
 		const path = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			collect(path, files);
+			// benchmark/app is an npm project outside the workspace, with real dependency directories.
+			if (entry.name !== 'node_modules') {
+				collect(path, files);
+			}
 		} else if (entry.isFile() && extensions.has(extname(entry.name))) {
 			files.push(path);
 		}

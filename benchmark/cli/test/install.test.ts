@@ -1,5 +1,5 @@
 import { resolvePaths } from '../src/config.ts';
-import { featuresFor } from '../src/features.ts';
+import { FEATURES } from '../src/features.ts';
 import {
 	assertStableVersion,
 	hasPrebuild,
@@ -7,9 +7,9 @@ import {
 	IntegrityError,
 	NoPrebuildError,
 	type Packument,
-	prebuildName,
 	releaseVersions,
 } from '../src/install.ts';
+import { featuresFor } from '../src/rules.ts';
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
@@ -23,16 +23,6 @@ describe('versions and prebuilds', () => {
 		for (const bad of ['2.14', '2.14.0-beta.1', '../2.14.0', '2.14.0 ', 'latest']) {
 			expect(() => assertStableVersion(bad)).toThrow(/stable/);
 		}
-	});
-
-	it('names the platform prebuild package', () => {
-		expect(prebuildName(darwin)).toBe('@harperfast/rocksdb-js-darwin-arm64');
-		expect(prebuildName({ os: 'linux', arch: 'x64', libc: 'musl' })).toBe(
-			'@harperfast/rocksdb-js-linux-x64-musl'
-		);
-		expect(prebuildName({ os: 'win32', arch: 'x64', libc: null })).toBe(
-			'@harperfast/rocksdb-js-win32-x64'
-		);
 	});
 
 	it('lists stable releases oldest first and checks for a prebuild', () => {
@@ -54,14 +44,14 @@ describe('versions and prebuilds', () => {
 	});
 
 	it('resolves features by release', () => {
-		expect(featuresFor('2.14.0')).toEqual(['verificationTable', 'compression']);
-		expect(featuresFor('2.16.0')).toEqual([
+		expect(featuresFor(FEATURES, '2.14.0')).toEqual(['verificationTable', 'compression']);
+		expect(featuresFor(FEATURES, '2.16.0')).toEqual([
 			'verificationTable',
 			'compression',
 			'getMany',
 			'logPosition',
 		]);
-		expect(featuresFor('2.1.0')).toEqual([]);
+		expect(featuresFor(FEATURES, '2.1.0')).toEqual([]);
 	});
 });
 

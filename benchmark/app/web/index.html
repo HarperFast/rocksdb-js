@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta name="viewport" content="width=device-width, initial-scale=1" />
+		<meta
+			http-equiv="Content-Security-Policy"
+			content="default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'"
+		/>
+		<meta name="referrer" content="no-referrer" />
+		<title>rocksdb-js benchmarks</title>
+		<link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+		<link rel="stylesheet" href="/style.css" />
+		<script type="module" src="/app.js"></script>
+	</head>
+	<body>
+		<header class="page-header">
+			<h1>rocksdb-js benchmarks</h1>
+			<p class="subtitle">
+				Throughput by release, in operations per second (higher is faster), as measured and
+				submitted by HarperFast members on their own machines with
+				<code>@harperfast/rocksdb-js-bench</code>. Each point is the median of the runs for that
+				release; the shaded band spans the slowest to the fastest run.
+			</p>
+			<nav class="tabs" aria-label="Views">
+				<a href="?view=trends" data-view="trends">Trends</a>
+				<a href="?view=compare" data-view="compare">Compare</a>
+			</nav>
+		</header>
+		<main>
+			<div id="filters" class="filters"></div>
+			<div id="status" class="status" role="status"></div>
+			<div id="content" class="content"></div>
+		</main>
+	</body>
+</html>

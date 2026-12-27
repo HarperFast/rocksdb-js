@@ -1,0 +1,10 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "checkJs": true,
+    "lib": ["esnext", "dom", "dom.iterable"],
+    "noImplicitAny": false,
+    "types": []
+  },
+  "include": ["web"]
+}

@@ -1,0 +1,421 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/HarperFast/rocksdb-js/benchmark/cli/result.v1.json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schemaVersion",
+    "rocksdbJs",
+    "suite",
+    "runtime",
+    "machine",
+    "results",
+    "startedAt",
+    "durationMs"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "rocksdbJs": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["version", "integrity", "prebuild", "dependencies", "rocksdb", "features"],
+      "properties": {
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "integrity": {
+          "type": "string",
+          "pattern": "^sha512-[A-Za-z0-9+/]+={0,2}$"
+        },
+        "prebuild": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["name", "version", "integrity"],
+          "properties": {
+            "name": {
+              "type": "string",
+              "pattern": "^@harperfast/rocksdb-js-[a-z0-9-]+$"
+            },
+            "version": {
+              "type": "string",
+              "pattern": "^\\d+\\.\\d+\\.\\d+$"
+            },
+            "integrity": {
+              "type": "string",
+              "pattern": "^sha512-[A-Za-z0-9+/]+={0,2}$"
+            }
+          }
+        },
+        "dependencies": {
+          "type": "object",
+          "maxProperties": 256,
+          "propertyNames": {
+            "maxLength": 256
+          },
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["version", "integrity"],
+            "properties": {
+              "version": {
+                "type": "string",
+                "maxLength": 64
+              },
+              "integrity": {
+                "type": "string",
+                "pattern": "^sha(1|256|384|512)-[A-Za-z0-9+/]+={0,2}$"
+              }
+            }
+          }
+        },
+        "rocksdb": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "features": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "maxLength": 64
+          },
+          "maxItems": 64
+        }
+      }
+    },
+    "suite": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["package", "version", "mode"],
+      "properties": {
+        "package": {
+          "const": "@harperfast/rocksdb-js-bench"
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d+\\.\\d+\\.\\d+$"
+        },
+        "mode": {
+          "enum": ["essential", "full"]
+        }
+      }
+    },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {
+          "enum": ["node", "bun"]
+        },
+        "version": {
+          "type": "string",
+          "pattern": "^\\d{1,9}\\.\\d+\\.\\d+",
+          "maxLength": 64
+        }
+      }
+    },
+    "machine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "profileHash",
+        "machineId",
+        "os",
+        "osRelease",
+        "arch",
+        "libc",
+        "cpuModel",
+        "cpuCores",
+        "memoryBytes",
+        "storage",
+        "power"
+      ],
+      "properties": {
+        "profileHash": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "machineId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "os": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "osRelease": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "arch": {
+          "type": "string",
+          "maxLength": 32
+        },
+        "libc": {
+          "enum": ["glibc", "musl", null]
+        },
+        "cpuModel": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "cpuCores": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 4096
+        },
+        "memoryBytes": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "storage": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["fsType", "device"],
+          "properties": {
+            "fsType": {
+              "type": "string",
+              "maxLength": 32
+            },
+            "device": {
+              "enum": ["internal", "external", "unknown"]
+            }
+          }
+        },
+        "power": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["onAC", "lowPowerMode"],
+          "properties": {
+            "onAC": {
+              "type": ["boolean", "null"]
+            },
+            "lowPowerMode": {
+              "type": ["boolean", "null"]
+            }
+          }
+        }
+      }
+    },
+    "results": {
+      "type": "array",
+      "maxItems": 2000,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "workloadHash", "status", "latency", "throughput"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "workloadHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "status": {
+                "const": "ok"
+              },
+              "latency": {
+                "type": "object",
+                "required": [
+                  "aad",
+                  "critical",
+                  "df",
+                  "mad",
+                  "max",
+                  "mean",
+                  "min",
+                  "moe",
+                  "p50",
+                  "p75",
+                  "p99",
+                  "p995",
+                  "p999",
+                  "rme",
+                  "samplesCount",
+                  "sd",
+                  "sem",
+                  "variance"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "aad": {
+                    "type": "number"
+                  },
+                  "critical": {
+                    "type": "number"
+                  },
+                  "df": {
+                    "type": "number"
+                  },
+                  "mad": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  },
+                  "mean": {
+                    "type": "number"
+                  },
+                  "min": {
+                    "type": "number"
+                  },
+                  "moe": {
+                    "type": "number"
+                  },
+                  "p50": {
+                    "type": "number"
+                  },
+                  "p75": {
+                    "type": "number"
+                  },
+                  "p99": {
+                    "type": "number"
+                  },
+                  "p995": {
+                    "type": "number"
+                  },
+                  "p999": {
+                    "type": "number"
+                  },
+                  "rme": {
+                    "type": "number"
+                  },
+                  "samplesCount": {
+                    "type": "number"
+                  },
+                  "sd": {
+                    "type": "number"
+                  },
+                  "sem": {
+                    "type": "number"
+                  },
+                  "variance": {
+                    "type": "number"
+                  }
+                }
+              },
+              "throughput": {
+                "type": "object",
+                "required": [
+                  "aad",
+                  "critical",
+                  "df",
+                  "mad",
+                  "max",
+                  "mean",
+                  "min",
+                  "moe",
+                  "p50",
+                  "p75",
+                  "p99",
+                  "p995",
+                  "p999",
+                  "rme",
+                  "samplesCount",
+                  "sd",
+                  "sem",
+                  "variance"
+                ],
+                "additionalProperties": false,
+                "properties": {
+                  "aad": {
+                    "type": "number"
+                  },
+                  "critical": {
+                    "type": "number"
+                  },
+                  "df": {
+                    "type": "number"
+                  },
+                  "mad": {
+                    "type": "number"
+                  },
+                  "max": {
+                    "type": "number"
+                  },
+                  "mean": {
+                    "type": "number"
+                  },
+                  "min": {
+                    "type": "number"
+                  },
+                  "moe": {
+                    "type": "number"
+                  },
+                  "p50": {
+                    "type": "number"
+                  },
+                  "p75": {
+                    "type": "number"
+                  },
+                  "p99": {
+                    "type": "number"
+                  },
+                  "p995": {
+                    "type": "number"
+                  },
+                  "p999": {
+                    "type": "number"
+                  },
+                  "rme": {
+                    "type": "number"
+                  },
+                  "samplesCount": {
+                    "type": "number"
+                  },
+                  "sd": {
+                    "type": "number"
+                  },
+                  "sem": {
+                    "type": "number"
+                  },
+                  "variance": {
+                    "type": "number"
+                  }
+                }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["id", "workloadHash", "status", "reason"],
+            "properties": {
+              "id": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "workloadHash": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "status": {
+                "const": "skipped"
+              },
+              "reason": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 256,
+                "pattern": "\\S"
+              }
+            }
+          }
+        ]
+      }
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "durationMs": {
+      "type": "integer",
+      "minimum": 0
+    }
+  }
+}
